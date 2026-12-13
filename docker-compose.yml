@@ -1,0 +1,17 @@
+services:
+  architect:
+    profiles: ["scaffold"]
+    build: .
+    env_file: .env
+    volumes:
+      - architect-data:/data
+    networks:
+      - minecraft-internal
+
+volumes:
+  architect-data:
+
+networks:
+  minecraft-internal:
+    external: true
+    name: ${AI_DOCKER_NETWORK:-minecraft-internal}

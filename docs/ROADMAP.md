@@ -1,0 +1,39 @@
+# Roadmap: sechs kleine Issue-Vorlagen
+
+Jedes Issue ist einzeln prüfbar, auch wenn spätere Issues die angegebenen Verträge/Artefakte vorheriger Meilensteine nutzen. Für isolierte Tests fehlen diese durch Fakes, nicht durch Umgehung von Sicherheitsgrenzen ersetzen. Keine Schätzung einzelner Blockkoordinaten durch ein LLM. Zielzustand und Abnahmekriterien sind verbindlich; Features außerhalb des jeweiligen Issues bleiben aus.
+
+## 1. Velocity-Verbindung und crashsicherer Chat
+
+**Umfang:** Mineflayer-Client mit dediziertem Microsoft-Account, explizitem `version: '1.21.4'` bzw. `MC_BOT_PROTOCOL_VERSION`, Wechsel von Lobby nach Survival, Reconnect mit Backoff/Jitter. SQLite-Start/Migrationen und persistente, spielergebundene kurzlebige Chat-Zusammenfassungen sowie `player_suggestions`. Provider-Interface und Gemini-Flash-Adapter mit zentralem Budget-Gateway; weitere Provider können folgen. Chat ohne Tools, nur freigegebener Kontext. Keine Bauaktionen.
+
+**Akzeptanz:** Isolierte Tests für Version-Pinning, Reconnect, SQLite-Neustart, Spielerspeicher-Trennung, Prompt-Injection, Budget-/Ratenlimit und Secret-Redaktion. Manueller Integrationstest mit dediziertem Testaccount über echten Velocity-Proxy mit ViaVersion/ViaBackwards und Paper 26.2: nach Proxy-Neustart wieder in Survival; nicht davon ausgehen, dass Protokollübersetzung funktioniert, bevor dies belegt ist. Keine Tools oder Serverbefehle aus Chat.
+
+## 2. Read-only Paper-Redis-Bridge
+
+**Umfang:** Paper-Plugin und Runtime-Libraries mit tatsächlich geprüften API-/Java-Versionen; RPC, begrenzte Snapshots und `ClaimProtectionAdapter` für konfigurierte WorldGuard/GriefPrevention/HuskClaims; Bounds immer erzwingen. Serverthread nur für sichere Capture-Operationen, IO asynchron. ACL-/TTL-Verträge implementieren.
+
+**Akzeptanz:** Tests für negative Koordinaten, inklusive Grenzen, fehlende Claims, geladene/ungeladene Chunks, Größen-/Zeitlimits, RPC-Deduplizierung, Snapshot-Konsistenz und Redis-Ausfall. Integrationsmessung unter Paper 26.2 demonstriert TPS-Schutz und keinerlei Block-, Inventar- oder Entityänderung. Unverfügbare Pflichtadapter blockieren Freigaben.
+
+## 3. Physischer Executor und Lagerhaus
+
+**Umfang:** Nur für explizit freigegebene Testaufträge: Pathfinder, reale Bewegung/Interaktion, Stuck-Detection, Inventar/Werkzeug und physisches Depot (`HYBRID_DEPOT`). Sichere temporäre Gerüste inklusive Abbau. Durable Operationen und Wiederaufnahme; `FULL_SURVIVAL` nur als zukünftiger Gathering-Adapter. Bis Meilenstein 4 nur isolierte Testwelt und expliziter deterministischer Test-Freigabeprüfer, keine produktiven Bauten.
+
+**Akzeptanz:** Fake-World-Tests für unerreichbare Kiste, Materialmangel, verbotene Blöcke, Bounds/Claims, Lease-Verlust, Gerüstabbau und Crash vor/nach Serverbestätigung. Im Integrationstest bewegt und baut der Account physisch, ohne OP/Creative; Wiederaufnahme prüft Soll/Ist statt blind zu wiederholen. Keine Garantie exakt einmaliger Aktionen.
+
+## 4. Voxel-Linter und A*-Wegebau
+
+**Umfang:** Templates deterministisch expandieren; Kollisionen, Whitelist/Claims, Fundamente/Grading, Wege zu **allen** Außentüren und Material inkl. temporärer Blöcke prüfen. Strukturierte Reports und gebundene Freigabe mit Ablauf, Hash und Snapshot-/Claim-Revision; Live-Recheck vor jeder Aktion.
+
+**Akzeptanz:** Reproduzierbare Tests für Randüberschreitung, Claims, Hänge, schwebende Ecken, Straßenkollision, gesperrte/unerreichbare Türen, unvollständiges Terrain, fehlendes Material, stale Freigabe und sichere Generierung von Fundament/Weg/Gerüst. Fehler blockiert ersten Block; jede generierte Änderung ist selbst geprüft.
+
+## 5. System-2-Stadtplaner und Chronik
+
+**Umfang:** Kompakte Grid-/Semantikkarte, Chronik und unverbindliche Vorschläge; getakteter Planner wählt registriertes Template, Anker, Rotation und Palette, keine frei erfundenen Blockkoordinaten. Provider-Adapter für Gemini Reasoning sowie OpenAI/Anthropic mit gemeinsamer Budgetkontrolle. Linter-Fehler zur begrenzten Umplanung, Status des Projekts persistent.
+
+**Akzeptanz:** Deterministische Provider-Fakes testen bösartige/ungültige Antworten, unbekannte Templates, Budgetende, Concurrent-Reservierungen, Neustart und Vorschlagsisolierung. Nur geprüfte Pläne können zum Executor, Chronik wird nach tatsächlich bestätigtem Ergebnis geschrieben. Integrationstest mit begrenztem Budget und Testwelt.
+
+## 6. Vision-Critic und Website-Feed
+
+**Umfang:** 2–3 sichere physisch erreichte Kamerapunkte, headless `prismarine-viewer`/Canvas/Playwright-PNGs; Vision-Provider, Score/Fehler und deterministisch begrenzter Repair-Vorschlag. Jede Reparatur erneut vollständig durch Meilenstein 4, höchstens zwei Iterationen. Öffentliche Statusprojektion in Redis bzw. atomarer JSON-Export.
+
+**Akzeptanz:** Fixtures für Rendering, defekte/verdeckte Ansichten, unzulässigen Repair, 2-Iterationen-Limit, Timeouts und Budgetende; echter Test auf 1.21.4-Übersetzung und sicheren Kamerastandorten. Feed-Schema, TTL/Staleness, fehlende private Daten, Escaping und Redis-ACL gesondert testen. Bei unsicherem Bild oder nicht reparierbarem Defekt pausieren und melden.

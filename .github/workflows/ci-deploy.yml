@@ -1,0 +1,35 @@
+name: Build and deploy template
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run check && npm run build
+      - uses: actions/setup-java@v4.7.1
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4.4.3
+        with:
+          gradle-version: '9.3.1'
+      - run: gradle -p plugins/paper-ai-bridge build
+  deploy:
+    # Template only: implement an approved, credentialed deployment before enabling.
+    if: ${{ false }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Deploy intentionally disabled"
