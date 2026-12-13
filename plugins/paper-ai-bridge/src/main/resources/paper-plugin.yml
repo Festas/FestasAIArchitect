@@ -1,0 +1,5 @@
+name: FestasAIBridge
+version: 0.1.0-SNAPSHOT
+main: com.festas.ai.bridge.FestasAIBridge
+api-version: '26.2'
+description: Scaffold only; implementation and runtime libraries are not yet provided.

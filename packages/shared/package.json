@@ -1,0 +1,13 @@
+{
+  "name": "@festas/shared",
+  "version": "1.0.0",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}
