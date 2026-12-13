@@ -1,0 +1,93 @@
+# Architektur-Zielbild
+
+> Entwurf, nicht implementiert. Der erste Stand enthält weder Netzwerk-Client noch Plugin, Validator, LLM-Adapter oder Sicherheitskontrollen. Bis die Roadmap und Integrationstests abgeschlossen sind, nicht produktiv einsetzen.
+
+## Topologie und Vertrauensgrenzen
+
+```mermaid
+flowchart LR
+  P[Spieler] -->|Minecraft| V[Velocity: mc.festas-builds.com]
+  subgraph Hetzner["Hetzner – bestehendes Minecraft-Setup"]
+    V -->|Modern Forwarding| S[Paper 26.2: survival]
+    V --> L[lobby / weitere Backends]
+    S --- B[Read-only Paper Bridge]
+    B <-->|intern: festas:ai:rpc:*| R[(bestehendes Redis)]
+    W[Website/API] -->|nur öffentlicher Status| R
+  end
+  subgraph AI["eigener Compose-Stack, internes Netzwerk"]
+    M[Mineflayer Bot] -->|authentifizierter Spieler, 1.21.4| V
+    M <--> D[(SQLite Volume)]
+    C[City Planner] <--> D
+    F[Verifier] <--> D
+    C <--> R
+    M <--> R
+    F <--> R
+  end
+  C --> A[LLM Provider Adapter]
+  M --> A
+  F --> A
+```
+
+Das Infrastruktur-Repository bleibt Eigentümer von Velocity, Backends, Redis und Website. Keine direkten öffentlichen Paper-, Redis-, HTTP- oder WebSocket-Ports durch diesen Stack. Das externe Docker-Netzwerk und ein dedizierter Redis-Account sind vom Betreiber bereitzustellen; `redis` in der Beispiel-URL muss dort tatsächlich auflösbar sein. Bei getrennten Compose-Netzen die bestehende Redis-Instanz explizit und ausschließlich intern anbinden. Authentifizierung/TLS je nach Netzwerkgrenze siehe Sicherheitsdokument. JSON-Export alternativ nur atomar in ein ausdrücklich freigegebenes Verzeichnis; kein Webserver im Agenten.
+
+Der Account verbindet sich regulär mit Velocity und wechselt gegebenenfalls über einen serverseitig erlaubten Proxy-Mechanismus auf `survival`; niemals direkt in ein Backend mit umgangenem Forwarding. Die Mineflayer-Option ist explizit `version: process.env.MC_BOT_PROTOCOL_VERSION ?? '1.21.4'`. Auf dem Netzwerk müssen ViaVersion **und** ViaBackwards diese Kombination tatsächlich unterstützen; 26.2-Protokollbesonderheiten und Übersetzung von Chunks, Inventar und Interaktionen sind vor Inbetriebnahme end-to-end zu testen. Keine behauptete Kompatibilitätsgarantie.
+
+## Entkoppelte Komponenten
+
+| Modul | Verantwortung | Darf nicht |
+|---|---|---|
+| `plugins/paper-ai-bridge` | Bounding-Box-begrenzte Terrain-/Volumen-Snapshots und Claim-Abfragen; immutable `ChunkSnapshot` main-thread, Umwandlung/Redis async | Blöcke, Entities oder Inventare ändern, Main-Thread mit IO blockieren, Chunks ungeprüft laden |
+| `packages/bot-client` | Verbindung/Reconnect, Bewegung, Interaktion, Inventar, lokale Checkpoints, isolierter Chat | LLM direkt Aktionen ausführen lassen oder Schutzgrenzen umgehen |
+| `packages/city-planner` | verdichtete Karte, Chronik und Vorschläge zu Template-/Standort-/Rotationsentscheidung verdichten | einzelne Voxel frei durch das Modell erfinden oder unvalidierte Jobs freigeben |
+| `packages/verifier` | deterministischer Preflight, Weg/Fundament und Post-Build-Kritik/Repair | LLM-Ergebnis ohne erneuten vollständigen Preflight ausführen |
+| `packages/shared` | versionierte Zod-/TS-Schemas, pure Typen und Provider-Verträge | Credentials, privilegierte Tools oder implizite Kompatibilität verstecken |
+
+Die Bridge nutzt zukünftig `paper-plugin.yml` und Papers Runtime-`libraries` für eine gepinnte, geprüfte Redis-Client-Version. Java-Toolchain, tatsächliche Paper-API-Koordinaten und Claims-APIs sind gegen die installierte 26.2-Version zu verifizieren. `ClaimProtectionAdapter` erkennt optionale WorldGuard-, GriefPrevention- und HuskClaims-Integrationen; Bounds gelten immer zusätzlich. Fehlende/defekte konfigurierte Integration ist **kein** „unclaimed“, sondern `unknown` und verhindert Bau. Der Betreiber muss explizit konfigurieren, welche Claim-Systeme maßgeblich sind.
+
+## Dual Loop und physische Ausführung
+
+```mermaid
+flowchart TD
+  Chat[Spielerchat untrusted] --> S1[System 1: Chat ohne Tools]
+  S1 --> Suggest[(player_suggestions)]
+  Timer[20–30 min / Abschluss] --> S2[System 2: Karte + Chronik + Vorschläge]
+  Suggest --> S2
+  S2 --> Choice[Template, Anker, Rotation, Palette]
+  Choice --> Pre[deterministischer Preflight]
+  Pre -->|Report| S2
+  Pre -->|freigegeben| Q[(Bauauftrag + Checkpoints)]
+  Q --> Bot[physischer Survival-Bot]
+  Bot --> Post[Vision-Critic]
+  Post -->|Repair max. 2, erneut Preflight| Pre
+  Post -->|Abschluss oder Eskalation| Chronicle[(Chronik)]
+```
+
+`LLMProvider` ist eine austauschbare Schnittstelle `generateText(request)` und `generateVision(request)` mit Modellrolle, strukturiertem Ergebnis, Usage, Timeout und Fehlern; Provider-Keys bleiben im Adapter. Gemini ist Default (Flash für Chat, stärkeres Reasoning/Vision für Planung/Kritik); OpenAI und Anthropic liefern dieselben validierten Ergebnisse. Modellnamen sind konfigurierbar und auf Verfügbarkeit/Preise zu prüfen. Alle Aufrufe laufen durch ein gemeinsames Budget-Gateway, nie direkt aus dem Chat zu Minecraft-Tools.
+
+Der Executor benutzt Mineflayer/Pathfinder und normale Spielerinteraktionen (Blick, Reichweite, Armbewegung, realistische Rate, Werkzeuge, Stuck-Detection). Im Default `HYBRID_DEPOT` liegen Materialien in explizit erlaubten Lagerkisten, die physisch geöffnet werden. Für Höhen über vier Blöcken sichere temporäre Gerüste planen, mitprüfen, selbst abbauen und nach Crash nachverfolgen. `FULL_SURVIVAL` ist nur eine zukünftige Übergabe der Materialbedarfsliste an Gathering; kein automatischer Fallback. Pro Block wird nach beobachteter Serverbestätigung dauerhaft checkpointed; nach Crash bleibt ein Fenster zwischen Aktion und Checkpoint. Deshalb vor jedem Retry Live-Weltzustand lesen, Soll/Ist vergleichen und nur bei sicher identischem Vorzustand erneut agieren; Konflikte pausieren. Exakt-einmalige Netzwerkaktionen sind nicht garantiert.
+
+## Verifier-Pipeline
+
+```mermaid
+flowchart LR
+  T[Template + Rotation + Palette] --> V[Terrain- und Claim-Snapshot]
+  V --> B[Bounds / Verbote / Kollision]
+  B --> G[Fundamente / begrenztes Grading]
+  G --> A[A* zu jeder Außentür + Weg]
+  A --> I[Material inklusive Gerüst / Weg]
+  I -->|atomar freigeben| X[Executor]
+  X --> P[2–3 erreichbare Aussichtspunkte]
+  P --> H[headless prismarine-viewer + Canvas/Playwright PNG]
+  H --> L[Vision-LLM]
+  L -->|validierter Repair-Vorschlag| B
+```
+
+Alle generierten Fundamente, Stützmauern, Wege und temporären Gerüste sind Teil des geprüften Plans, Materialbedarfs und der Schutzprüfung. Vor jeder Aktion erneut auf aktuelle Bounds/Claims und erwarteten Blockzustand prüfen; bei Änderung oder veraltetem Snapshot anhalten und neu planen. Kein Nachladen beliebiger Chunks. Eine Freigabe bindet Snapshot-/Claim-Version, Template-Hash und Plan-Hash; sie ist kurzlebig und nicht übertragbar. A* berücksichtigt Gehfähigkeit, sichere Höhenwechsel, Wasser und keine unbekannten Zellen. Bei fehlendem Weg, Material oder Snapshot: strukturierter Fehler statt unsicherer Teilbau.
+
+Nach bestätigtem Abschluss werden sichere Aussichtspunkte deterministisch gewählt und physisch angelaufen. Viewer-Rendering, Bildinhalt, Datenschutz und tatsächliche 26.2-Übersetzung müssen integrationstestbar sein; eine simulierte Ansicht ist kein Beweis des tatsächlichen Erscheinungsbilds. Der Critic meldet Score und begrenzte Mängel, kein direkt ausführbares Voxelprogramm. Reparaturen höchstens zweimal pro Ursprungsprojekt, jeweils deterministisch erzeugt und vollständig neu geprüft; danach pausieren und melden.
+
+## Zustand und Betriebsmodell
+
+SQLite im persistenten Volume ist die lokale Quelle für Aufträge, Blockstatus, Gesprächsreferenzen und Chronik; Redis ist flüchtiger Transport/Cache, nicht die alleinige dauerhafte Queue. Ein einzelner aktiver Executor hält einen zeitlich begrenzten, fencing-fähigen Lease; SQLite-Transaktionen und idempotente IDs schützen Wiederholungen. MariaDB/MySQL ist eine spätere Adapter-Option mit gleichen Semantiken, kein zweiter gleichzeitiger Writer. Öffentlicher Status ist eine gesonderte, datensparsame Projektion; kein Redis-Rohzugriff der Website auf private Schlüssel.
+
+Der Compose-Scaffold ist nur ein Platzhalter und startet keinen Agenten. Persistente Volumes müssen vor Betrieb für den nichtprivilegierten Container beschreibbar provisioniert werden. Deployment benötigt später explizite Freigabe, Secret-Verwaltung, Backup/Restore, Versions-Pinning, Rollback und externe Überwachung; der Workflow aktiviert es nicht automatisch.
