@@ -1,0 +1,98 @@
+import { chmodSync, mkdirSync } from "node:fs";
+import { resolve } from "node:path";
+
+export interface BotConfig {
+  host: string;
+  port: number;
+  username: string;
+  auth: "microsoft" | "offline";
+  protocolVersion: string;
+  authCacheDir: string;
+  targetServer: string;
+  joinServerCommand: string;
+  switchDelayMs: number;
+  switchCooldownMs: number;
+  sqlitePath: string;
+  geminiApiKey: string;
+  geminiModel: string;
+  priceTableVersion: string;
+  dailyBudgetMicrousd: number;
+  dailyTokenBudget: number;
+  inputUsdPerMillion: number;
+  outputUsdPerMillion: number;
+}
+
+function required(value: string | undefined, name: string, fallback?: string): string {
+  const resolved = value ?? fallback;
+  if (!resolved?.trim()) throw new Error(`${name} must be configured`);
+  return resolved.trim();
+}
+
+function positiveInteger(value: string | undefined, name: string, fallback: number): number {
+  const parsed = Number(value ?? fallback);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) throw new Error(`${name} must be a positive integer`);
+  return parsed;
+}
+
+function pricePerMillion(value: string | undefined, name: string): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`${name} must be a positive USD-per-million-token price`);
+  return parsed;
+}
+
+export function parseUsdToMicrousd(value: string): number {
+  if (!/^\d+(?:\.\d{1,6})?$/.test(value)) throw new Error("MAX_DAILY_LLM_BUDGET_USD must have at most six decimal places");
+  const [whole, fraction = ""] = value.split(".");
+  const micros = BigInt(whole!) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
+  if (micros <= 0n || micros > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new Error("MAX_DAILY_LLM_BUDGET_USD must be positive and within the safe integer range");
+  }
+  return Number(micros);
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
+  const auth = required(env.MC_AUTH, "MC_AUTH", "microsoft");
+  if (auth !== "microsoft" && auth !== "offline") throw new Error("MC_AUTH must be microsoft or offline");
+  if (auth === "offline" && env.MC_ALLOW_OFFLINE_AUTH !== "true") {
+    throw new Error("Offline auth requires MC_ALLOW_OFFLINE_AUTH=true");
+  }
+
+  const targetServer = required(env.MC_TARGET_SERVER, "MC_TARGET_SERVER", "survival");
+  if (!/^[a-z0-9_-]{1,32}$/i.test(targetServer)) throw new Error("MC_TARGET_SERVER is invalid");
+  const joinServerCommand = required(env.MC_JOIN_SERVER_COMMAND, "MC_JOIN_SERVER_COMMAND", `/server ${targetServer}`);
+  if (!new RegExp(`^/server\\s+${targetServer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i").test(joinServerCommand)) {
+    throw new Error("MC_JOIN_SERVER_COMMAND must be /server followed by MC_TARGET_SERVER");
+  }
+
+  const authCacheDir = resolve(required(env.AUTH_CACHE_DIR, "AUTH_CACHE_DIR", "/data/auth-cache"));
+  mkdirSync(authCacheDir, { recursive: true, mode: 0o700 });
+  chmodSync(authCacheDir, 0o700);
+  const sqlitePath = resolve(required(env.SQLITE_PATH, "SQLITE_PATH", "/data/architect.sqlite"));
+  const budgetUsd = required(env.MAX_DAILY_LLM_BUDGET_USD, "MAX_DAILY_LLM_BUDGET_USD", "2.00");
+
+  const priceTableVersion = required(env.LLM_PRICE_TABLE_VERSION, "LLM_PRICE_TABLE_VERSION");
+  if (/^(?:replace|unverified)/i.test(priceTableVersion)) {
+    throw new Error("LLM_PRICE_TABLE_VERSION must identify an operator-verified price table");
+  }
+
+  return {
+    host: required(env.MC_HOST, "MC_HOST", "mc.festas-builds.com"),
+    port: positiveInteger(env.MC_PORT, "MC_PORT", 25565),
+    username: required(env.MC_BOT_USERNAME, "MC_BOT_USERNAME", "FestasArchitect"),
+    auth,
+    protocolVersion: required(env.MC_BOT_PROTOCOL_VERSION, "MC_BOT_PROTOCOL_VERSION", "1.21.4"),
+    authCacheDir,
+    targetServer,
+    joinServerCommand,
+    switchDelayMs: positiveInteger(env.MC_JOIN_SERVER_DELAY_MS, "MC_JOIN_SERVER_DELAY_MS", 5_000),
+    switchCooldownMs: positiveInteger(env.MC_JOIN_SERVER_COOLDOWN_MS, "MC_JOIN_SERVER_COOLDOWN_MS", 60_000),
+    sqlitePath,
+    geminiApiKey: env.GEMINI_API_KEY?.trim() ?? "",
+    geminiModel: required(env.GEMINI_FLASH_MODEL, "GEMINI_FLASH_MODEL", "gemini-2.5-flash"),
+    dailyBudgetMicrousd: parseUsdToMicrousd(budgetUsd),
+    dailyTokenBudget: positiveInteger(env.MAX_DAILY_LLM_TOKENS, "MAX_DAILY_LLM_TOKENS", 200_000),
+    priceTableVersion,
+    inputUsdPerMillion: pricePerMillion(env.GEMINI_FLASH_INPUT_USD_PER_MILLION, "GEMINI_FLASH_INPUT_USD_PER_MILLION"),
+    outputUsdPerMillion: pricePerMillion(env.GEMINI_FLASH_OUTPUT_USD_PER_MILLION, "GEMINI_FLASH_OUTPUT_USD_PER_MILLION")
+  };
+}

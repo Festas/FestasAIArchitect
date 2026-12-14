@@ -1,6 +1,6 @@
-# Datenverträge v1 (Entwurf)
+# Datenverträge v1 (Entwurf) und SQLite v2 (Meilenstein 1)
 
-Noch nicht implementiert. UTF-8/JSON, UTC-Zeitstempel in RFC 3339, IDs als UUID, Minecraft-Blockzustände als Namespaced-IDs inklusive sortierter Properties. Koordinaten sind ganzzahlige Weltkoordinaten, Grenzen inklusiv; Rotation ist im Uhrzeigersinn um Y und nur 0/90/180/270 Grad. Keine privaten Daten oder Credentials in Redis-Keys. Validatoren müssen unbekannte Felder und unbekannte Schema-Versionen ablehnen. Bei Änderungen neue Version einführen; Nachrichten niemals allein aufgrund eines LLM-Ergebnisses akzeptieren.
+Die JSON-/Redis-Verträge und Bau-Tabellen bleiben Entwurf für spätere Meilensteine. Das lokale Chat-Gedächtnis und Kosten-Ledger aus Meilenstein 1 sind als additive SQLite-Schemaversion 2 implementiert. UTF-8/JSON, UTC-Zeitstempel in RFC 3339, IDs als UUID, Minecraft-Blockzustände als Namespaced-IDs inklusive sortierter Properties. Koordinaten sind ganzzahlige Weltkoordinaten, Grenzen inklusiv; Rotation ist im Uhrzeigersinn um Y und nur 0/90/180/270 Grad. Keine privaten Daten oder Credentials in Redis-Keys. Validatoren müssen unbekannte Felder und unbekannte Schema-Versionen ablehnen. Bei Änderungen neue Version einführen; Nachrichten niemals allein aufgrund eines LLM-Ergebnisses akzeptieren.
 
 ## Redis: Keys, Lebensdauer und Transport
 
@@ -130,6 +130,33 @@ CREATE TABLE llm_usage (id TEXT PRIMARY KEY, utc_day TEXT NOT NULL, provider TEX
   reserved_microusd INTEGER NOT NULL, actual_microusd INTEGER, reserved_tokens INTEGER NOT NULL, actual_tokens INTEGER, state TEXT NOT NULL);
 CREATE TABLE executor_fence (id INTEGER PRIMARY KEY CHECK(id=1), token INTEGER NOT NULL);
 ```
+
+### SQLite v2: Chatgedächtnis und LLM-Kosten (implementiert)
+
+Die Bot-Datenbank setzt `PRAGMA user_version=2`, aktiviert Foreign Keys, WAL und `busy_timeout=5000`; Datenbank und dediziertes Datenverzeichnis erhalten restriktive Dateirechte. Bei einem vorhandenen Datenbankstand aus dem v1-Entwurf werden `conversation_memory` nach `player_memories`, `llm_usage` nach `llm_usage_ledger` und fehlende Spielernamen-/Preistabellenspalten additiv migriert. Neuere unbekannte `user_version`-Werte werden abgelehnt.
+
+```sql
+CREATE TABLE player_memories (
+  player_uuid TEXT PRIMARY KEY, player_name TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',
+  recent_interactions_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(recent_interactions_json)),
+  updated_at TEXT NOT NULL, expires_at TEXT NOT NULL
+);
+CREATE TABLE player_suggestions (
+  id TEXT PRIMARY KEY, player_uuid TEXT NOT NULL, player_name TEXT NOT NULL,
+  text TEXT NOT NULL CHECK(length(text) BETWEEN 1 AND 1000),
+  status TEXT NOT NULL CHECK(status IN ('pending','considered','rejected')), created_at TEXT NOT NULL
+);
+CREATE TABLE llm_usage_ledger (
+  id TEXT PRIMARY KEY, utc_day TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+  price_table_version TEXT NOT NULL, reserved_microusd INTEGER NOT NULL CHECK(reserved_microusd >= 0),
+  actual_microusd INTEGER, reserved_tokens INTEGER NOT NULL, actual_tokens INTEGER,
+  state TEXT NOT NULL CHECK(state IN ('reserved','settled','unknown'))
+);
+```
+
+`recent_interactions_json` enthält höchstens acht `{role,text,at}`-Einträge; Texte sind auf 500 Zeichen begrenzt und laufen nach 30 Tagen ab. Der Kontext eines LLM-Aufrufs enthält nur die letzten vier Interaktionen desselben Spieler-UUIDs. `deletePlayerData(playerUuid)` entfernt Gesprächsgedächtnis und Vorschläge dieses Spielers. Vorschläge sind ausschließlich unverbindliche Planner-Eingaben und werden nicht ausgeführt. Namen/UUIDs und private Unterhaltung werden nicht nach Redis oder in den öffentlichen Status gespiegelt.
+
+Jede Anfrage reserviert innerhalb einer `BEGIN IMMEDIATE`-Transaktion Worst-Case-Kosten und Token vor dem Provider-Aufruf. Die UTC-Tagesbudgets summieren settled actuals sowie offene/unklare Reservierungen. `price_table_version` und positive Input-/Outputpreise je Million Tokens müssen Betreiber-seitig explizit konfiguriert und geprüft sein. Fehlen Usage-Metadaten oder ist das Provider-Ergebnis unklar, bleibt die Reservierung mit Status `unknown` konservativ im Budget; sie wird nicht stillschweigend freigegeben.
 
 Jobs durchlaufen `draft -> validated -> executing -> completed` bzw. `paused`/`failed`; Zustandswechsel und bestätigt beobachtete Operationen transaktional sichern. Nur ein Executor mit gültigem Lease/Fencing darf fortfahren; nach Verlust sofort stoppen. Remote-Welt und SQLite bilden keine atomare Transaktion: beim Neustart zuerst Soll-/Ist-/Vorzustand vergleichen, Konflikte pausieren. Verbrauchte Sequenznummern nie blind wiederholen. Chronik und Chat-Erinnerungen erhalten Lösch-/Aufbewahrungsregeln, keine rohen privaten Unterhaltungen im öffentlichen Feed.
 

@@ -1,6 +1,6 @@
 # Architektur-Zielbild
 
-> Entwurf, nicht implementiert. Der erste Stand enthält weder Netzwerk-Client noch Plugin, Validator, LLM-Adapter oder Sicherheitskontrollen. Bis die Roadmap und Integrationstests abgeschlossen sind, nicht produktiv einsetzen.
+> Zielarchitektur, teilweise mit Meilenstein 1 implementiert. Der Bot-Client bietet Login/Reconnect, natürliche Idle-Präsenz, tool-freien Chat, SQLite-Gedächtnis und Gemini-System-1-Adapter. Paper-Bridge, Verifier, Planner und jede Bauausführung sind weiterhin nicht implementiert; vor Produktiveinsatz ist der echte Velocity-/Paper-26.2-Integrationstest erforderlich.
 
 ## Topologie und Vertrauensgrenzen
 
@@ -37,7 +37,7 @@ Der Account verbindet sich regulär mit Velocity und wechselt gegebenenfalls üb
 | Modul | Verantwortung | Darf nicht |
 |---|---|---|
 | `plugins/paper-ai-bridge` | Bounding-Box-begrenzte Terrain-/Volumen-Snapshots und Claim-Abfragen; immutable `ChunkSnapshot` main-thread, Umwandlung/Redis async | Blöcke, Entities oder Inventare ändern, Main-Thread mit IO blockieren, Chunks ungeprüft laden |
-| `packages/bot-client` | Verbindung/Reconnect, Bewegung, Interaktion, Inventar, lokale Checkpoints, isolierter Chat | LLM direkt Aktionen ausführen lassen oder Schutzgrenzen umgehen |
+| `packages/bot-client` | Meilenstein 1: Verbindung/Reconnect, reine Blick-Idle-Präsenz, isolierter Chat und lokale SQLite-Daten; spätere Meilensteine: Bewegung/Interaktion/Inventar/Checkpoints | In Meilenstein 1 Blöcke/Inventar verändern, LLM direkt Aktionen ausführen lassen oder Schutzgrenzen umgehen |
 | `packages/city-planner` | verdichtete Karte, Chronik und Vorschläge zu Template-/Standort-/Rotationsentscheidung verdichten | einzelne Voxel frei durch das Modell erfinden oder unvalidierte Jobs freigeben |
 | `packages/verifier` | deterministischer Preflight, Weg/Fundament und Post-Build-Kritik/Repair | LLM-Ergebnis ohne erneuten vollständigen Preflight ausführen |
 | `packages/shared` | versionierte Zod-/TS-Schemas, pure Typen und Provider-Verträge | Credentials, privilegierte Tools oder implizite Kompatibilität verstecken |
@@ -62,7 +62,7 @@ flowchart TD
   Post -->|Abschluss oder Eskalation| Chronicle[(Chronik)]
 ```
 
-`LLMProvider` ist eine austauschbare Schnittstelle `generateText(request)` und `generateVision(request)` mit Modellrolle, strukturiertem Ergebnis, Usage, Timeout und Fehlern; Provider-Keys bleiben im Adapter. Gemini ist Default (Flash für Chat, stärkeres Reasoning/Vision für Planung/Kritik); OpenAI und Anthropic liefern dieselben validierten Ergebnisse. Modellnamen sind konfigurierbar und auf Verfügbarkeit/Preise zu prüfen. Alle Aufrufe laufen durch ein gemeinsames Budget-Gateway, nie direkt aus dem Chat zu Minecraft-Tools.
+`LLMProvider` ist eine austauschbare Schnittstelle `generateText(request)` und `generateVision(request)` mit Modellrolle, strukturiertem Ergebnis, Usage, Timeout und Fehlern; Provider-Keys bleiben im Adapter. In Meilenstein 1 sind der tool-freie `generateText`-Vertrag und der Gemini-Flash-Adapter für Chat vorhanden; Vision, Planung, weitere Provider und das vollständige gemeinsame Gateway bleiben Folgearbeit. Modellnamen sind konfigurierbar und Preise müssen Betreiber-seitig geprüft werden. Der Chat hat keine Minecraft-Tools.
 
 Der Executor benutzt Mineflayer/Pathfinder und normale Spielerinteraktionen (Blick, Reichweite, Armbewegung, realistische Rate, Werkzeuge, Stuck-Detection). Im Default `HYBRID_DEPOT` liegen Materialien in explizit erlaubten Lagerkisten, die physisch geöffnet werden. Für Höhen über vier Blöcken sichere temporäre Gerüste planen, mitprüfen, selbst abbauen und nach Crash nachverfolgen. `FULL_SURVIVAL` ist nur eine zukünftige Übergabe der Materialbedarfsliste an Gathering; kein automatischer Fallback. Pro Block wird nach beobachteter Serverbestätigung dauerhaft checkpointed; nach Crash bleibt ein Fenster zwischen Aktion und Checkpoint. Deshalb vor jedem Retry Live-Weltzustand lesen, Soll/Ist vergleichen und nur bei sicher identischem Vorzustand erneut agieren; Konflikte pausieren. Exakt-einmalige Netzwerkaktionen sind nicht garantiert.
 
@@ -90,4 +90,4 @@ Nach bestätigtem Abschluss werden sichere Aussichtspunkte deterministisch gewä
 
 SQLite im persistenten Volume ist die lokale Quelle für Aufträge, Blockstatus, Gesprächsreferenzen und Chronik; Redis ist flüchtiger Transport/Cache, nicht die alleinige dauerhafte Queue. Ein einzelner aktiver Executor hält einen zeitlich begrenzten, fencing-fähigen Lease; SQLite-Transaktionen und idempotente IDs schützen Wiederholungen. MariaDB/MySQL ist eine spätere Adapter-Option mit gleichen Semantiken, kein zweiter gleichzeitiger Writer. Öffentlicher Status ist eine gesonderte, datensparsame Projektion; kein Redis-Rohzugriff der Website auf private Schlüssel.
 
-Der Compose-Scaffold ist nur ein Platzhalter und startet keinen Agenten. Persistente Volumes müssen vor Betrieb für den nichtprivilegierten Container beschreibbar provisioniert werden. Deployment benötigt später explizite Freigabe, Secret-Verwaltung, Backup/Restore, Versions-Pinning, Rollback und externe Überwachung; der Workflow aktiviert es nicht automatisch.
+Das Compose-Profil `scaffold` bleibt ein Platzhalter; das getrennte Profil `bot` startet den Meilenstein-1-Client mit persistentem `/data`-Volume und ohne veröffentlichte Ports. Persistente Volumes müssen vor Betrieb für den nichtprivilegierten Container beschreibbar provisioniert werden. Deployment benötigt später explizite Freigabe, Secret-Verwaltung, Backup/Restore, Versions-Pinning, Rollback und externe Überwachung; der Workflow aktiviert es nicht automatisch.

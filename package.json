@@ -2,8 +2,9 @@
   "name": "@festas/ai-architect",
   "version": "1.0.0",
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
-    "check": "npm run check --workspaces --if-present"
+    "build": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/bot-client && npm run build --workspace=@festas/city-planner && npm run build --workspace=@festas/verifier",
+    "check": "npm run build --workspace=@festas/shared && npm run check --workspace=@festas/shared && npm run check --workspace=@festas/bot-client && npm run check --workspace=@festas/city-planner && npm run check --workspace=@festas/verifier",
+    "test": "npm run build && node --test packages/bot-client/dist/*.test.js"
   },
   "private": true,
   "workspaces": [
@@ -14,5 +15,8 @@
   },
   "devDependencies": {
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "uuid": "11.1.1"
   }
 }
