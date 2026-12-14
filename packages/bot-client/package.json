@@ -3,8 +3,16 @@
   "version": "1.0.0",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "check": "tsc -p tsconfig.json --noEmit"
+    "check": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js"
   },
   "type": "module",
-  "private": true
+  "private": true,
+  "dependencies": {
+    "@festas/shared": "1.0.0",
+    "mineflayer": "4.39.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12"
+  }
 }

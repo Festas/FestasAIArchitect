@@ -3,6 +3,17 @@ services:
     profiles: ["scaffold"]
     build: .
     env_file: .env
+    command: ["node", "-e", "console.log('Scaffold profile: bot is not started')"]
+    volumes:
+      - architect-data:/data
+    networks:
+      - minecraft-internal
+  bot:
+    profiles: ["bot"]
+    build: .
+    env_file: .env
+    init: true
+    restart: unless-stopped
     volumes:
       - architect-data:/data
     networks:

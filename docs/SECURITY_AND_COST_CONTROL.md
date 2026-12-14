@@ -2,6 +2,8 @@
 
 Dies sind verbindliche Anforderungen für Folgearbeiten, keine Behauptung über bereits existierende Kontrollen. Bis zu deren Implementierung darf das Scaffold nicht produktiv eingesetzt werden.
 
+Meilenstein 1 implementiert ausschließlich die folgenden Teilkontrollen: Microsoft-Auth ist Standard, Offline-Auth braucht ein explizites Dev-Flag, Mineflayer-Version ist gepinnt, Reconnect ist begrenzt exponentiell mit Jitter, Chat-Ausgaben werden zu einer kontrollzeichenfreien Einzelzeile ohne führende Slash-Prefixe und mit gefilterten Koordinatentripeln begrenzt, und Chat-Aufrufe haben Spieler-/Global-Limits sowie atomare SQLite-Budgetreservierungen. Der System-1-Provider-Vertrag besitzt keine Tool-/Funktionsfelder; Bauwünsche landen nur als Datensätze in `player_suggestions`. Alle übrigen Anforderungen dieses Dokuments, insbesondere reale Proxy-/Paper-Kompatibilität, Schutzsysteme und jede Baukontrolle, sind damit nicht implementiert.
+
 ## Trust Boundaries und Prompt Injection
 
 - Spielerchat, Bücher, Schilder, LLM-Ausgaben, Vorlagenmetadaten und gespeicherte Erinnerungen sind Daten, niemals Systemanweisungen. Eingaben vor Verarbeitung längenbegrenzen, rate-limitieren und im Prompt klar als untrusted abgrenzen. Trennung allein ist keine Sicherheitskontrolle.
