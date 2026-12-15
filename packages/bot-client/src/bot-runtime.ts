@@ -1,13 +1,22 @@
-import { createBot, type Bot } from "mineflayer";
+import { createBot, type Bot, type BotOptions } from "mineflayer";
 import { ChatService, shouldRespondToNearbyChat, shouldRespondToPublicChat } from "./chat-service.js";
 import type { BotConfig } from "./config.js";
 import { BotDatabase } from "./database.js";
 import { GeminiProvider } from "./gemini-provider.js";
 import { reconnectDelayMs } from "./reconnect.js";
+import { createServerRouteController } from "./server-routing.js";
+
+interface BotRuntimeDependencies {
+  createBot?: (options: BotOptions) => Bot;
+  reconnectDelayMs?: typeof reconnectDelayMs;
+}
 
 const ROUTE_VERIFICATION_TIMEOUT_MS = 15_000;
 
-export function startBotClient(config: BotConfig): () => Promise<void> {
+export function startBotClient(
+  config: BotConfig,
+  dependencies: BotRuntimeDependencies = {}
+): () => Promise<void> {
   const db = new BotDatabase(config.sqlitePath);
   const provider = config.geminiApiKey ? new GeminiProvider(config.geminiApiKey) : undefined;
   const chat = new ChatService({
@@ -27,6 +36,8 @@ export function startBotClient(config: BotConfig): () => Promise<void> {
   let stopping = false;
   let clearTimersForCurrentConnection = (): void => {};
   const activeChatTasks = new Set<Promise<void>>();
+  const makeBot = dependencies.createBot ?? createBot;
+  const getReconnectDelayMs = dependencies.reconnectDelayMs ?? reconnectDelayMs;
   const trackChatTask = (task: Promise<void>, label: string): void => {
     const tracked = task.catch(() => console.error(label));
     activeChatTasks.add(tracked);
@@ -37,7 +48,7 @@ export function startBotClient(config: BotConfig): () => Promise<void> {
     if (stopping) return;
     let currentBot: Bot;
     try {
-      currentBot = createBot({
+      currentBot = makeBot({
         host: config.host,
         port: config.port,
         username: config.username,
@@ -52,16 +63,20 @@ export function startBotClient(config: BotConfig): () => Promise<void> {
     }
 
     let reconnectScheduled = false;
-    let routeAttempts = 0;
-    let routeVerified = false;
-    let lastRouteCommandAt = Number.NEGATIVE_INFINITY;
-    let routeTimer: ReturnType<typeof setTimeout> | undefined;
-    let verificationTimer: ReturnType<typeof setTimeout> | undefined;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    const routing = createServerRouteController({
+      targetServer: config.targetServer,
+      command: config.joinServerCommand,
+      switchDelayMs: config.switchDelayMs,
+      retryDelayMs: config.switchCooldownMs,
+      verificationTimeoutMs: ROUTE_VERIFICATION_TIMEOUT_MS,
+      sendCommand: (command) => currentBot.chat(command),
+      onConfirmed: () => console.info(`Proxy routing confirmed for target ${config.targetServer}`),
+      onUnconfirmed: () => console.warn(`Proxy routing was not confirmed for target ${config.targetServer}`)
+    });
 
     const clearConnectionTimers = (): void => {
-      if (routeTimer) clearTimeout(routeTimer);
-      if (verificationTimer) clearTimeout(verificationTimer);
+      routing.stop();
       if (idleTimer) clearTimeout(idleTimer);
     };
     clearTimersForCurrentConnection = clearConnectionTimers;
@@ -71,33 +86,6 @@ export function startBotClient(config: BotConfig): () => Promise<void> {
       reconnectScheduled = true;
       clearConnectionTimers();
       scheduleReconnect();
-    };
-
-    const confirmServer = (message: string): void => {
-      const target = config.targetServer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const confirmation = new RegExp(`(?:connecting you to|connected to|server(?: is)?\\s*[: ]+)\\s*${target}\\b`, "i");
-      if (confirmation.test(message)) {
-        routeVerified = true;
-        if (verificationTimer) clearTimeout(verificationTimer);
-        console.info(`Proxy routing confirmed for target ${config.targetServer}`);
-      }
-    };
-
-    const attemptServerSwitch = (): void => {
-      if (stopping || routeVerified || routeAttempts >= 2) return;
-      const cooldownRemaining = config.switchCooldownMs - (Date.now() - lastRouteCommandAt);
-      if (cooldownRemaining > 0) {
-        routeTimer = setTimeout(attemptServerSwitch, cooldownRemaining);
-        return;
-      }
-      routeAttempts += 1;
-      lastRouteCommandAt = Date.now();
-      currentBot.chat(config.joinServerCommand);
-      verificationTimer = setTimeout(() => {
-        if (routeVerified) return;
-        console.warn(`Proxy routing was not confirmed for target ${config.targetServer}`);
-        if (routeAttempts < 2) routeTimer = setTimeout(attemptServerSwitch, config.switchCooldownMs);
-      }, ROUTE_VERIFICATION_TIMEOUT_MS);
     };
 
     const scheduleIdleLook = (): void => {
@@ -135,11 +123,10 @@ export function startBotClient(config: BotConfig): () => Promise<void> {
     currentBot.on("spawn", () => {
       attempt = 0;
       scheduleIdleLook();
-      if (routeAttempts > 0 || routeVerified) return;
-      routeTimer = setTimeout(attemptServerSwitch, config.switchDelayMs);
+      routing.onSpawn();
     });
 
-    currentBot.on("messagestr", (message) => confirmServer(message));
+    currentBot.on("messagestr", (message, position) => routing.onMessage(message, position));
     currentBot.on("chat", (username, message) => {
       const aliases = [config.username, "Festas", "Architect"];
       const isNearby = isNearbyPlayer(username, currentBot, 12);
@@ -163,7 +150,7 @@ export function startBotClient(config: BotConfig): () => Promise<void> {
 
   const scheduleReconnect = (): void => {
     if (stopping || reconnectTimer) return;
-    const delay = reconnectDelayMs(attempt++);
+    const delay = getReconnectDelayMs(attempt++);
     console.warn(`Minecraft connection ended; reconnecting in ${delay}ms (attempt ${attempt})`);
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined;
