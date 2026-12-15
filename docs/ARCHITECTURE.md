@@ -1,6 +1,6 @@
 # Architektur-Zielbild
 
-> Zielarchitektur, teilweise mit Meilenstein 1 und der Read-Only-Paper-Bridge aus Meilenstein 2 implementiert. Der Bot-Client bietet Login/Reconnect, natürliche Idle-Präsenz, tool-freien Chat, SQLite-Gedächtnis und Gemini-System-1-Adapter. Die Paper-Bridge liefert begrenzte Read-Only-Snapshots; Verifier, Planner und jede Bauausführung sind weiterhin nicht implementiert. Vor Produktiveinsatz ist der echte Velocity-/Paper-26.2-Integrationstest erforderlich.
+> Zielarchitektur, teilweise mit Meilenstein 1, der Read-Only-Paper-Bridge aus Meilenstein 2 und der Offline-Blueprint-Pipeline aus Meilenstein 3a implementiert. Der Bot-Client bietet Login/Reconnect, natürliche Idle-Präsenz, tool-freien Chat, SQLite-Gedächtnis und Gemini-System-1-Adapter. Verifier, System-2-Planer und Bauausführung sind weiterhin nicht implementiert. Vor Produktiveinsatz ist der echte Velocity-/Paper-26.2-Integrationstest erforderlich.
 
 ## Topologie und Vertrauensgrenzen
 
@@ -38,7 +38,7 @@ Der Account verbindet sich regulär mit Velocity und wechselt gegebenenfalls üb
 |---|---|---|
 | `plugins/paper-ai-bridge` | Implementiert: Bounding-Box-begrenzte Terrain-/Volumen-Snapshots und Claim-Abfragen; immutable `ChunkSnapshot` main-thread in begrenzten Tick-Batches, Verarbeitung/Redis async | Blöcke, Entities oder Inventare ändern, Main-Thread mit IO blockieren, Chunks ungeprüft laden |
 | `packages/bot-client` | Meilenstein 1: Verbindung/Reconnect, reine Blick-Idle-Präsenz, isolierter Chat und lokale SQLite-Daten; spätere Meilensteine: Bewegung/Interaktion/Inventar/Checkpoints | In Meilenstein 1 Blöcke/Inventar verändern, LLM direkt Aktionen ausführen lassen oder Schutzgrenzen umgehen |
-| `packages/city-planner` | verdichtete Karte, Chronik und Vorschläge zu Template-/Standort-/Rotationsentscheidung verdichten | einzelne Voxel frei durch das Modell erfinden oder unvalidierte Jobs freigeben |
+| `packages/city-planner` | 3a: Offline-Import, Protokollprüfung, Rotation, Materialtausch und Bausortierung; später: Karte, Chronik und Template-/Standortwahl | einzelne Voxel frei durch das Modell erfinden oder unvalidierte Jobs freigeben |
 | `packages/verifier` | deterministischer Preflight, Weg/Fundament und Post-Build-Kritik/Repair | LLM-Ergebnis ohne erneuten vollständigen Preflight ausführen |
 | `packages/shared` | versionierte Zod-/TS-Schemas, pure Typen und Provider-Verträge | Credentials, privilegierte Tools oder implizite Kompatibilität verstecken |
 
@@ -67,6 +67,8 @@ flowchart TD
 Der Executor benutzt Mineflayer/Pathfinder und normale Spielerinteraktionen (Blick, Reichweite, Armbewegung, realistische Rate, Werkzeuge, Stuck-Detection). Im Default `HYBRID_DEPOT` liegen Materialien in explizit erlaubten Lagerkisten, die physisch geöffnet werden. Für Höhen über vier Blöcken sichere temporäre Gerüste planen, mitprüfen, selbst abbauen und nach Crash nachverfolgen. `FULL_SURVIVAL` ist nur eine zukünftige Übergabe der Materialbedarfsliste an Gathering; kein automatischer Fallback. Pro Block wird nach beobachteter Serverbestätigung dauerhaft checkpointed; nach Crash bleibt ein Fenster zwischen Aktion und Checkpoint. Deshalb vor jedem Retry Live-Weltzustand lesen, Soll/Ist vergleichen und nur bei sicher identischem Vorzustand erneut agieren; Konflikte pausieren. Exakt-einmalige Netzwerkaktionen sind nicht garantiert.
 
 ## Verifier-Pipeline
+
+Meilenstein 3a liefert ausschließlich lokale Blueprint-Daten und berechnet eine Platzierreihenfolge relativ zu explizit übergebenen Trägerblöcken. Die Kompatibilitätsprüfung verwendet die statische Java-1.21.4-Registry, keine Live-Übersetzung. Ein `BuildSequence`-Resultat bescheinigt weder Erreichbarkeit noch Claims, aktuelle Weltzustände, konkrete Survival-Interaktionen oder Paper-/ViaBackwards-Kompatibilität.
 
 ```mermaid
 flowchart LR

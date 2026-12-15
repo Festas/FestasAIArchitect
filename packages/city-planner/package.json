@@ -6,5 +6,11 @@
     "check": "tsc -p tsconfig.json --noEmit"
   },
   "type": "module",
-  "private": true
+  "private": true,
+  "dependencies": {
+    "@festas/shared": "1.0.0",
+    "minecraft-data": "3.120.0",
+    "prismarine-nbt": "2.8.0",
+    "zod": "4.6.7"
+  }
 }
