@@ -12,7 +12,7 @@ import { compileCatalog } from "./compile-blueprints.js";
 type Tags = nbt.Compound["value"];
 type Block = [Position, string];
 
-function schem(size: Position, blocks: Block[], entities: Tags[] = [], version = 3) {
+function schem(size: Position, blocks: Block[], entities: Tags[] = [], version = 3, paletteKeys = ["BlockPalette"]) {
   const states = [...new Set(["minecraft:air", ...blocks.map(([, state]) => state)])];
   const data = new Array<number>(size[0] * size[1] * size[2]).fill(0);
   for (const [pos, state] of blocks) data[voxelIndex(size, pos)] = states.indexOf(state);
@@ -24,7 +24,7 @@ function schem(size: Position, blocks: Block[], entities: Tags[] = [], version =
     Offset: { type: "intArray", value: [-100, 64, 81] },
   };
   const value = version === 3
-    ? { Schematic: nbt.comp({ ...geometry, Blocks: nbt.comp({ Palette: palette, Data: nbt.byteArray(data), BlockEntities: blockEntities }) }) }
+    ? { Schematic: nbt.comp({ ...geometry, Blocks: nbt.comp({ ...Object.fromEntries(paletteKeys.map(key => [key, palette])), Data: nbt.byteArray(data), BlockEntities: blockEntities }) }) }
     : { ...geometry, Palette: palette, BlockData: nbt.byteArray(data), BlockEntities: blockEntities };
   return gzipSync(nbt.writeUncompressed({ type: "compound", name: version === 2 ? "Schematic" : "", value }));
 }
@@ -48,6 +48,14 @@ function fixture() {
     Data: nbt.comp({ front_text: nbt.comp({ messages }) }),
   }]);
 }
+
+test("accepts the legacy v3 Palette alias and rejects ambiguous v3 palettes", async () => {
+  const blocks: Block[] = [[pos(0, 0, 0), "minecraft:stone"]];
+  const legacy = await importSchematic(schem([1, 1, 1], blocks, [], 3, ["Palette"]), "legacy");
+  assert.equal(legacy.model.voxels[0].state, "minecraft:stone");
+  await assert.rejects(importSchematic(schem([1, 1, 1], blocks, [], 3, ["BlockPalette", "Palette"]), "both"), /exactly one block palette/);
+  await assert.rejects(importSchematic(schem([1, 1, 1], blocks, [], 3, []), "none"), /exactly one block palette/);
+});
 
 test("imports a modern v3 sign, strips the marker and counts multi-voxel materials once", async () => {
   const { blueprint, model } = await importSchematic(fixture(), "house");

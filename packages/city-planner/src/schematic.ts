@@ -188,8 +188,11 @@ export async function importSchematic(input: Buffer, id: string, blockFallbackMa
     }
   }
   const blocks = version === 3 ? read(root, "Blocks", "compound") : root;
+  // Sponge v3 renamed the block palette to BlockPalette; common writers (e.g. WorldEdit) still emit Palette.
+  const paletteKeys = version === 3 ? ["BlockPalette", "Palette"].filter(key => tag(blocks, key)) : ["Palette"];
+  if (paletteKeys.length !== 1) throw new Error("Schematic must contain exactly one block palette");
   const palette = new Map<number, string>();
-  for (const [state, entry] of Object.entries(read(blocks, "Palette", "compound"))) {
+  for (const [state, entry] of Object.entries(read(blocks, paletteKeys[0], "compound"))) {
     if (entry?.type !== "int" || entry.value < 0 || palette.has(entry.value)) throw new Error("Invalid or duplicate palette ID");
     palette.set(entry.value, qualify(state));
   }
@@ -205,10 +208,10 @@ export async function importSchematic(input: Buffer, id: string, blockFallbackMa
       validated.set(index, block);
       return block;
     });
-    for (const [index, state] of palette) {
-      if (!validated.has(index)) validateState(state, fallback);
-    }
   });
+  for (const [index, state] of palette) {
+    if (!validated.has(index)) validateState(state, fallback);
+  }
   const markers = extractMarkers(size, states, blocks, version);
   const { model, billOfMaterials } = normalizeModel(size, states);
   return blueprintPackageSchema.parse({
