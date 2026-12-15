@@ -1,0 +1,81 @@
+name: Production SSH connection smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ssh-smoke-test:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 2
+    steps:
+      - name: Verify SSH identity
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$SSH_HOST" ]] ||
+            [[ ! "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] ||
+            [[ -z "$SSH_USER" ]] ||
+            [[ ! "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] ||
+            [[ -z "$SSH_PRIVATE_KEY" || -z "$SSH_KNOWN_HOSTS" ]] ||
+            [[ ! "$SSH_PORT" =~ ^[0-9]{1,5}$ ]]; then
+            printf '%s\n' 'SSH smoke test configuration is invalid.' >&2
+            exit 1
+          fi
+
+          port=$((10#$SSH_PORT))
+          if (( port < 1 || port > 65535 )); then
+            printf '%s\n' 'SSH smoke test configuration is invalid.' >&2
+            exit 1
+          fi
+
+          temp_dir="$(mktemp -d "${RUNNER_TEMP}/ssh-smoke.XXXXXXXX")"
+          chmod 700 "$temp_dir"
+          trap 'rm -rf -- "$temp_dir"' EXIT
+
+          key_file="$temp_dir/id"
+          known_hosts_file="$temp_dir/known_hosts"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$key_file"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$known_hosts_file"
+          chmod 600 "$key_file" "$known_hosts_file"
+          unset SSH_PRIVATE_KEY SSH_KNOWN_HOSTS
+
+          if ! remote_user="$(
+            ssh -F /dev/null \
+              -i "$key_file" \
+              -p "$port" \
+              -o BatchMode=yes \
+              -o ConnectTimeout=10 \
+              -o IdentitiesOnly=yes \
+              -o IdentityAgent=none \
+              -o PasswordAuthentication=no \
+              -o KbdInteractiveAuthentication=no \
+              -o PreferredAuthentications=publickey \
+              -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$known_hosts_file" \
+              -o GlobalKnownHostsFile=/dev/null \
+              -o UpdateHostKeys=no \
+              -o ClearAllForwardings=yes \
+              -o RequestTTY=no \
+              "$SSH_USER@$SSH_HOST" id -un 2>/dev/null
+          )"; then
+            printf '%s\n' 'SSH identity verification failed.' >&2
+            exit 1
+          fi
+
+          if [[ "$remote_user" != "$SSH_USER" ]]; then
+            printf '%s\n' 'SSH identity verification failed.' >&2
+            exit 1
+          fi
+
+          printf '%s\n' 'SSH identity verified.'
