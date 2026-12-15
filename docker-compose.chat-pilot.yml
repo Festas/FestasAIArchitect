@@ -1,0 +1,49 @@
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      MC_HOST: ${MC_HOST:?Set MC_HOST}
+      MC_PORT: ${MC_PORT:-25565}
+      MC_TARGET_SERVER: ${MC_TARGET_SERVER:?Set MC_TARGET_SERVER}
+      MC_BOT_USERNAME: ${MC_BOT_USERNAME:?Set MC_BOT_USERNAME}
+      MC_AUTH: ${MC_AUTH:?Set MC_AUTH}
+      MC_ALLOW_OFFLINE_AUTH: ${MC_ALLOW_OFFLINE_AUTH:?Set MC_ALLOW_OFFLINE_AUTH}
+      MC_BOT_PROTOCOL_VERSION: ${MC_BOT_PROTOCOL_VERSION:?Set MC_BOT_PROTOCOL_VERSION}
+      AUTH_CACHE_DIR: ${AUTH_CACHE_DIR:?Set AUTH_CACHE_DIR}
+      MC_JOIN_SERVER_COMMAND: ${MC_JOIN_SERVER_COMMAND:?Set MC_JOIN_SERVER_COMMAND}
+      MC_JOIN_SERVER_DELAY_MS: ${MC_JOIN_SERVER_DELAY_MS:?Set MC_JOIN_SERVER_DELAY_MS}
+      MC_JOIN_SERVER_COOLDOWN_MS: ${MC_JOIN_SERVER_COOLDOWN_MS:?Set MC_JOIN_SERVER_COOLDOWN_MS}
+      SQLITE_PATH: ${SQLITE_PATH:?Set SQLITE_PATH}
+      GEMINI_FLASH_MODEL: ${GEMINI_FLASH_MODEL:?Set GEMINI_FLASH_MODEL}
+      LLM_PRICE_TABLE_VERSION: ${LLM_PRICE_TABLE_VERSION:?Set LLM_PRICE_TABLE_VERSION}
+      GEMINI_FLASH_INPUT_USD_PER_MILLION: ${GEMINI_FLASH_INPUT_USD_PER_MILLION:?Set GEMINI_FLASH_INPUT_USD_PER_MILLION}
+      GEMINI_FLASH_OUTPUT_USD_PER_MILLION: ${GEMINI_FLASH_OUTPUT_USD_PER_MILLION:?Set GEMINI_FLASH_OUTPUT_USD_PER_MILLION}
+      MAX_DAILY_LLM_BUDGET_USD: ${MAX_DAILY_LLM_BUDGET_USD:?Set MAX_DAILY_LLM_BUDGET_USD}
+      MAX_DAILY_LLM_TOKENS: ${MAX_DAILY_LLM_TOKENS:?Set MAX_DAILY_LLM_TOKENS}
+      GEMINI_API_KEY_FILE: /run/secrets/gemini_api_key
+    init: true
+    restart: "no"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 768m
+    cpus: 1.0
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    volumes:
+      - chat-pilot-data:/data
+    secrets:
+      - source: gemini_api_key
+        target: /run/secrets/gemini_api_key
+
+secrets:
+  gemini_api_key:
+    file: ${GEMINI_API_KEY_SOURCE:?Set GEMINI_API_KEY_SOURCE to a protected host file}
+
+volumes:
+  chat-pilot-data:

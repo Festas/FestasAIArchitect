@@ -1,0 +1,116 @@
+# Manuell genehmigter Chat-only-Pilot
+
+## Status und Sicherheitsgrenzen
+
+Dieses Runbook bereitet einen einmaligen, manuell freizugebenden Erststart des Bot-Clients vor. Es ist **keine** Deployment-Automation und kein Nachweis für eine erreichbare oder kompatible Produktionsinstanz. In diesem Agentenlauf werden weder SSH-Zugriff noch Secrets verwendet und weder ein Server noch ein Minecraft-Proxy kontaktiert. Das bestehende Deploy-Job-Template bleibt deaktiviert; der SSH-Smoke-Test aus #13 prüft ausschließlich die dort dokumentierte `production`-Identität und überträgt keine Dateien.
+
+Der Pilot startet nur `bot` über `docker-compose.chat-pilot.yml`. Er verwendet ein eigenes Compose-Projekt, ein eigenes persistentes `/data`-Volume und ein automatisch angelegtes projektlokales Netzwerk. Er bindet weder Paper-Bridge noch Redis ein, veröffentlicht keine Ports und führt keine Bauaktionen aus. Nicht das bestehende Compose-Projekt oder dessen `minecraft-internal`-Netzwerk verwenden. Der Chat hat weiterhin keine Aktions-Tools; Spielerwünsche bleiben unverbindliche Vorschläge.
+
+Der Container hat ein schreibgeschütztes Root-Dateisystem, verwirft Linux-Capabilities, verbietet Privilegieneskalation und begrenzt Prozesse, Speicher und CPU. Nur `/data` und ein kleines temporäres `/tmp` sind schreibbar. Dies ersetzt weder Host-Firewall-Regeln noch die manuelle Prüfung des Docker-Daemons und seines Netzwerkzugriffs. Keine öffentlichen Ports öffnen. Falls der Host ausgehenden Netzwerkverkehr nicht auf die erforderlichen Minecraft-, Microsoft- und Gemini-Ziele begrenzen kann, ist das ein explizites Betreiber-Gate.
+
+## 1. Reproduzierbarer Offline-Preflight
+
+Im geprüften Checkout, ohne Verbindung zu Minecraft, Microsoft, Gemini oder einem Host:
+
+```sh
+npm ci --offline
+npm run pilot:preflight
+```
+
+`npm ci --offline` benötigt bereits im npm-Cache vorhandene Pakete und bricht andernfalls ab; nicht auf Netzwerkzugriff ausweichen. Der Preflight führt Typecheck und bestehende Tests aus und validiert die Pilot-Compose-Konfiguration mit einem temporären, nicht gültigen Test-Key. Er prüft insbesondere Protokoll 1.21.4, Microsoft-Auth, Secret-Datei-Mount, die isolierte Bot-Service-Definition und fehlende Port-, Redis- und Bridge-Bindungen. Er startet keine Container und löscht seine temporäre Testdatei. Ein Fehlschlag ist ein No-Go, nicht manuell zu übergehen.
+
+`.env.chat-pilot.example` und die dortigen Preis-/Budgetwerte sind ausschließlich Offline-Testwerte; der Hostname endet absichtlich auf `.invalid`. Die Datei weder als Live-Konfiguration übernehmen noch mit `up` starten. Ein erfolgreicher Offline-Preflight prüft keine Berechtigungen oder Installationen auf Hetzner.
+
+## 2. Host-Gates und Least-Privilege-Installation
+
+Vor Dateiübertragung, Installation oder Start muss ein Betreiber jeden Punkt auf dem Zielhost selbst prüfen und dokumentieren. Unbekannte oder nicht prüfbare Voraussetzungen bleiben **OFFEN**. Nicht automatisieren, keine Hostkontrollen umgehen.
+
+- [ ] Der bereits vereinbarte `production`-SSH-Vertrag aus #13 ist unverändert eingerichtet: `SSH_PRIVATE_KEY` als Environment-Secret; `SSH_HOST`, `SSH_PORT`, `SSH_USER` und `SSH_KNOWN_HOSTS` als Environment-Variablen; bekannter Hostschlüssel strikt gepinnt. Keine `ssh-keyscan`-Nutzung, kein `StrictHostKeyChecking=no`, kein Root-Login und keine neuen SSH-Schlüssel oder Berechtigungen. Der Smoke-Test führt nur `id -un` aus.
+- [ ] Host-OS/Architektur, freier RAM/Plattenplatz, Firewall, installierte Docker-Engine und Compose-Version, laufender Daemon sowie vorhandene Bot-/Datenpfade sind durch den Betreiber geprüft. Nicht annehmen, dass Docker, Compose oder Rootless Docker installiert bzw. verfügbar sind.
+- [ ] Der Dienst läuft als dedizierter unprivilegierter Bot-Benutzer und Microsoft-Testaccount mit minimalen Rechten; kein OP, Creative, WorldEdit oder Bau-Plugin. Installation und persistente Daten gehören nicht dem Minecraft-/Proxy-Dienstkonto.
+- [ ] Keine Mitgliedschaft in der `docker`-Gruppe vergeben: Docker-Zugriff kann Host-Root entsprechen. Kein pauschales `sudo`, keine breite sudoers-Regel und keine automatisierte Rechteausweitung. Rootless Docker darf nur verwendet werden, wenn der Betreiber dessen Installation, Socket, Benutzerzuordnung und Funktionsfähigkeit auf diesem Host tatsächlich geprüft hat. Ist kein bereits genehmigter, eng begrenzter Weg vorhanden, den Pilot nicht starten.
+- [ ] Ein gegebenenfalls nötiger Host-Eingriff (Dienstkonto, Datenverzeichnis, Daemon-/Netzwerkkonfiguration) wird separat vom Host-Administrator genehmigt und manuell vorgenommen. Der Agenten-Workflow und der SSH-Smoke-Test führen diese Arbeiten nicht aus.
+- [ ] Der Checkout ist auf einen geprüften Commit festgelegt. Es gibt kein `latest`, keine automatische Aktualisierung und keine Änderung an Velocity, Paper, ViaVersion, ViaBackwards, Redis, Website, Forwarding oder Firewall-Schutzregeln.
+- [ ] Netzrichtlinie und laufende Dienste erlauben nur die für Microsoft Device Code/Login, den genehmigten Gemini-Endpunkt und die Velocity-Adresse erforderlichen Verbindungen. Redis und Paper-Bridge werden nicht konfiguriert. Wenn Trennung oder Egress nicht nachvollziehbar sind, No-Go.
+
+Die Runtime-Dateien sind außerhalb des Git-Checkouts in einem vom Betreiber freigegebenen, nur für das Dienstkonto lesbaren Verzeichnis abzulegen. Beispielpfade sind keine Aussage über vorhandene Hetzner-Verzeichnisse:
+
+- nicht geheime Bot-Konfiguration: geschützte Datei, z. B. `pilot.env`, Modus `0600`;
+- Gemini-Key-Datei: eigener geschützter Pfad, Verzeichnis `0700`, Datei `0600`;
+- Auth-Cache und SQLite: ausschließlich das dedizierte Compose-Volume unter `/data`, getrennt von anderen Anwendungen und in Backups als Zugangsdaten enthaltende Daten behandeln.
+
+Der Compose-Secret-Mount bindet die Host-Key-Datei read-only als `/run/secrets/gemini_api_key` ein. Die App akzeptiert entweder `GEMINI_API_KEY_FILE` oder das bestehende `GEMINI_API_KEY`, aber nicht beides. Im Pilot wird ausschließlich die Dateioption verwendet; das Secret steht weder in der Compose-Umgebungsdatei noch in Prozessargumenten, Image, Git, Logs oder Artefakten. Bei einem Daemon, der den eingeschränkten Mount nicht sicher unterstützt, abbrechen und keinen Umweg über Argumente oder Logs verwenden.
+
+## 3. Gemini-Key und Runtime-Konfiguration
+
+Ein GitHub-Actions-Secret wird **nicht** automatisch an Hetzner übertragen. Den Test-Key nur über einen separat freigegebenen, vom Betreiber kontrollierten Provider-/Secret-Manager beziehen. Keinen Key ausgeben, in Actions-Logs kopieren, in einem Issue/PR hinterlegen oder in dieser Agentensitzung verwenden. Keine neuen SSH-Zugangsdaten anfordern.
+
+Auf dem Zielhost im TTY des autorisierten Dienstkontos (Zielpfade zuvor durch den Betreiber freigeben):
+
+```sh
+umask 077
+install -d -m 700 "$HOME/.config/festas-ai/chat-pilot/secrets"
+read -r -s -p 'Gemini test key: ' GEMINI_API_KEY
+printf '\n'
+test -n "$GEMINI_API_KEY"
+printf '%s' "$GEMINI_API_KEY" > "$HOME/.config/festas-ai/chat-pilot/secrets/gemini_api_key"
+unset GEMINI_API_KEY
+chmod 600 "$HOME/.config/festas-ai/chat-pilot/secrets/gemini_api_key"
+```
+
+Die Eingabe wird nicht angezeigt und der Wert wird nicht als Shell-Befehl eingegeben. Abbrechen, wenn kein geschütztes TTY oder kein unabhängig genehmigter Key-Bezug besteht. Die Datei enthält ein Secret im Ruhezustand; Host-Backup, Dateirechte und Daemon-Zugriff müssen entsprechend geschützt sein. Der Container erhält den Key nur als read-only Secret-Datei. Ein leerer oder nicht lesbarer Key blockiert den Start; nicht auf Logs/Argumente/Umgebungsvariablen ausweichen.
+
+Die nicht geheime Runtime-Konfiguration getrennt anlegen und auf die getestete Umgebung beschränken: echter Proxy-Hostname/-Port, freigegebener dedizierter Testaccount, `MC_AUTH=microsoft`, `MC_ALLOW_OFFLINE_AUTH=false`, `MC_TARGET_SERVER=survival`, `MC_JOIN_SERVER_COMMAND=/server survival`, `MC_BOT_PROTOCOL_VERSION=1.21.4`, `AUTH_CACHE_DIR=/data/auth-cache`, `SQLITE_PATH=/data/architect.sqlite`. Compose übernimmt mit `--env-file` nur explizit erlaubte Bot- und Budgetvariablen; zusätzliche Felder in der Hostdatei, insbesondere `REDIS_URL`, Bridge-URLs oder Executor-Freigaben, werden nicht in den Container weitergegeben. Im Secret-Mount ist der Key-Pfad im Container fest auf `/run/secrets/gemini_api_key` gesetzt.
+
+Vor dem Start:
+
+- [ ] `MAX_DAILY_LLM_BUDGET_USD` und `MAX_DAILY_LLM_TOKENS` sind kleine, positive, für diesen Test genehmigte harte Tageslimits (UTC). Als konservativer Startvorschlag höchstens `0.25` USD und `20000` Tokens pro Tag; ein Betreiber darf niedriger ansetzen. Provider-seitiges Spending-Cap zusätzlich auf höchstens dasselbe Budget setzen.
+- [ ] `GEMINI_FLASH_MODEL`, Input-/Outputpreis je Million Tokens und `LLM_PRICE_TABLE_VERSION` beziehen sich auf dieselbe, **zum Startzeitpunkt** anhand der offiziellen Google-Preisliste verifizierte Modell-/Preisrevision. Im nicht geheimen Testprotokoll Modell, Quelle, Abrufdatum, Währung und Version notieren. Beispielwerte, alter Dokumentationsstand oder unklare Preise bedeuten No-Go; keine Preise schätzen.
+- [ ] `docker compose ... config --quiet` besteht mit den vorgesehenen Pfaden. Niemals den gerenderten Compose-Text veröffentlichen. Das Preflight-Skript führt nur den sicheren Offline-Test mit einer temporären Fake-Datei aus.
+- [ ] Der Bot-Benutzer kann nur sein eigenes persistentes Volume beschreiben; Auth-Cache und SQLite sind persistent und gegen andere Dienste/Benutzer abgegrenzt. Der Auth-Cache enthält Microsoft-Tokens und ist wie ein Secret zu schützen.
+
+## 4. Kontrollierter Erststart und Live-Gate
+
+Erst nach expliziter Betreiberfreigabe auf dem Zielhost und im geprüften Release-Checkout ausführen. Die folgenden Platzhalter sind Pfade, keine zu übernehmenden Hetzner-Vorgaben:
+
+```sh
+export CHAT_PILOT_ENV_FILE=/freigegebener/pfad/pilot.env
+export GEMINI_API_KEY_SOURCE="$HOME/.config/festas-ai/chat-pilot/secrets/gemini_api_key"
+docker compose --env-file "$CHAT_PILOT_ENV_FILE" -p festas-chat-pilot -f docker-compose.chat-pilot.yml config --quiet
+docker compose --env-file "$CHAT_PILOT_ENV_FILE" -p festas-chat-pilot -f docker-compose.chat-pilot.yml build bot
+docker compose --env-file "$CHAT_PILOT_ENV_FILE" -p festas-chat-pilot -f docker-compose.chat-pilot.yml up -d bot
+docker compose --env-file "$CHAT_PILOT_ENV_FILE" -p festas-chat-pilot -f docker-compose.chat-pilot.yml ps
+docker compose --env-file "$CHAT_PILOT_ENV_FILE" -p festas-chat-pilot -f docker-compose.chat-pilot.yml logs --since=5m bot
+```
+
+Compose muss aus dem Checkout des geprüften Commits gestartet werden. Keine Konfigurationsausgabe, Auth-Codes, Keys, Tokens, private Chats oder unredigierte Logs speichern/teilen. Wenn Build, Start oder Status unerwartet ist: sofort stoppen und nicht weiterprobieren. Kein `docker compose` gegen das vorhandene Minecraft-/Redis-Projekt richten.
+
+**Manueller Live-Test — im Offline-Preflight nicht ausgeführt:**
+
+- [ ] Vorab Versionsstände/konfigurierte Proxy-Zieladresse dokumentieren: Velocity mit Modern Forwarding, Paper 26.2, ViaVersion und ViaBackwards. Der Betreiber prüft anhand tatsächlicher Installationen, dass 1.21.4 unterstützt wird; Versionsnummern allein sind kein Kompatibilitätsbeweis.
+- [ ] Ein echter Microsoft Device-Code wird nur im offiziellen Login-Flow vom autorisierten Testaccount-Inhaber bestätigt. Code weder notieren noch fotografieren/teilen. Erfolgreicher Login muss den persistenten Auth-Cache erzeugen; keine Offline-Auth verwenden.
+- [ ] Clientversion ist exakt `1.21.4`; Bot verbindet sich über Velocity und nicht direkt mit Paper. Nach Spawn wird nur `/server survival` gesendet. Eine Proxy-Systemmeldung ist ein Indiz, aber kein Survival-Nachweis.
+- [ ] Betreiber bestätigt unabhängig über Serverkonsole/zugelassene Admin-Ansicht, dass der Testaccount tatsächlich auf `survival` verbunden ist. Keine fremden Spielernamen/UUIDs oder Koordinaten ins Protokoll aufnehmen.
+- [ ] Während des gesamten Piloten bleiben Welt, Entities und Inventar unverändert. Chat wird nur mit dem Bot als Chat-Teilnehmer getestet; keine Bau-, Admin- oder sonstigen Aktionswünsche erteilen.
+- [ ] Bot kontrolliert neu starten. Ohne erneuten Device-Code muss der persistente Auth-Cache die Verbindung ermöglichen. Routing erneut durchführen und unabhängig Survival prüfen.
+- [ ] Nur mit Betreiberkoordination je einen Survival-Backend- und Velocity-Neustart testen. Reconnect muss wieder ausschließlich über Velocity erfolgen, danach Survival-Routing und unabhängige Bestätigung prüfen. Fehler, Timeout oder unbekannter Status bedeutet stoppen.
+- [ ] Resourcepack-Verhalten nur beobachten und protokollieren; weder Prompts umgehen noch Proxy-/AFK-/Pack-Konfiguration ändern. Nicht unterstütztes oder unklares Verhalten bleibt ein fehlgeschlagenes/offenes Gate.
+
+Erststatus bleibt **OFFEN / NICHT AUSGEFÜHRT**, bis alle manuellen Punkte belegt wurden. Kein Offline-Preflight, Workflow-Run oder Agententest kann die Live-Kompatibilität bescheinigen.
+
+## 5. Stop, Daten und Rollback
+
+Bei jedem unerwarteten Verhalten, fehlender Bestätigung, Budget-/Preisproblem, Log-Leck oder Host-Unsicherheit:
+
+```sh
+docker compose --env-file "$CHAT_PILOT_ENV_FILE" -p festas-chat-pilot -f docker-compose.chat-pilot.yml stop bot
+docker compose --env-file "$CHAT_PILOT_ENV_FILE" -p festas-chat-pilot -f docker-compose.chat-pilot.yml ps
+```
+
+`stop` beendet nur den Pilot-Service. Kein `down --volumes`, kein Löschen oder Zurücksetzen der Daten als erste Reaktion. Betreiber sichert SQLite und Auth-Cache nur im gestoppten Zustand über den auf dem Host tatsächlich verfügbaren und genehmigten verschlüsselten Backup-Weg. Compose-/Docker-Volume-Standorte nicht erraten; `docker volume inspect` allein ist kein Backup. Backup und Auth-Cache nicht in Git, Tickets oder Build-Artefakte kopieren.
+
+Für Code-Rollback: Bot stoppen, Commit/Build-Hash und Datenstand notieren, auf den vorher freigegebenen unveränderlichen Commit wechseln und nur das Pilot-Image neu bauen/starten. Auth-/SQLite-Volume erhalten. Keine SQLite-Rücksetzung auf ältere Version ohne geprüfte Schema-Kompatibilität; Restore zuerst isoliert testen. Wenn die Auth-Datei/der Key kompromittiert sein könnte, Dienst stoppen und Provider-/Microsoft-Session nach Betreiberprozess widerrufen/rotieren; nicht im Log analysieren.
+
+Nach Abschluss Service stoppen. Betreiber widerruft den temporären Gemini-Test-Key und Microsoft-Testaccount-Session nach dem eigenen Prozess und entscheidet über sichere Löschung oder Aufbewahrung des sensitiven Auth-Caches/Backups. Kein Produktions-Rollback oder Minecraft-Konfigurations-Rollback durchführen.
+
+Ergebnisprotokoll enthält nur geprüften Commit, nicht geheime Versions-/Preisquellen und Limits, Zeitpunkt, erfolgreiche/fehlgeschlagene Checklistenpunkte sowie unabhängige Survival- und Restart-Ergebnisse. Gesamtstatus `BESTANDEN` nur bei vollständigem Live-Nachweis; fehlender Zugang bleibt `OFFEN / NICHT AUSGEFÜHRT`.
