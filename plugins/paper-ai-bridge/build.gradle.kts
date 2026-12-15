@@ -14,6 +14,7 @@ val paperVersion = providers.gradleProperty("paperVersion").orElse("26.2.build.1
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
+    testCompileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
 }
 
 java {
@@ -34,4 +35,19 @@ tasks.processResources {
     filesMatching("paper-plugin.yml") {
         expand(mapOf("version" to project.version))
     }
+}
+
+val claimProtectionTest = tasks.register<JavaExec>("claimProtectionTest") {
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath + sourceSets["main"].compileClasspath
+    mainClass.set("com.festas.ai.bridge.ClaimProtectionServiceTest")
+}
+
+tasks.named("check") {
+    dependsOn(claimProtectionTest)
+}
+
+// Claim tests run through claimProtectionTest; the JUnit test task has nothing to discover.
+tasks.test {
+    failOnNoDiscoveredTests.set(false)
 }

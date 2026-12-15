@@ -25,3 +25,4 @@ performance:
   minimum-tps: 18.0
 claimProtection:
   required: false
+  bot-uuid: ""

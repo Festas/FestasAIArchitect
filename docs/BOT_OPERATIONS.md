@@ -103,3 +103,23 @@ Backup nicht in Git, Tickets oder unverschlüsselte Artefakte legen. Backupdatum
 Erfassen: UTC-Datum/Zeit, geprüfter Commit, Hostalias (keine Zugangsdaten), Versionen von Velocity/Paper/ViaVersion/ViaBackwards, bestätigte Modern-Forwarding-Konfiguration, Bot-Protokoll 1.21.4, Preistabellenkennung/Quelle/Abrufdatum und Budgetlimits, Container- und Route-Ergebnis, unabhängige Survival-Prüfung, Pack-Ergebnis, Proxy- und Backend-Neustart-Ergebnis, Reconnect-Zeiten, Fehler und Rollback-/Backup-Prüfung. Niemals Spielernamen/UUIDs anderer Spieler, Koordinaten, Secrets, Tokens oder private Chats aufnehmen.
 
 Gesamtstatus nur `BESTANDEN`, wenn alle Pflichtschritte erfolgreich und nachvollziehbar sind. Fehlender Zugang oder ungeprüfte Version/Pack-/Routing-Information bleibt `OFFEN / NICHT AUSGEFÜHRT`, nicht bestanden und nicht als Kompatibilitätsnachweis zu veröffentlichen.
+
+## Paper-Bridge: Lands-/WorldGuard-Claims
+
+Lokale Regressionstests aus dem Plugin-Verzeichnis:
+
+```sh
+cd plugins/paper-ai-bridge
+gradle check
+```
+
+Diese Tests prüfen die kombinierte Policy mit Fakes, nicht die Fremd-APIs. Vor einer Bridge-Freigabe muss der Betreiber auf einer isolierten Paper-26.2-Testinstanz die **tatsächlich installierten** Paper-, Lands- und WorldGuard-Versionen protokollieren und ihre API-Kompatibilität prüfen. Keine Version aus Beispielkonfigurationen oder Versionsnummern ableiten. Für jede tatsächlich installierte Version muss ein version-geprüfter Service-Provider bereitstehen; ohne ihn bleibt der Status `unknown`. `claimProtection.bot-uuid` muss die UUID des dedizierten, minimal berechtigten Testbots enthalten. Nicht setzen oder ändern, um eine Prüfung zu umgehen.
+
+- [ ] Ohne Lands-/WorldGuard-Adapter, bei deaktiviertem Plugin und bei nicht unterstützter Version liefert die Bridge niemals `allowed`.
+- [ ] Lands allein und WorldGuard allein: erlaubte und verbotene Testpositionen stimmen für die Bot-UUID mit der jeweiligen Plugin-API überein.
+- [ ] Beide installiert: erlauben beide → `allowed`; bei vollständigen Prüfungen verweigert eines → `protected`; jede fehlende/inkonsistente/unbestimmte Prüfung → `unknown` (auch wenn das andere System verweigert).
+- [ ] Während einer Aufnahme Claim-Regeln ändern und verifizieren, dass ein Revisionswechsel die Aufnahme ungültig macht.
+- [ ] Bridge, Lands und WorldGuard in unterschiedlichen Ladefolgen sowie nach Paper-Neustart testen; vor vollständiger Adapterregistrierung darf keine Freigabe entstehen.
+- [ ] Nur Snapshot-/Claim-Leseanfragen verwenden. Welt, Claims, Inventare und Entities bleiben unverändert; keine Aktivierung oder produktive Weltänderung.
+
+Da dieser Checkout keinen Zugriff auf den Zielhost oder dessen installierte Plugin-Versionen hat, bleibt das reale Integrations- und Versions-Gate **OFFEN / NICHT AUSGEFÜHRT**. Fakes und Gradle-Tests ersetzen diesen Nachweis nicht.
