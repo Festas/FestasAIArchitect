@@ -4,7 +4,7 @@ Architektur und Monorepo für einen autonomen Minecraft-Stadtarchitekten. Meilen
 
 ## Lokal
 
-Voraussetzungen: Node.js 22+, npm, Gradle und eine passende Java-Toolchain (für den Plugin-Build standardmäßig 25, mit `-PpaperJavaVersion=...` konfigurierbar). Die Bridge kompiliert gegen Paper API `26.2-R0.1-SNAPSHOT` (änderbar mit `-PpaperVersion=...`) und ist Paper-only (`folia-supported: false`).
+Voraussetzungen: Node.js 22+, npm, Gradle und eine passende Java-Toolchain (für den Plugin-Build standardmäßig 25, mit `-PpaperJavaVersion=...` konfigurierbar). Die Bridge kompiliert gegen Paper API `26.2.build.135-stable` (seit Paper 26.1 gilt das Schema `{VERSION}.build.{N}-stable` statt `-R0.1-SNAPSHOT`; Quellen: docs.papermc.io/paper/dev/project-setup, jd.papermc.io/paper/26.2; Java 25; änderbar mit `-PpaperVersion=...`; bewusst gepinnt statt `build.+`, damit Builds reproduzierbar bleiben) und ist Paper-only (`folia-supported: false`). Hinweis: Die Auflösung der API und die Kompilierung wurden in der Entwicklungsumgebung ohne Zugriff auf repo.papermc.io nicht lokal nachgewiesen; maßgeblich ist der CI-Lauf (Java 25), und etwaige durch die echte API aufgedeckte Kompilierungsfehler sind dort zu beheben.
 
 ```sh
 npm ci
