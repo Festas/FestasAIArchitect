@@ -6,6 +6,8 @@ Meilenstein 1 implementiert ausschließlich die folgenden Teilkontrollen: Micros
 
 Meilenstein 2 ergänzt eine Paper-Bridge mit Read-Only-Chunk-Snapshots, serverseitigem Bounds-/Größenlimit, TPS-Schwelle, begrenzten Chunk-Batches, Request-Rate-Limit, Redis-Timeout/TTL sowie Bounds-only Claim-Default. Registrierte `ClaimProtectionAdapter`-Services werden abgefragt; bei vorhandenen bekannten Claim-Plugins ohne registrierten Adapter werden Claims als `unknown` behandelt. Das ist keine echte Integration dieser Claim-Plugins. Echte Paper-26.2-/Redis-/Claims-Laufzeitkompatibilität und TPS-Messung müssen vor Produktivbetrieb getestet werden; sämtliche Baukontrollen bleiben Folgearbeit.
 
+Meilenstein 3a prüft Blueprint-Daten offline mit begrenzter NBT-Eingabe, Java-1.21.4-Registry und einer Verbotsliste, die auch vor und nach Blockersetzungen greift. Schilder liefern nur bekannte Markertypen, keine Befehle; BlockEntity- und Entity-Daten werden nicht übernommen. Die Prüfungen ersetzen weder Claim- noch Live-Welt- oder Ausführungskontrollen.
+
 ## Trust Boundaries und Prompt Injection
 
 - Spielerchat, Bücher, Schilder, LLM-Ausgaben, Vorlagenmetadaten und gespeicherte Erinnerungen sind Daten, niemals Systemanweisungen. Eingaben vor Verarbeitung längenbegrenzen, rate-limitieren und im Prompt klar als untrusted abgrenzen. Trennung allein ist keine Sicherheitskontrolle.

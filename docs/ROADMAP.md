@@ -20,6 +20,12 @@ Jedes Issue ist einzeln prüfbar, auch wenn spätere Issues die angegebenen Vert
 
 **Akzeptanz:** Fake-World-Tests für unerreichbare Kiste, Materialmangel, verbotene Blöcke, Bounds/Claims, Lease-Verlust, Gerüstabbau und Crash vor/nach Serverbestätigung. Im Integrationstest bewegt und baut der Account physisch, ohne OP/Creative; Wiederaufnahme prüft Soll/Ist statt blind zu wiederholen. Keine Garantie exakt einmaliger Aktionen.
 
+### 3a. Offline-Blueprint-Pipeline (vor dem Executor)
+
+**Umfang:** Sponge `.schem` v2/v3 importieren, Marker in lokale Metadaten überführen, Blockzustände gegen Java 1.21.4 und Verbote prüfen, Materialbedarf und Mehrblockteile bestimmen, Rotation und Materialtausch validieren und eine deterministische trägerabhängige Platzierreihenfolge berechnen. Keine Mineflayer-Motorik, keine Live-Weltabfragen und keine Freigabe.
+
+**Akzeptanz:** Synthetische NBT-Fixtures prüfen Marker, Materialbedarf, Protokoll- und Verbotsfehler, Rotation sowie Überhänge und angehängte Blöcke offline. Die Live-Integrationsprüfung bleibt Teil der Ausführungsmeilensteine.
+
 ## 4. Voxel-Linter und A*-Wegebau
 
 **Umfang:** Templates deterministisch expandieren; Kollisionen, Whitelist/Claims, Fundamente/Grading, Wege zu **allen** Außentüren und Material inkl. temporärer Blöcke prüfen. Strukturierte Reports und gebundene Freigabe mit Ablauf, Hash und Snapshot-/Claim-Revision; Live-Recheck vor jeder Aktion.

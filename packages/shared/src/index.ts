@@ -1,5 +1,6 @@
 export * from "./paper-bridge.js";
 export * from "./redis-bridge.js";
+export * from "./blueprints.js";
 
 export interface LLMTextRequest {
   model: string;
