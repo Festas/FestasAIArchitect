@@ -46,3 +46,8 @@ val claimProtectionTest = tasks.register<JavaExec>("claimProtectionTest") {
 tasks.named("check") {
     dependsOn(claimProtectionTest)
 }
+
+// Claim tests run through claimProtectionTest; the JUnit test task has nothing to discover.
+tasks.test {
+    failOnNoDiscoveredTests.set(false)
+}
