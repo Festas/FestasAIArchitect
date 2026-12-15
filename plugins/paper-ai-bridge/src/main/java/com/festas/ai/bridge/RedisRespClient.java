@@ -118,32 +118,32 @@ final class RedisRespClient {
         RedisCommandException(String message) {
             super(message);
         }
+    }
 
-        private static final class BoundedInputStream extends FilterInputStream {
-            private int bytesRead;
+    private static final class BoundedInputStream extends FilterInputStream {
+        private int bytesRead;
 
-            BoundedInputStream(InputStream input) {
-                super(input);
-            }
+        BoundedInputStream(InputStream input) {
+            super(input);
+        }
 
-            @Override
-            public int read() throws IOException {
-                int value = super.read();
-                if (value != -1) addBytes(1);
-                return value;
-            }
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value != -1) addBytes(1);
+            return value;
+        }
 
-            @Override
-            public int read(byte[] buffer, int offset, int length) throws IOException {
-                int count = super.read(buffer, offset, length);
-                if (count > 0) addBytes(count);
-                return count;
-            }
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int count = super.read(buffer, offset, length);
+            if (count > 0) addBytes(count);
+            return count;
+        }
 
-            private void addBytes(int count) throws IOException {
-                bytesRead += count;
-                if (bytesRead > MAX_RESPONSE_BYTES) throw new IOException("Redis response exceeds the byte limit");
-            }
+        private void addBytes(int count) throws IOException {
+            bytesRead += count;
+            if (bytesRead > MAX_RESPONSE_BYTES) throw new IOException("Redis response exceeds the byte limit");
         }
     }
 }

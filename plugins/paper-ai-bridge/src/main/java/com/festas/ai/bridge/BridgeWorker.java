@@ -84,9 +84,6 @@ final class BridgeWorker {
                 } catch (java.util.concurrent.RejectedExecutionException exception) {
                     rejectWhenAvailable(entryId, payload, "Snapshot job capacity is full");
                 }
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                return;
             } catch (IOException | RuntimeException exception) {
                 if (!running) return;
                 try {
