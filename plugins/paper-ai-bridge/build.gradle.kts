@@ -14,6 +14,7 @@ val paperVersion = providers.gradleProperty("paperVersion").orElse("26.2.build.1
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
+    testCompileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
 }
 
 java {
