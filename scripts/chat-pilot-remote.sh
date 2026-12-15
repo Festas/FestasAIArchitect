@@ -60,6 +60,14 @@ case "$action" in
     echo "user=$(id -un) arch=$(uname -m)"
     echo "disk_free_home_mib=$(df -Pk "$HOME" | awk 'NR==2 {print int($4 / 1024)}')"
     echo "mem_available_mib=$(awk '/MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)"
+    echo "os=$(. /etc/os-release 2>/dev/null && echo "${ID:-unknown}-${VERSION_ID:-unknown}")"
+    for tool in newuidmap dockerd-rootless-setuptool.sh rootlesskit slirp4netns loginctl; do
+      if command -v "$tool" >/dev/null 2>&1; then echo "tool_$tool=present"; else echo "tool_$tool=missing"; fi
+    done
+    if grep -q "^$(id -un):" /etc/subuid 2>/dev/null; then echo "subuid=present"; else echo "subuid=missing"; fi
+    if [ -S "$XDG_RUNTIME_DIR/docker.sock" ]; then echo "rootless_socket=present"; else echo "rootless_socket=missing"; fi
+    echo "linger=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || echo unknown)"
+    echo "userns_restricted=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo n/a)"
     if ! command -v docker >/dev/null 2>&1; then
       echo "docker=missing"
       exit 2
