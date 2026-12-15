@@ -3,7 +3,18 @@ plugins {
 }
 
 group = "com.festas.ai"
-version = "0.1.0-SNAPSHOT"
+version = "0.2.0"
+
+repositories {
+    mavenCentral()
+    maven("https://repo.papermc.io/repository/maven-public/")
+}
+
+val paperVersion = providers.gradleProperty("paperVersion").orElse("26.2-R0.1-SNAPSHOT")
+
+dependencies {
+    compileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
+}
 
 java {
     toolchain {
@@ -13,7 +24,14 @@ java {
     }
 }
 
-// The descriptor names a future entrypoint; this scaffold must not be installed as a plugin.
-tasks.jar {
-    exclude("paper-plugin.yml")
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
+    options.release = providers.gradleProperty("paperJavaVersion").orElse("25").get().toInt()
+}
+
+tasks.processResources {
+    filteringCharset = "UTF-8"
+    filesMatching("paper-plugin.yml") {
+        expand(mapOf("version" to project.version))
+    }
 }

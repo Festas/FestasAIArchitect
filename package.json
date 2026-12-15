@@ -4,7 +4,7 @@
   "scripts": {
     "build": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/bot-client && npm run build --workspace=@festas/city-planner && npm run build --workspace=@festas/verifier",
     "check": "npm run build --workspace=@festas/shared && npm run check --workspace=@festas/shared && npm run check --workspace=@festas/bot-client && npm run check --workspace=@festas/city-planner && npm run check --workspace=@festas/verifier",
-    "test": "npm run build && node --test packages/bot-client/dist/*.test.js"
+    "test": "npm run build && node --test packages/bot-client/dist/*.test.js packages/shared/dist/*.test.js"
   },
   "private": true,
   "workspaces": [

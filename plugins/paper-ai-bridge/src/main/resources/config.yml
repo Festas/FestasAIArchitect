@@ -1,0 +1,27 @@
+redis:
+  host: 127.0.0.1
+  port: 6379
+  username: ""
+  password: ""
+  tls: false
+  database: 0
+  key-prefix: festas:ai
+  consumer: paper-bridge
+settlementBounds:
+  world: survival
+  minX: -256
+  maxX: 255
+  minZ: -256
+  maxZ: 255
+  minY: -64
+  maxY: 319
+performance:
+  max-chunks-per-request: 16
+  max-chunks-per-tick: 2
+  max-blocks-per-request: 65536
+  max-concurrent-snapshot-jobs: 2
+  request-timeout-ms: 5000
+  requests-per-minute: 30
+  minimum-tps: 18.0
+claimProtection:
+  required: false

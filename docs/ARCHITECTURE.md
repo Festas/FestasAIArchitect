@@ -1,6 +1,6 @@
 # Architektur-Zielbild
 
-> Zielarchitektur, teilweise mit Meilenstein 1 implementiert. Der Bot-Client bietet Login/Reconnect, natürliche Idle-Präsenz, tool-freien Chat, SQLite-Gedächtnis und Gemini-System-1-Adapter. Paper-Bridge, Verifier, Planner und jede Bauausführung sind weiterhin nicht implementiert; vor Produktiveinsatz ist der echte Velocity-/Paper-26.2-Integrationstest erforderlich.
+> Zielarchitektur, teilweise mit Meilenstein 1 und der Read-Only-Paper-Bridge aus Meilenstein 2 implementiert. Der Bot-Client bietet Login/Reconnect, natürliche Idle-Präsenz, tool-freien Chat, SQLite-Gedächtnis und Gemini-System-1-Adapter. Die Paper-Bridge liefert begrenzte Read-Only-Snapshots; Verifier, Planner und jede Bauausführung sind weiterhin nicht implementiert. Vor Produktiveinsatz ist der echte Velocity-/Paper-26.2-Integrationstest erforderlich.
 
 ## Topologie und Vertrauensgrenzen
 
@@ -36,13 +36,13 @@ Der Account verbindet sich regulär mit Velocity und wechselt gegebenenfalls üb
 
 | Modul | Verantwortung | Darf nicht |
 |---|---|---|
-| `plugins/paper-ai-bridge` | Bounding-Box-begrenzte Terrain-/Volumen-Snapshots und Claim-Abfragen; immutable `ChunkSnapshot` main-thread, Umwandlung/Redis async | Blöcke, Entities oder Inventare ändern, Main-Thread mit IO blockieren, Chunks ungeprüft laden |
+| `plugins/paper-ai-bridge` | Implementiert: Bounding-Box-begrenzte Terrain-/Volumen-Snapshots und Claim-Abfragen; immutable `ChunkSnapshot` main-thread in begrenzten Tick-Batches, Verarbeitung/Redis async | Blöcke, Entities oder Inventare ändern, Main-Thread mit IO blockieren, Chunks ungeprüft laden |
 | `packages/bot-client` | Meilenstein 1: Verbindung/Reconnect, reine Blick-Idle-Präsenz, isolierter Chat und lokale SQLite-Daten; spätere Meilensteine: Bewegung/Interaktion/Inventar/Checkpoints | In Meilenstein 1 Blöcke/Inventar verändern, LLM direkt Aktionen ausführen lassen oder Schutzgrenzen umgehen |
 | `packages/city-planner` | verdichtete Karte, Chronik und Vorschläge zu Template-/Standort-/Rotationsentscheidung verdichten | einzelne Voxel frei durch das Modell erfinden oder unvalidierte Jobs freigeben |
 | `packages/verifier` | deterministischer Preflight, Weg/Fundament und Post-Build-Kritik/Repair | LLM-Ergebnis ohne erneuten vollständigen Preflight ausführen |
 | `packages/shared` | versionierte Zod-/TS-Schemas, pure Typen und Provider-Verträge | Credentials, privilegierte Tools oder implizite Kompatibilität verstecken |
 
-Die Bridge nutzt zukünftig `paper-plugin.yml` und Papers Runtime-`libraries` für eine gepinnte, geprüfte Redis-Client-Version. Java-Toolchain, tatsächliche Paper-API-Koordinaten und Claims-APIs sind gegen die installierte 26.2-Version zu verifizieren. `ClaimProtectionAdapter` erkennt optionale WorldGuard-, GriefPrevention- und HuskClaims-Integrationen; Bounds gelten immer zusätzlich. Fehlende/defekte konfigurierte Integration ist **kein** „unclaimed“, sondern `unknown` und verhindert Bau. Der Betreiber muss explizit konfigurieren, welche Claim-Systeme maßgeblich sind.
+Die Bridge verwendet `paper-plugin.yml` mit konfigurierbarer Java-Toolchain und einen kleinen TLS-fähigen RESP-Client ohne zusätzliche Redis-Library. `ClaimProtectionAdapter` ist als Paper-Service erweiterbar. Ohne Adapter gelten nur die Settlement-Bounds; ist WorldGuard, GriefPrevention oder HuskClaims installiert oder `claimProtection.required` gesetzt, aber kein Adapter registriert, liefert die Bridge `unknown`. Das ist keine Implementierung der APIs dieser Plugins und darf nicht als Claim-Freigabe ausgelegt werden. Bounds gelten immer zusätzlich. Java-/Paper-API-Kompatibilität und echte Claim-Adapter müssen gegen die installierte 26.2-Version integriert getestet werden.
 
 ## Dual Loop und physische Ausführung
 

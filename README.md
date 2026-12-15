@@ -4,7 +4,7 @@ Architektur und Monorepo für einen autonomen Minecraft-Stadtarchitekten. Meilen
 
 ## Lokal
 
-Voraussetzungen: Node.js 22+, npm, Gradle und eine passende Java-Toolchain (für den Plugin-Build standardmäßig 25, mit `-PpaperJavaVersion=...` konfigurierbar).
+Voraussetzungen: Node.js 22+, npm, Gradle und eine passende Java-Toolchain (für den Plugin-Build standardmäßig 25, mit `-PpaperJavaVersion=...` konfigurierbar). Die Bridge kompiliert gegen Paper API `26.2-R0.1-SNAPSHOT` (änderbar mit `-PpaperVersion=...`) und ist Paper-only (`folia-supported: false`).
 
 ```sh
 npm ci
@@ -16,7 +16,7 @@ cp .env.example .env
 docker compose --profile scaffold config
 ```
 
-`.env` enthält nur Beispielwerte; insbesondere müssen Bounds, Redis-Zugriff und Modellnamen vor einer späteren Inbetriebnahme geprüft werden. Der Compose-Dienst im Profil `scaffold` gibt nur eine Meldung aus und beendet sich; es werden keine Ports veröffentlicht. Das externe Docker-Netzwerk muss bei tatsächlichem Start bereits existieren. Das erzeugte Plugin-JAR enthält absichtlich keinen Descriptor und ist nicht installierbar. Der Deploy-Job ist deaktiviert.
+`.env` enthält nur Beispielwerte; insbesondere müssen Bounds, Redis-Zugriff und Modellnamen vor einer späteren Inbetriebnahme geprüft werden. Der Compose-Dienst im Profil `scaffold` gibt nur eine Meldung aus und beendet sich; es werden keine Ports veröffentlicht. Das externe Docker-Netzwerk muss bei tatsächlichem Start bereits existieren. Das Paper-Plugin ist Read-Only; Redis muss ausschließlich im privaten Netz erreichbar sein. Ohne registrierten Claim-Service prüft die Bridge nur die Settlement-Bounds; bekannte Claim-Plugins ohne passenden Adapter ergeben `unknown`. Der Deploy-Job ist deaktiviert.
 
 ## Erster Microsoft-Login (Meilenstein 1)
 

@@ -1,3 +1,6 @@
+export * from "./paper-bridge.js";
+export * from "./redis-bridge.js";
+
 export interface LLMTextRequest {
   model: string;
   systemPrompt: string;

@@ -1,5 +1,6 @@
 name: FestasAIBridge
-version: 0.1.0-SNAPSHOT
+version: '${version}'
 main: com.festas.ai.bridge.FestasAIBridge
 api-version: '26.2'
-description: Scaffold only; implementation and runtime libraries are not yet provided.
+description: Read-only, bounded terrain and claim snapshots over the private Redis bridge.
+folia-supported: false
