@@ -113,13 +113,23 @@ cd plugins/paper-ai-bridge
 gradle check
 ```
 
-Diese Tests prüfen die kombinierte Policy mit Fakes, nicht die Fremd-APIs. Vor einer Bridge-Freigabe muss der Betreiber auf einer isolierten Paper-26.2-Testinstanz die **tatsächlich installierten** Paper-, Lands- und WorldGuard-Versionen protokollieren und ihre API-Kompatibilität prüfen. Keine Version aus Beispielkonfigurationen oder Versionsnummern ableiten. Für jede tatsächlich installierte Version muss ein version-geprüfter Service-Provider bereitstehen; ohne ihn bleibt der Status `unknown`. `claimProtection.bot-uuid` muss die UUID des dedizierten, minimal berechtigten Testbots enthalten. Nicht setzen oder ändern, um eine Prüfung zu umgehen.
+Diese Tests prüfen die kombinierte Policy mit Fakes, nicht die Fremd-APIs. In diesem Checkout gibt es noch keine konkreten Lands- oder WorldGuard-Service-Provider; wird eines dieser Plugins erkannt, aber nicht von einem passenden Provider abgedeckt, muss die Claim-Antwort `unknown` bleiben. Es liegen keine Installationsdaten des Zielhosts vor. Daher sind weder eine konkrete Provider-Version noch eine Freigabe für eine produktive Bridge belegt.
+
+Vor einer versionsspezifischen Provider-Implementierung oder Live-Freigabe muss der Betreiber für eine isolierte Paper-26.2-Testinstanz folgende nicht geheime Nachweise bereitstellen:
+
+- Exakte Paper-Version/build und Java-Version sowie für **jedes** installierte Schutzplugin dessen Pluginname, vollständige Versions-/Buildangabe und SHA-256 des tatsächlich installierten JARs. Keine Version aus Beispielkonfigurationen oder einer aktuellen Downloadseite ableiten.
+- Für Lands die zu diesem Plugin-Build gehörende öffentliche API-Version/Revision und den offiziellen Release- oder Artefaktnachweis. Für WorldGuard zusätzlich die exakte WorldEdit-Version/build samt JAR-SHA-256 sowie die WorldGuard-API-Version/Revision. Die Plugin-Version allein belegt nicht, welche API tatsächlich im JAR vorliegt.
+- Bestätigung, dass beide Plugins aktiviert sind und ihre Claim-/Regiondaten für die Zielwelt geladen sind; relevante Welt- und Rechtekonfiguration für Blockplatzierung sowie die tatsächlich effektiven Rechte des dedizierten Testbots. `claimProtection.bot-uuid` muss genau dessen UUID enthalten. Keine fremden UUIDs, Zugangsdaten oder privaten Produktionskoordinaten in den Testnachweis aufnehmen.
+- Die Provider-Implementierung muss gegen diese belegten APIs gebaut und mit den tatsächlich installierten JARs getestet werden. Ein erfolgreicher Compile oder ein Fake-Test allein ist kein Beleg für Laufzeitkompatibilität oder effektive Rechte.
+
+Der Live-Test erfolgt ausschließlich auf der isolierten Testwelt mit diesen exakten JARs und Einstellungen. Nur Claim-/Snapshot-Leseanfragen verwenden; keine produktive Aktivierung oder Weltänderung:
 
 - [ ] Ohne Lands-/WorldGuard-Adapter, bei deaktiviertem Plugin und bei nicht unterstützter Version liefert die Bridge niemals `allowed`.
 - [ ] Lands allein und WorldGuard allein: erlaubte und verbotene Testpositionen stimmen für die Bot-UUID mit der jeweiligen Plugin-API überein.
 - [ ] Beide installiert: erlauben beide → `allowed`; bei vollständigen Prüfungen verweigert eines → `protected`; jede fehlende/inkonsistente/unbestimmte Prüfung → `unknown` (auch wenn das andere System verweigert).
+- [ ] Nicht beanspruchte Bereiche, Ansprüche mit abweichenden Rechten und überlappende Claims/Regionen prüfen; die kombinierte Entscheidung stimmt mit den effektiven Ergebnissen beider APIs für den Testbot überein.
 - [ ] Während einer Aufnahme Claim-Regeln ändern und verifizieren, dass ein Revisionswechsel die Aufnahme ungültig macht.
 - [ ] Bridge, Lands und WorldGuard in unterschiedlichen Ladefolgen sowie nach Paper-Neustart testen; vor vollständiger Adapterregistrierung darf keine Freigabe entstehen.
 - [ ] Nur Snapshot-/Claim-Leseanfragen verwenden. Welt, Claims, Inventare und Entities bleiben unverändert; keine Aktivierung oder produktive Weltänderung.
 
-Da dieser Checkout keinen Zugriff auf den Zielhost oder dessen installierte Plugin-Versionen hat, bleibt das reale Integrations- und Versions-Gate **OFFEN / NICHT AUSGEFÜHRT**. Fakes und Gradle-Tests ersetzen diesen Nachweis nicht.
+Den Testnachweis mit UTC-Zeit, geprüftem Commit, den oben genannten Versions-/JAR-Hashes, isolierter Testkonfiguration und Ergebnissen dokumentieren; Bot-UUID und interne Koordinaten nicht öffentlich teilen. Da dieser Checkout keinen Zugriff auf den Zielhost oder dessen installierte Plugin-Versionen hat und die Fremd-APIs hier nicht aufgelöst werden können, bleibt das reale Integrations- und Versions-Gate **OFFEN / NICHT AUSGEFÜHRT**. Fakes und Gradle-Tests ersetzen diesen Nachweis nicht.
