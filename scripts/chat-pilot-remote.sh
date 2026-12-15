@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Runs on the Hetzner host as the unprivileged deploy user. Output is published in
+# public Actions logs, so it must never print secrets, auth codes or raw bot logs.
+set -euo pipefail
+umask 077
+
+action="${1:-}"
+base="$HOME/festas-ai-architect"
+cfg="$HOME/.config/festas-ai/chat-pilot"
+project="festas-chat-pilot"
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [ -z "${DOCKER_HOST:-}" ] && [ -S "$XDG_RUNTIME_DIR/docker.sock" ]; then
+  export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+fi
+
+compose() {
+  GEMINI_API_KEY_SOURCE="$cfg/secrets/gemini_api_key" docker compose \
+    --env-file "$cfg/pilot.env" -p "$project" \
+    -f "$base/current/docker-compose.chat-pilot.yml" "$@"
+}
+
+require_docker() {
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1 \
+    || ! docker compose version >/dev/null 2>&1; then
+    echo "docker=unavailable for $(id -un)"
+    exit 2
+  fi
+}
+
+bot_logs() {
+  compose logs --no-color --since 24h bot 2>/dev/null || true
+}
+
+status_report() {
+  local container state logs
+  if [ ! -f "$base/current/docker-compose.chat-pilot.yml" ]; then
+    echo "bot_state=not-deployed"
+    return
+  fi
+  echo "release=$(basename "$(readlink -f "$base/current")")"
+  container="$(compose ps -a -q bot 2>/dev/null || true)"
+  if [ -z "$container" ]; then
+    echo "bot_state=not-created"
+    return
+  fi
+  state="$(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} started={{.State.StartedAt}}' "$container")"
+  echo "bot_state=$state"
+  logs="$(bot_logs)"
+  echo "microsoft_login_prompts=$(grep -ci 'microsoft.com/link' <<<"$logs" || true)"
+  echo "route_confirmed=$(grep -c 'Proxy routing confirmed' <<<"$logs" || true)"
+  echo "--- allowlisted bot messages (last 15) ---"
+  grep -E 'Proxy routing (confirmed|was not confirmed)|Minecraft connection ended; reconnecting|failed|must|invalid|could not be read|required' <<<"$logs" \
+    | grep -viE 'microsoft\.com|code|token|key=|password' \
+    | sed -E 's/^[^|]*\| ?//' | tail -n 15 || true
+}
+
+case "$action" in
+  preflight)
+    echo "user=$(id -un) arch=$(uname -m)"
+    echo "disk_free_home_mib=$(df -Pk "$HOME" | awk 'NR==2 {print int($4 / 1024)}')"
+    echo "mem_available_mib=$(awk '/MemAvailable/ {print int($2 / 1024)}' /proc/meminfo)"
+    if ! command -v docker >/dev/null 2>&1; then
+      echo "docker=missing"
+      exit 2
+    fi
+    if ! docker info >/dev/null 2>&1; then
+      echo "docker=no-access"
+      exit 2
+    fi
+    echo "docker_server=$(docker version --format '{{.Server.Version}}')"
+    if docker info --format '{{json .SecurityOptions}}' | grep -q rootless; then
+      echo "docker_mode=rootless"
+    else
+      echo "docker_mode=rootful"
+    fi
+    if ! docker compose version >/dev/null 2>&1; then
+      echo "compose=missing"
+      exit 2
+    fi
+    echo "compose=$(docker compose version --short)"
+    ;;
+  deploy)
+    require_docker
+    test -s "$cfg/secrets/gemini_api_key" || { echo "gemini key file missing"; exit 2; }
+    test -s "$cfg/pilot.env" || { echo "pilot.env missing"; exit 2; }
+    compose config --quiet
+    if ! compose build bot >"$cfg/last-build.log" 2>&1; then
+      echo "build failed; last lines:"
+      tail -n 40 "$cfg/last-build.log"
+      exit 1
+    fi
+    compose up -d --force-recreate bot
+    sleep 25
+    status_report
+    ;;
+  status)
+    require_docker
+    status_report
+    ;;
+  stop)
+    require_docker
+    if [ -f "$base/current/docker-compose.chat-pilot.yml" ]; then
+      compose stop bot
+    fi
+    status_report
+    ;;
+  login-code)
+    # Interactive use on the host only; refuses to run inside a non-terminal session.
+    if [ ! -t 1 ]; then
+      echo "login-code only works in an interactive terminal"
+      exit 2
+    fi
+    require_docker
+    bot_logs | grep -i 'microsoft.com/link' | tail -n 1
+    ;;
+  *)
+    echo "usage: $0 preflight|deploy|status|stop|login-code"
+    exit 64
+    ;;
+esac
