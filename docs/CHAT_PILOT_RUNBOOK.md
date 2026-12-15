@@ -98,6 +98,22 @@ Compose muss aus dem Checkout des geprüften Commits gestartet werden. Keine Kon
 
 Erststatus bleibt **OFFEN / NICHT AUSGEFÜHRT**, bis alle manuellen Punkte belegt wurden. Kein Offline-Preflight, Workflow-Run oder Agententest kann die Live-Kompatibilität bescheinigen.
 
+## 4a. Automatisierter Ablauf über GitHub Actions
+
+Der Workflow `Chat pilot on Hetzner` (`.github/workflows/chat-pilot.yml`) automatisiert die Schritte aus Abschnitt 3 und 4 auf Wunsch des Betreibers. Er läuft nur per `workflow_dispatch` von `main`, nutzt das Environment `production` mit strikt gepinntem Hostschlüssel und meldet sich als unprivilegierter `SSH_USER` an. Aktionen:
+
+- `preflight`: prüft ohne Änderungen, ob Docker und Compose für den Deploy-Benutzer nutzbar sind (rootless oder rootful).
+- `deploy`: überträgt den geprüften Commit nach `~/festas-ai-architect/releases/<sha>`, schreibt `deploy/chat-pilot.env` nach `~/.config/festas-ai/chat-pilot/pilot.env` und das Repository-Secret `GEMINI_API_KEY` per stdin in die geschützte Key-Datei (`0600`), baut und startet nur den Pilot-Service.
+- `status` / `stop`: zeigt Containerzustand und ausschließlich allowlistete Meldungen bzw. stoppt den Bot ohne Datenverlust.
+
+Das Repository ist öffentlich, daher veröffentlicht der Workflow niemals Roh-Logs, Device-Codes, Tokens oder Keys; der Microsoft-Login erscheint nur als Zähler. Den Device-Code liest der Betreiber im interaktiven Host-Terminal:
+
+```sh
+sudo -iu festas-ai-deploy /home/festas-ai-deploy/festas-ai-architect/current/scripts/chat-pilot-remote.sh login-code
+```
+
+Preis-/Budgetwerte stehen in `deploy/chat-pilot.env` (Gemini API Standard, geprüft am 2026-12-15; 0,25 USD und 20.000 Tokens pro Tag). Bei Preisänderungen Werte und `LLM_PRICE_TABLE_VERSION` gemeinsam aktualisieren. Docker-Zugriff für den Deploy-Benutzer richtet der Host-Administrator separat ein; fehlt er, bricht `preflight` mit `docker=missing` oder `docker=no-access` ab.
+
 ## 5. Stop, Daten und Rollback
 
 Bei jedem unerwarteten Verhalten, fehlender Bestätigung, Budget-/Preisproblem, Log-Leck oder Host-Unsicherheit:
