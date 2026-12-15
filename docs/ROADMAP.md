@@ -10,9 +10,9 @@ Jedes Issue ist einzeln prüfbar, auch wenn spätere Issues die angegebenen Vert
 
 ## 2. Read-only Paper-Redis-Bridge
 
-**Umfang:** Paper-Plugin und Runtime-Libraries mit tatsächlich geprüften API-/Java-Versionen; RPC, begrenzte Snapshots und `ClaimProtectionAdapter` für konfigurierte WorldGuard/GriefPrevention/HuskClaims; Bounds immer erzwingen. Serverthread nur für sichere Capture-Operationen, IO asynchron. ACL-/TTL-Verträge implementieren.
+**Umfang:** Paper-Plugin und Runtime-Libraries mit tatsächlich geprüften API-/Java-Versionen; RPC, begrenzte Snapshots und kombinierte, versionsgeprüfte Read-only-`ClaimProtectionAdapter` für konfigurierte Lands/WorldGuard/GriefPrevention/HuskClaims; Bounds immer erzwingen. Serverthread nur für sichere Capture-Operationen, IO asynchron. ACL-/TTL-Verträge implementieren.
 
-**Akzeptanz:** Tests für negative Koordinaten, inklusive Grenzen, fehlende Claims, geladene/ungeladene Chunks, Größen-/Zeitlimits, RPC-Deduplizierung, Snapshot-Konsistenz und Redis-Ausfall. Gemeinsame Bounds-/Payload-Schemas und ein in-memory Bridge-Testadapter decken lokale Node-Tests ab. Die echte Paper-26.2-/Redis-Integrationsmessung, TPS-Schutzmessung und Prüfung auf keinerlei Block-, Inventar- oder Entityänderung bleiben ein Release-Gate. Unverfügbare Pflichtadapter müssen Claims als `unknown` melden; die Bridge bietet selbst keine WorldGuard-/GriefPrevention-/HuskClaims-Freigabe.
+**Akzeptanz:** Tests für negative Koordinaten, inklusive Grenzen, fehlende Claims, geladene/ungeladene Chunks, Größen-/Zeitlimits, RPC-Deduplizierung, Snapshot-Konsistenz und Redis-Ausfall. Kombinierte Claims liefern nur dann `allowed`, wenn alle installierten Schutzsysteme für den dedizierten Bot geprüft wurden; fehlende, deaktivierte, versionsfremde oder widersprüchlich-unvollständige Prüfungen bleiben `unknown`. Gemeinsame Bounds-/Payload-Schemas und ein in-memory Bridge-Testadapter decken lokale Node-Tests ab. Die echte Paper-26.2-/Redis-/Lands-/WorldGuard-Integration, Versionsabgleich, Neustart-/Ladefolge- und TPS-Schutzmessung sowie Prüfung auf keinerlei Block-, Inventar- oder Entityänderung bleiben ein Release-Gate. Unverfügbare Pflichtadapter müssen Claims als `unknown` melden.
 
 ## 3. Physischer Executor und Lagerhaus
 

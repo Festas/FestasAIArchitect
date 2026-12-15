@@ -2,6 +2,8 @@ package com.festas.ai.bridge;
 
 import org.bukkit.configuration.file.FileConfiguration;
 
+import java.util.UUID;
+
 record BridgeConfig(
         String redisHost,
         int redisPort,
@@ -25,9 +27,26 @@ record BridgeConfig(
         int requestTimeoutMs,
         int requestsPerMinute,
         double minimumTps,
-        boolean claimsRequired
+        boolean claimsRequired,
+        UUID claimBotId
 ) {
     static BridgeConfig load(FileConfiguration config) {
+        String configuredClaimBotId = config.getString("claimProtection.bot-uuid", "");
+        if (configuredClaimBotId == null) {
+            throw new IllegalArgumentException("Invalid claim protection bot UUID");
+        }
+        String claimBotId = configuredClaimBotId.trim();
+        UUID parsedClaimBotId = null;
+        if (!claimBotId.isBlank()) {
+            try {
+                parsedClaimBotId = UUID.fromString(claimBotId);
+                if (!parsedClaimBotId.toString().equalsIgnoreCase(claimBotId)) {
+                    throw new IllegalArgumentException("Invalid claim protection bot UUID");
+                }
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException("Invalid claim protection bot UUID");
+            }
+        }
         BridgeConfig result = new BridgeConfig(
                 config.getString("redis.host", "").trim(),
                 config.getInt("redis.port", -1),
@@ -51,7 +70,8 @@ record BridgeConfig(
                 config.getInt("performance.request-timeout-ms", 0),
                 config.getInt("performance.requests-per-minute", 0),
                 config.getDouble("performance.minimum-tps", 0),
-                config.getBoolean("claimProtection.required", false)
+                config.getBoolean("claimProtection.required", false),
+                parsedClaimBotId
         );
         result.validate();
         return result;

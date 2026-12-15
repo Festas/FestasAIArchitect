@@ -35,3 +35,13 @@ tasks.processResources {
         expand(mapOf("version" to project.version))
     }
 }
+
+val claimProtectionTest = tasks.register<JavaExec>("claimProtectionTest") {
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath + sourceSets["main"].compileClasspath
+    mainClass.set("com.festas.ai.bridge.ClaimProtectionServiceTest")
+}
+
+tasks.named("check") {
+    dependsOn(claimProtectionTest)
+}

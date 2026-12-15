@@ -22,12 +22,12 @@ import java.util.concurrent.TimeUnit;
 final class SnapshotService {
     private final FestasAIBridge plugin;
     private final BridgeConfig config;
-    private final ClaimProtectionAdapter claimAdapter;
+    private final ClaimProtectionService claimProtection;
 
-    SnapshotService(FestasAIBridge plugin, BridgeConfig config, ClaimProtectionAdapter claimAdapter) {
+    SnapshotService(FestasAIBridge plugin, BridgeConfig config, ClaimProtectionService claimProtection) {
         this.plugin = plugin;
         this.config = config;
-        this.claimAdapter = claimAdapter;
+        this.claimProtection = claimProtection;
     }
 
     JsonObject handle(JsonObject request) throws Exception {
@@ -105,7 +105,7 @@ final class SnapshotService {
         new BukkitRunnable() {
             private final Map<Long, ChunkSnapshot> captured = new HashMap<>();
             private World world;
-            private String claimRevision;
+            private ClaimProtectionService.Snapshot claimSnapshot;
             private int cursor;
 
             @Override
@@ -131,9 +131,10 @@ final class SnapshotService {
                     if (min[1] < world.getMinHeight() || max[1] >= world.getMaxHeight()) {
                         throw new SnapshotException("BOUNDS", "Requested Y coordinates are outside world height");
                     }
-                    if (claimRevision == null) {
-                        claimRevision = claimAdapter.revision();
-                        if (claimRevision == null || claimRevision.isBlank() || claimRevision.length() > 128) {
+                    if (claimSnapshot == null) {
+                        claimSnapshot = claimProtection.snapshot();
+                        if (claimSnapshot.revision() == null || claimSnapshot.revision().isBlank()
+                                || claimSnapshot.revision().length() > 128) {
                             throw new SnapshotException("CLAIMS_UNKNOWN", "Claim revision is unavailable");
                         }
                     }
@@ -146,12 +147,12 @@ final class SnapshotService {
                         captured.put(chunkKey(coordinate[0], coordinate[1]), chunk.getChunkSnapshot());
                     }
                     if (cursor == coordinates.size()) {
-                        String finalRevision = claimAdapter.revision();
-                        if (!claimRevision.equals(finalRevision)) {
+                        String finalRevision = claimProtection.revision();
+                        if (!claimSnapshot.revision().equals(finalRevision)) {
                             throw new SnapshotException("CLAIMS_UNKNOWN", "Claim revision changed during snapshot capture");
                         } else {
                             cancel();
-                            result.complete(new CaptureData(captured, claimRevision));
+                            result.complete(new CaptureData(captured, claimSnapshot));
                         }
                     }
                 } catch (Exception exception) {
@@ -217,7 +218,7 @@ final class SnapshotService {
             }
         }
         Map<String, ClaimProtectionAdapter.Status> claims = captureClaims(
-                worldName, columns, captured.claimRevision(), deadline
+                worldName, columns, captured.claimSnapshot(), deadline
         );
         for (int index = 0; index < columns.size(); index += 1) {
             JsonObject column = columns.get(index).getAsJsonObject();
@@ -226,7 +227,7 @@ final class SnapshotService {
                     ClaimProtectionAdapter.Status.UNKNOWN
             ).name().toLowerCase(java.util.Locale.ROOT));
         }
-        JsonObject output = baseSnapshot(worldName, min, max, snapshotId, captured.claimRevision());
+        JsonObject output = baseSnapshot(worldName, min, max, snapshotId, captured.claimSnapshot().revision());
         output.add("columns", columns);
         return output;
     }
@@ -256,12 +257,12 @@ final class SnapshotService {
             }
         }
         Map<String, ClaimProtectionAdapter.Status> claims = captureClaims(
-                worldName, claimColumns, captured.claimRevision(), deadline
+                worldName, claimColumns, captured.claimSnapshot(), deadline
         );
         if (claims.values().stream().anyMatch(status -> status == ClaimProtectionAdapter.Status.UNKNOWN)) {
             throw new SnapshotException("CLAIMS_UNKNOWN", "Claim protection status is unavailable");
         }
-        JsonObject output = baseSnapshot(worldName, min, max, snapshotId, captured.claimRevision());
+        JsonObject output = baseSnapshot(worldName, min, max, snapshotId, captured.claimSnapshot().revision());
         JsonArray palette = new JsonArray();
         JsonArray indices = new JsonArray();
         Map<String, Integer> paletteIndex = new LinkedHashMap<>();
@@ -285,7 +286,7 @@ final class SnapshotService {
     }
 
     private Map<String, ClaimProtectionAdapter.Status> captureClaims(
-            String worldName, JsonArray columns, String initialRevision, Instant requestDeadline
+            String worldName, JsonArray columns, ClaimProtectionService.Snapshot claimSnapshot, Instant requestDeadline
     ) throws Exception {
         Instant deadline = Instant.ofEpochMilli(
                 Math.min(requestDeadline.toEpochMilli(), System.currentTimeMillis() + config.requestTimeoutMs())
@@ -322,12 +323,12 @@ final class SnapshotService {
                         int x = column.get("x").getAsInt();
                         int z = column.get("z").getAsInt();
                         int y = column.get("surfaceY").getAsInt();
-                        ClaimProtectionAdapter.Status status = safeClaim(world, x, y, z);
+                        ClaimProtectionAdapter.Status status = safeClaim(claimSnapshot, world, x, y, z);
                         statuses.put(columnKey(x, z), status == null ? ClaimProtectionAdapter.Status.UNKNOWN : status);
                     }
                     if (cursor == columns.size()) {
-                        String finalRevision = claimAdapter.revision();
-                        if (!initialRevision.equals(finalRevision)) {
+                        String finalRevision = claimProtection.revision();
+                        if (!claimSnapshot.revision().equals(finalRevision)) {
                             throw new SnapshotException("CLAIMS_UNKNOWN", "Claim revision changed during snapshot capture");
                         }
                         cancel();
@@ -352,9 +353,11 @@ final class SnapshotService {
         }
     }
 
-    private ClaimProtectionAdapter.Status safeClaim(World world, int x, int y, int z) {
+    private ClaimProtectionAdapter.Status safeClaim(
+            ClaimProtectionService.Snapshot claimSnapshot, World world, int x, int y, int z
+    ) {
         try {
-            return claimAdapter.check(world, x, y, z);
+            return claimSnapshot.check(world, x, y, z);
         } catch (RuntimeException exception) {
             return ClaimProtectionAdapter.Status.UNKNOWN;
         }
@@ -434,7 +437,7 @@ final class SnapshotService {
         return x + ":" + z;
     }
 
-    private record CaptureData(Map<Long, ChunkSnapshot> snapshots, String claimRevision) {}
+    private record CaptureData(Map<Long, ChunkSnapshot> snapshots, ClaimProtectionService.Snapshot claimSnapshot) {}
 
     static final class SnapshotException extends RuntimeException {
         private final String code;
