@@ -10,7 +10,7 @@ repositories {
     maven("https://repo.papermc.io/repository/maven-public/")
 }
 
-val paperVersion = providers.gradleProperty("paperVersion").orElse("26.2-R0.1-SNAPSHOT")
+val paperVersion = providers.gradleProperty("paperVersion").orElse("26.2.build.135-stable")
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
