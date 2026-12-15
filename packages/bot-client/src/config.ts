@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
 export interface BotConfig {
@@ -69,6 +69,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
   chmodSync(authCacheDir, 0o700);
   const sqlitePath = resolve(required(env.SQLITE_PATH, "SQLITE_PATH", "/data/architect.sqlite"));
   const budgetUsd = required(env.MAX_DAILY_LLM_BUDGET_USD, "MAX_DAILY_LLM_BUDGET_USD", "2.00");
+  const apiKeyFile = env.GEMINI_API_KEY_FILE?.trim();
+  const environmentApiKey = env.GEMINI_API_KEY?.trim() ?? "";
+  if (apiKeyFile && environmentApiKey) {
+    throw new Error("Configure GEMINI_API_KEY or GEMINI_API_KEY_FILE, not both");
+  }
+  let geminiApiKey = environmentApiKey;
+  if (apiKeyFile) {
+    try {
+      const secretPath = resolve(apiKeyFile);
+      const secretStat = statSync(secretPath);
+      if (!secretStat.isFile() || secretStat.size <= 0 || secretStat.size > 4096) {
+        throw new Error("Invalid Gemini key file size or type");
+      }
+      geminiApiKey = readFileSync(secretPath, "utf8").trim();
+    } catch {
+      throw new Error("GEMINI_API_KEY_FILE could not be read");
+    }
+    if (!geminiApiKey) throw new Error("GEMINI_API_KEY_FILE must not be empty");
+  }
 
   const priceTableVersion = required(env.LLM_PRICE_TABLE_VERSION, "LLM_PRICE_TABLE_VERSION");
   if (/^(?:replace|unverified)/i.test(priceTableVersion)) {
@@ -87,7 +106,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     switchDelayMs: positiveInteger(env.MC_JOIN_SERVER_DELAY_MS, "MC_JOIN_SERVER_DELAY_MS", 5_000),
     switchCooldownMs: positiveInteger(env.MC_JOIN_SERVER_COOLDOWN_MS, "MC_JOIN_SERVER_COOLDOWN_MS", 60_000),
     sqlitePath,
-    geminiApiKey: env.GEMINI_API_KEY?.trim() ?? "",
+    geminiApiKey,
     geminiModel: required(env.GEMINI_FLASH_MODEL, "GEMINI_FLASH_MODEL", "gemini-2.5-flash"),
     dailyBudgetMicrousd: parseUsdToMicrousd(budgetUsd),
     dailyTokenBudget: positiveInteger(env.MAX_DAILY_LLM_TOKENS, "MAX_DAILY_LLM_TOKENS", 200_000),

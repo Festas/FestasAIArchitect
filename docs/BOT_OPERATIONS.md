@@ -6,6 +6,8 @@ Dieses Runbook ist für einen **dedizierten Testaccount** auf einer isolierten T
 
 **Live-Gate: OFFEN / NICHT AUSGEFÜHRT.** In diesem Repository-Lauf liegen keine Zugangsdaten und kein Zugriff auf den tatsächlichen Velocity-/Paper-Server vor. Die Tests mit Fakes belegen nur das lokale Verhalten; sie sind kein Nachweis für Microsoft-Login, ViaVersion/ViaBackwards-Kompatibilität, Resourcepack-Verhalten oder Survival-Routing. Ein Betreiber muss die ausgefüllte Checkliste und nicht geheime Versions-/Ergebnisdaten anhängen, bevor Betriebsbereitschaft behauptet wird.
 
+Für einen getrennten, manuell freizugebenden Erststart des Chat-Clients ohne Paper-Bridge/Redis siehe [CHAT_PILOT_RUNBOOK.md](CHAT_PILOT_RUNBOOK.md). Dieses Runbook ergänzt die folgenden Live-Integrationsprüfungen, ersetzt sie nicht.
+
 Der Bot meldet eine passende Velocity-Systemnachricht als Routing-Bestätigung. Diese Nachricht ist kein kryptografischer oder unabhängiger Nachweis des Backends: Survival-Zugehörigkeit muss zusätzlich serverseitig oder durch den Testoperator verifiziert werden.
 
 ## Eingaben und sichere Vorbereitung

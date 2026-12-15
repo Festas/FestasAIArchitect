@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -72,6 +72,41 @@ test("safe startup defaults to Microsoft auth and creates a private auth cache",
       GEMINI_FLASH_OUTPUT_USD_PER_MILLION: "2.5"
     }), /operator-verified price table/);
   } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Gemini credentials can be read from a mounted file and invalid configuration fails closed", () => {
+  const directory = mkdtempSync(join(tmpdir(), "festas-secret-file-test-"));
+  const secretPath = join(directory, "gemini_api_key");
+  const apiKey = "test-key-not-valid";
+  const env = {
+    AUTH_CACHE_DIR: join(directory, "auth-cache"),
+    SQLITE_PATH: join(directory, "memory.sqlite"),
+    MAX_DAILY_LLM_BUDGET_USD: "0.25",
+    MAX_DAILY_LLM_TOKENS: "20000",
+    LLM_PRICE_TABLE_VERSION: "operator-verified-test",
+    GEMINI_FLASH_INPUT_USD_PER_MILLION: "0.3",
+    GEMINI_FLASH_OUTPUT_USD_PER_MILLION: "2.5",
+    GEMINI_API_KEY_FILE: secretPath
+  };
+  try {
+    writeFileSync(secretPath, `${apiKey}\n`, { mode: 0o600 });
+    assert.equal(loadConfig(env).geminiApiKey, apiKey);
+    assert.throws(
+      () => loadConfig({ ...env, GEMINI_API_KEY: apiKey }),
+      (error: unknown) => error instanceof Error && !error.message.includes(apiKey)
+    );
+    writeFileSync(secretPath, "\n");
+    assert.throws(() => loadConfig(env), /GEMINI_API_KEY_FILE must not be empty/);
+    assert.throws(
+      () => loadConfig({ ...env, GEMINI_API_KEY_FILE: join(directory, "missing") }),
+      /GEMINI_API_KEY_FILE could not be read/
+    );
+    writeFileSync(secretPath, "x".repeat(4097));
+    assert.throws(() => loadConfig(env), /GEMINI_API_KEY_FILE could not be read/);
+  } finally {
+    assert.ok(statSync(secretPath).size > 4096);
     rmSync(directory, { recursive: true, force: true });
   }
 });
