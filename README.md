@@ -24,4 +24,6 @@ Lege ein geschütztes `.env` mit dem dedizierten Microsoft-Konto an (`MC_AUTH=mi
 
 Der Bot benutzt das konfigurierte `/server survival`-Routing nach dem Spawn und bestätigt den Wechsel anhand einer Proxy-Statusmeldung. Chat-Antworten benötigen einen Gemini-Key; ersetze `LLM_PRICE_TABLE_VERSION` durch eine eigene Versionskennung und prüfe die Beispielpreise je Million Tokens gegen die aktuelle Provider-Preisliste. Der Bot startet ohne gültige Preisangaben nicht. Die SQLite-Budgetreservierung blockiert bei fehlenden Nutzungsdaten oder erschöpftem Budget fail-closed. Der Meilenstein aktiviert keinerlei Bau- oder Blockinteraktion. Der echte Velocity-/Paper-26.2-Integrationstest bleibt vor einem Produktiveinsatz erforderlich.
 
+Das [Betriebs- und Integrationstest-Runbook](docs/BOT_OPERATIONS.md) beschreibt den sicheren Testaccount-Ablauf einschließlich Auth-Cache, Kostenprüfung, Resourcepack, Routing, Neustarts, Health, Backup und Rollback. Der reale Proxy-/Paper-Test ist hier weiterhin ein offenes Gate.
+
 Siehe [Architektur](docs/ARCHITECTURE.md), [Datenverträge](docs/DATA_CONTRACTS.md), [Sicherheit und Kosten](docs/SECURITY_AND_COST_CONTROL.md) und [Roadmap](docs/ROADMAP.md).
