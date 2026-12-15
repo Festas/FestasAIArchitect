@@ -1,0 +1,451 @@
+package com.festas.ai.bridge;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
+import org.bukkit.ChunkSnapshot;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.scheduler.BukkitRunnable;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+final class SnapshotService {
+    private final FestasAIBridge plugin;
+    private final BridgeConfig config;
+    private final ClaimProtectionAdapter claimAdapter;
+
+    SnapshotService(FestasAIBridge plugin, BridgeConfig config, ClaimProtectionAdapter claimAdapter) {
+        this.plugin = plugin;
+        this.config = config;
+        this.claimAdapter = claimAdapter;
+    }
+
+    JsonObject handle(JsonObject request) throws Exception {
+        requireKeys(request, "schemaVersion", "requestId", "deadline", "operation", "bounds");
+        if (!request.has("schemaVersion") || !request.get("schemaVersion").isJsonPrimitive()
+                || !request.getAsJsonPrimitive("schemaVersion").isNumber()
+                || request.get("schemaVersion").getAsDouble() != 1) {
+            throw new SnapshotException("INTERNAL", "Unsupported request schema");
+        }
+        String requestId = requiredString(request, "requestId");
+        String operation = requiredString(request, "operation");
+        JsonObject bounds = request.getAsJsonObject("bounds");
+        requireKeys(bounds, "world", "min", "max");
+        String worldName = requiredString(bounds, "world");
+        int[] min = vector(bounds.getAsJsonArray("min"));
+        int[] max = vector(bounds.getAsJsonArray("max"));
+        if (min[0] > max[0] || min[1] > max[1] || min[2] > max[2]) {
+            throw new SnapshotException("BOUNDS", "Bounds minimum must not exceed maximum");
+        }
+        if (!config.contains(worldName, min[0], min[1], min[2])
+                || !config.contains(worldName, max[0], max[1], max[2])) {
+            throw new SnapshotException("BOUNDS", "Requested bounds are outside the configured settlement zone");
+        }
+
+        long sizeX = (long) max[0] - min[0] + 1;
+        long sizeY = (long) max[1] - min[1] + 1;
+        long sizeZ = (long) max[2] - min[2] + 1;
+        long blocks;
+        long terrainColumns;
+        try {
+            blocks = Math.multiplyExact(Math.multiplyExact(sizeX, sizeY), sizeZ);
+            terrainColumns = Math.multiplyExact(sizeX, sizeZ);
+        } catch (ArithmeticException exception) {
+            throw new SnapshotException("LIMIT", "Requested snapshot exceeds configured size limits");
+        }
+        int chunkMinX = Math.floorDiv(min[0], 16);
+        int chunkMaxX = Math.floorDiv(max[0], 16);
+        int chunkMinZ = Math.floorDiv(min[2], 16);
+        int chunkMaxZ = Math.floorDiv(max[2], 16);
+        long chunks = (long) (chunkMaxX - chunkMinX + 1) * (chunkMaxZ - chunkMinZ + 1);
+        if (blocks < 1 || blocks > config.maxBlocksPerRequest()
+                || chunks > config.maxChunksPerRequest() || terrainColumns > 65_536) {
+            throw new SnapshotException("LIMIT", "Requested snapshot exceeds configured size limits");
+        }
+        if (!operation.equals("terrain") && !operation.equals("volume") && !operation.equals("claims")) {
+            throw new SnapshotException("INTERNAL", "Unsupported bridge operation");
+        }
+        Instant deadline = Instant.parse(requiredString(request, "deadline"));
+        if (!Instant.now().isBefore(deadline)) throw new SnapshotException("TIMEOUT", "Request deadline has expired");
+
+        CaptureData captured = captureChunks(worldName, min, max, chunkMinX, chunkMaxX, chunkMinZ, chunkMaxZ, deadline);
+        String snapshotId = UUID.randomUUID().toString();
+        JsonObject snapshot = operation.equals("volume")
+                ? volumeSnapshot(worldName, min, max, captured, snapshotId, deadline)
+                : terrainSnapshot(worldName, min, max, captured, snapshotId, deadline);
+        return snapshot;
+    }
+
+    private CaptureData captureChunks(
+            String worldName,
+            int[] min,
+            int[] max,
+            int minChunkX,
+            int maxChunkX,
+            int minChunkZ,
+            int maxChunkZ,
+            Instant deadline
+    ) throws Exception {
+        List<int[]> coordinates = new ArrayList<>();
+        for (int x = minChunkX; x <= maxChunkX; x += 1) {
+            for (int z = minChunkZ; z <= maxChunkZ; z += 1) coordinates.add(new int[]{x, z});
+        }
+        long boundedDeadline = Math.min(deadline.toEpochMilli(), System.currentTimeMillis() + config.requestTimeoutMs());
+        CompletableFuture<CaptureData> result = new CompletableFuture<>();
+        new BukkitRunnable() {
+            private final Map<Long, ChunkSnapshot> captured = new HashMap<>();
+            private World world;
+            private String claimRevision;
+            private int cursor;
+
+            @Override
+            public void run() {
+                if (world == null) world = Bukkit.getWorld(worldName);
+                if (world == null) {
+                    cancel();
+                    result.completeExceptionally(new SnapshotException("UNLOADED", "Requested world is unavailable"));
+                    return;
+                }
+                if (Bukkit.getTPS()[0] < config.minimumTps()) {
+                    cancel();
+                    result.completeExceptionally(new SnapshotException("LIMIT", "Snapshot deferred because server TPS is below the configured threshold"));
+                    return;
+                }
+                if (System.currentTimeMillis() >= boundedDeadline) {
+                    cancel();
+                    result.completeExceptionally(new SnapshotException("TIMEOUT", "Snapshot capture deadline expired"));
+                    return;
+                }
+                int end = Math.min(cursor + config.maxChunksPerTick(), coordinates.size());
+                try {
+                    if (min[1] < world.getMinHeight() || max[1] >= world.getMaxHeight()) {
+                        throw new SnapshotException("BOUNDS", "Requested Y coordinates are outside world height");
+                    }
+                    if (claimRevision == null) {
+                        claimRevision = claimAdapter.revision();
+                        if (claimRevision == null || claimRevision.isBlank() || claimRevision.length() > 128) {
+                            throw new SnapshotException("CLAIMS_UNKNOWN", "Claim revision is unavailable");
+                        }
+                    }
+                    while (cursor < end) {
+                        int[] coordinate = coordinates.get(cursor++);
+                        if (!world.isChunkLoaded(coordinate[0], coordinate[1])) {
+                            throw new SnapshotException("UNLOADED", "A requested chunk is not loaded");
+                        }
+                        Chunk chunk = world.getChunkAt(coordinate[0], coordinate[1]);
+                        captured.put(chunkKey(coordinate[0], coordinate[1]), chunk.getChunkSnapshot());
+                    }
+                    if (cursor == coordinates.size()) {
+                        String finalRevision = claimAdapter.revision();
+                        if (!claimRevision.equals(finalRevision)) {
+                            throw new SnapshotException("CLAIMS_UNKNOWN", "Claim revision changed during snapshot capture");
+                        } else {
+                            cancel();
+                            result.complete(new CaptureData(captured, claimRevision));
+                        }
+                    }
+                } catch (Exception exception) {
+                    cancel();
+                    result.completeExceptionally(exception);
+                }
+            }
+        }.runTaskTimer(plugin, 0L, 1L);
+        long waitMs = Math.max(1L, boundedDeadline - System.currentTimeMillis());
+        try {
+            return result.get(waitMs, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException exception) {
+            throw new SnapshotException("TIMEOUT", "Snapshot capture timed out");
+        } catch (java.util.concurrent.ExecutionException exception) {
+            if (exception.getCause() instanceof SnapshotException snapshotException) throw snapshotException;
+            throw new SnapshotException("INTERNAL", "Snapshot capture failed");
+        }
+    }
+
+    private JsonObject terrainSnapshot(
+            String worldName, int[] min, int[] max, CaptureData captured, String snapshotId, Instant deadline
+    ) throws Exception {
+        JsonArray columns = new JsonArray();
+        Map<String, Integer> surfaceHeights = new HashMap<>();
+        Map<String, JsonObject> outputColumns = new LinkedHashMap<>();
+        for (int x = min[0]; x <= max[0]; x += 1) {
+            for (int z = min[2]; z <= max[2]; z += 1) {
+                ChunkSnapshot chunk = captured.snapshots().get(chunkKey(Math.floorDiv(x, 16), Math.floorDiv(z, 16)));
+                int localX = Math.floorMod(x, 16);
+                int localZ = Math.floorMod(z, 16);
+                int surfaceY = Integer.MIN_VALUE;
+                int waterY = Integer.MIN_VALUE;
+                for (int y = max[1]; y >= min[1]; y -= 1) {
+                    Material material = chunk.getBlockType(localX, y, localZ);
+                    if (waterY == Integer.MIN_VALUE && (material == Material.WATER || material == Material.BUBBLE_COLUMN)) {
+                        waterY = y;
+                    }
+                    if (material.isSolid()) {
+                        surfaceY = y;
+                        break;
+                    }
+                }
+                if (surfaceY == Integer.MIN_VALUE) {
+                    throw new SnapshotException("UNLOADED", "Surface could not be determined within the requested bounds");
+                }
+                surfaceHeights.put(columnKey(x, z), surfaceY);
+                JsonObject column = new JsonObject();
+                column.addProperty("x", x);
+                column.addProperty("z", z);
+                column.addProperty("surfaceY", surfaceY);
+                column.addProperty("biome", chunk.getBiome(localX, surfaceY, localZ).getKey().toString());
+                if (waterY == Integer.MIN_VALUE) column.add("waterY", null);
+                else column.addProperty("waterY", waterY);
+                column.addProperty("slope", 0);
+                outputColumns.put(columnKey(x, z), column);
+            }
+        }
+        for (int x = min[0]; x <= max[0]; x += 1) {
+            for (int z = min[2]; z <= max[2]; z += 1) {
+                JsonObject column = outputColumns.get(columnKey(x, z));
+                column.addProperty("slope", slope(surfaceHeights, x, z));
+                columns.add(column);
+            }
+        }
+        Map<String, ClaimProtectionAdapter.Status> claims = captureClaims(
+                worldName, columns, captured.claimRevision(), deadline
+        );
+        for (int index = 0; index < columns.size(); index += 1) {
+            JsonObject column = columns.get(index).getAsJsonObject();
+            column.addProperty("claim", claims.getOrDefault(
+                    columnKey(column.get("x").getAsInt(), column.get("z").getAsInt()),
+                    ClaimProtectionAdapter.Status.UNKNOWN
+            ).name().toLowerCase(java.util.Locale.ROOT));
+        }
+        JsonObject output = baseSnapshot(worldName, min, max, snapshotId, captured.claimRevision());
+        output.add("columns", columns);
+        return output;
+    }
+
+    private JsonObject volumeSnapshot(
+            String worldName, int[] min, int[] max, CaptureData captured, String snapshotId, Instant deadline
+    ) throws Exception {
+        JsonArray claimColumns = new JsonArray();
+        for (int x = min[0]; x <= max[0]; x += 1) {
+            for (int z = min[2]; z <= max[2]; z += 1) {
+                ChunkSnapshot chunk = captured.snapshots().get(chunkKey(Math.floorDiv(x, 16), Math.floorDiv(z, 16)));
+                int surfaceY = Integer.MIN_VALUE;
+                for (int y = max[1]; y >= min[1]; y -= 1) {
+                    if (chunk.getBlockType(Math.floorMod(x, 16), y, Math.floorMod(z, 16)).isSolid()) {
+                        surfaceY = y;
+                        break;
+                    }
+                }
+                if (surfaceY == Integer.MIN_VALUE) {
+                    throw new SnapshotException("UNLOADED", "Surface could not be determined within the requested bounds");
+                }
+                JsonObject column = new JsonObject();
+                column.addProperty("x", x);
+                column.addProperty("z", z);
+                column.addProperty("surfaceY", surfaceY);
+                claimColumns.add(column);
+            }
+        }
+        Map<String, ClaimProtectionAdapter.Status> claims = captureClaims(
+                worldName, claimColumns, captured.claimRevision(), deadline
+        );
+        if (claims.values().stream().anyMatch(status -> status == ClaimProtectionAdapter.Status.UNKNOWN)) {
+            throw new SnapshotException("CLAIMS_UNKNOWN", "Claim protection status is unavailable");
+        }
+        JsonObject output = baseSnapshot(worldName, min, max, snapshotId, captured.claimRevision());
+        JsonArray palette = new JsonArray();
+        JsonArray indices = new JsonArray();
+        Map<String, Integer> paletteIndex = new LinkedHashMap<>();
+        for (int x = min[0]; x <= max[0]; x += 1) {
+            for (int z = min[2]; z <= max[2]; z += 1) {
+                ChunkSnapshot chunk = captured.snapshots().get(chunkKey(Math.floorDiv(x, 16), Math.floorDiv(z, 16)));
+                for (int y = min[1]; y <= max[1]; y += 1) {
+                    String material = chunk.getBlockType(Math.floorMod(x, 16), y, Math.floorMod(z, 16))
+                            .getKey().toString();
+                    int index = paletteIndex.computeIfAbsent(material, key -> {
+                        palette.add(key);
+                        return palette.size() - 1;
+                    });
+                    indices.add(index);
+                }
+            }
+        }
+        output.add("palette", palette);
+        output.add("indices", indices);
+        return output;
+    }
+
+    private Map<String, ClaimProtectionAdapter.Status> captureClaims(
+            String worldName, JsonArray columns, String initialRevision, Instant requestDeadline
+    ) throws Exception {
+        Instant deadline = Instant.ofEpochMilli(
+                Math.min(requestDeadline.toEpochMilli(), System.currentTimeMillis() + config.requestTimeoutMs())
+        );
+        CompletableFuture<Map<String, ClaimProtectionAdapter.Status>> result = new CompletableFuture<>();
+        new BukkitRunnable() {
+            private final Map<String, ClaimProtectionAdapter.Status> statuses = new HashMap<>();
+            private World world;
+            private int cursor;
+
+            @Override
+            public void run() {
+                if (world == null) world = Bukkit.getWorld(worldName);
+                if (world == null) {
+                    cancel();
+                    result.completeExceptionally(new SnapshotException("UNLOADED", "Requested world is unavailable"));
+                    return;
+                }
+                if (!Instant.now().isBefore(deadline)) {
+                    cancel();
+                    result.completeExceptionally(new SnapshotException("TIMEOUT", "Claim snapshot deadline expired"));
+                    return;
+                }
+                if (Bukkit.getTPS()[0] < config.minimumTps()) {
+                    cancel();
+                    result.completeExceptionally(new SnapshotException("LIMIT", "Claim snapshot deferred because server TPS is below the configured threshold"));
+                    return;
+                }
+                int perTick = config.maxChunksPerTick() * 256;
+                int end = Math.min(cursor + perTick, columns.size());
+                try {
+                    while (cursor < end) {
+                        JsonObject column = columns.get(cursor++).getAsJsonObject();
+                        int x = column.get("x").getAsInt();
+                        int z = column.get("z").getAsInt();
+                        int y = column.get("surfaceY").getAsInt();
+                        ClaimProtectionAdapter.Status status = safeClaim(world, x, y, z);
+                        statuses.put(columnKey(x, z), status == null ? ClaimProtectionAdapter.Status.UNKNOWN : status);
+                    }
+                    if (cursor == columns.size()) {
+                        String finalRevision = claimAdapter.revision();
+                        if (!initialRevision.equals(finalRevision)) {
+                            throw new SnapshotException("CLAIMS_UNKNOWN", "Claim revision changed during snapshot capture");
+                        }
+                        cancel();
+                        result.complete(statuses);
+                    }
+                } catch (RuntimeException exception) {
+                    cancel();
+                    result.completeExceptionally(exception instanceof SnapshotException
+                            ? exception
+                            : new SnapshotException("CLAIMS_UNKNOWN", "Claim protection check failed"));
+                }
+            }
+        }.runTaskTimer(plugin, 0L, 1L);
+        long waitMs = Math.max(1L, Math.min(config.requestTimeoutMs(), deadline.toEpochMilli() - System.currentTimeMillis()));
+        try {
+            return result.get(waitMs, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException exception) {
+            throw new SnapshotException("TIMEOUT", "Claim snapshot timed out");
+        } catch (java.util.concurrent.ExecutionException exception) {
+            if (exception.getCause() instanceof SnapshotException snapshotException) throw snapshotException;
+            throw new SnapshotException("CLAIMS_UNKNOWN", "Claim snapshot failed");
+        }
+    }
+
+    private ClaimProtectionAdapter.Status safeClaim(World world, int x, int y, int z) {
+        try {
+            return claimAdapter.check(world, x, y, z);
+        } catch (RuntimeException exception) {
+            return ClaimProtectionAdapter.Status.UNKNOWN;
+        }
+    }
+
+    private static double slope(Map<String, Integer> heights, int x, int z) {
+        int current = heights.get(columnKey(x, z));
+        int maximum = 0;
+        for (String adjacent : List.of(columnKey(x - 1, z), columnKey(x + 1, z), columnKey(x, z - 1), columnKey(x, z + 1))) {
+            Integer neighbor = heights.get(adjacent);
+            if (neighbor != null) maximum = Math.max(maximum, Math.abs(current - neighbor));
+        }
+        return maximum;
+    }
+
+    private static JsonObject baseSnapshot(String world, int[] min, int[] max, String id, String claimRevision) {
+        JsonObject snapshot = new JsonObject();
+        snapshot.addProperty("schemaVersion", 1);
+        snapshot.addProperty("snapshotId", id);
+        snapshot.addProperty("capturedAt", Instant.now().toString());
+        JsonObject bounds = new JsonObject();
+        bounds.addProperty("world", world);
+        bounds.add("min", vector(min));
+        bounds.add("max", vector(max));
+        snapshot.add("bounds", bounds);
+        snapshot.addProperty("claimRevision", claimRevision);
+        return snapshot;
+    }
+
+    private static JsonArray vector(int[] values) {
+        JsonArray vector = new JsonArray();
+        for (int value : values) vector.add(value);
+        return vector;
+    }
+
+    private static int[] vector(JsonArray values) {
+        if (values == null || values.size() != 3) throw new SnapshotException("BOUNDS", "Bounds vector must contain three integers");
+        int[] result = new int[3];
+        for (int index = 0; index < 3; index += 1) {
+            if (!values.get(index).isJsonPrimitive() || !values.get(index).getAsJsonPrimitive().isNumber()) {
+                throw new SnapshotException("BOUNDS", "Bounds coordinates must be integers");
+            }
+            double coordinate = values.get(index).getAsDouble();
+            if (!Double.isFinite(coordinate) || coordinate != Math.rint(coordinate)
+                    || coordinate < Integer.MIN_VALUE || coordinate > Integer.MAX_VALUE) {
+                throw new SnapshotException("BOUNDS", "Bounds coordinates must be integers");
+            }
+            result[index] = (int) coordinate;
+        }
+        return result;
+    }
+
+    private static String requiredString(JsonObject value, String key) {
+        if (value == null || !value.has(key) || !value.get(key).isJsonPrimitive()
+                || !value.getAsJsonPrimitive(key).isString()) {
+            throw new SnapshotException("BOUNDS", "Invalid request payload");
+        }
+        String result = value.get(key).getAsString();
+        if (result.isBlank() || result.length() > 128) throw new SnapshotException("BOUNDS", "Invalid request payload");
+        return result;
+    }
+
+    private static void requireKeys(JsonObject value, String... allowed) {
+        if (value == null || value.keySet().size() != allowed.length) {
+            throw new SnapshotException("INTERNAL", "Request contains missing or unknown fields");
+        }
+        for (String key : allowed) {
+            if (!value.has(key)) throw new SnapshotException("INTERNAL", "Request contains missing or unknown fields");
+        }
+    }
+
+    private static long chunkKey(int x, int z) {
+        return ((long) x << 32) ^ (z & 0xffffffffL);
+    }
+
+    private static String columnKey(int x, int z) {
+        return x + ":" + z;
+    }
+
+    private record CaptureData(Map<Long, ChunkSnapshot> snapshots, String claimRevision) {}
+
+    static final class SnapshotException extends RuntimeException {
+        private final String code;
+
+        SnapshotException(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+
+        String code() {
+            return code;
+        }
+    }
+}

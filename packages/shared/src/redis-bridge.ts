@@ -1,0 +1,189 @@
+import {
+  BridgeRequestSchema,
+  BridgeResponseSchema,
+  type BridgeRequest,
+  type BridgeResponse
+} from "./paper-bridge.js";
+
+export interface RedisCommandClient {
+  isOpen: boolean;
+  connect(): Promise<void>;
+  sendCommand(command: string[]): Promise<unknown>;
+  close(): Promise<void>;
+}
+
+export interface RedisBridgeOptions {
+  clientFactory: () => RedisCommandClient;
+  prefix?: string;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+  reconnectAttempts?: number;
+  now?: () => number;
+  sleep?: (milliseconds: number) => Promise<void>;
+}
+
+export interface SnapshotValidator<T> {
+  parse(input: unknown): T;
+}
+
+export class RedisBridgeClient {
+  private readonly prefix: string;
+  private readonly timeoutMs: number;
+  private readonly pollIntervalMs: number;
+  private readonly reconnectAttempts: number;
+  private readonly now: () => number;
+  private readonly sleep: (milliseconds: number) => Promise<void>;
+
+  constructor(private readonly options: RedisBridgeOptions) {
+    this.prefix = options.prefix ?? "festas:ai";
+    if (this.prefix !== "festas:ai") {
+      throw new Error("Redis bridge keys must use the festas:ai namespace");
+    }
+    this.timeoutMs = options.timeoutMs ?? 5_000;
+    this.pollIntervalMs = options.pollIntervalMs ?? 50;
+    this.reconnectAttempts = options.reconnectAttempts ?? 3;
+    this.now = options.now ?? Date.now;
+    this.sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
+    if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs < 1 || this.timeoutMs > 5_000
+      || !Number.isSafeInteger(this.pollIntervalMs) || this.pollIntervalMs < 1 || this.pollIntervalMs > 1_000
+      || !Number.isSafeInteger(this.reconnectAttempts) || this.reconnectAttempts < 1 || this.reconnectAttempts > 5) {
+      throw new Error("Redis bridge timeout, poll interval, or reconnect attempts exceed safe limits");
+    }
+  }
+
+  async request(input: unknown): Promise<BridgeResponse> {
+    const request = BridgeRequestSchema.parse(input);
+    const deadline = Math.min(Date.parse(request.deadline), this.now() + this.timeoutMs);
+    if (deadline <= this.now()) throw new RedisBridgeError("TIMEOUT", "Bridge request deadline has expired");
+
+    const requestKey = `${this.prefix}:rpc:requests`;
+    const replyKey = `${this.prefix}:rpc:reply:${request.requestId}`;
+    const payload = JSON.stringify(request);
+    let published = false;
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt < this.reconnectAttempts && this.now() < deadline; attempt += 1) {
+      let client: RedisCommandClient | undefined;
+      try {
+        client = this.options.clientFactory();
+        await this.withDeadline(this.connect(client), client, deadline);
+        if (!published) {
+          await this.withDeadline(client.sendCommand(["XADD", requestKey, "*", "payload", payload]), client, deadline);
+          published = true;
+        }
+        while (this.now() < deadline) {
+          const response = await this.withDeadline(client.sendCommand(["GET", replyKey]), client, deadline);
+          if (typeof response === "string") {
+            if (new TextEncoder().encode(response).byteLength > 4_096) {
+              throw new RedisBridgeError("INTERNAL", "Paper bridge response exceeds the byte limit");
+            }
+            const parsed = BridgeResponseSchema.parse(JSON.parse(response));
+            if (parsed.requestId !== request.requestId) {
+              throw new RedisBridgeError("INTERNAL", "Bridge reply request ID does not match");
+            }
+            return parsed;
+          }
+          await this.sleep(Math.min(this.pollIntervalMs, deadline - this.now()));
+        }
+      } catch (error) {
+        if (error instanceof RedisBridgeError && error.code === "TIMEOUT") throw error;
+        if (error instanceof RedisBridgeError) throw error;
+        lastError = error;
+      } finally {
+        if (client?.isOpen) await client.close();
+      }
+    }
+
+    if (lastError !== undefined) throw new RedisBridgeError("INTERNAL", "Redis bridge connection failed", { cause: lastError });
+    throw new RedisBridgeError("TIMEOUT", "Timed out waiting for Paper bridge response");
+  }
+
+  async getSnapshot<T>(snapshotKey: string, validator: SnapshotValidator<T>): Promise<T> {
+    if (!/^festas:ai:snapshot:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(snapshotKey)) {
+      throw new RedisBridgeError("INTERNAL", "Snapshot key is outside the bridge namespace");
+    }
+    const deadline = this.now() + this.timeoutMs;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < this.reconnectAttempts && this.now() < deadline; attempt += 1) {
+      let client: RedisCommandClient | undefined;
+      try {
+        client = this.options.clientFactory();
+        await this.withDeadline(this.connect(client), client, deadline);
+        const snapshot = await this.withDeadline(client.sendCommand(["GET", snapshotKey]), client, deadline);
+        if (typeof snapshot !== "string") {
+          throw new RedisBridgeError("TIMEOUT", "Snapshot is missing or has expired");
+        }
+        if (new TextEncoder().encode(snapshot).byteLength > 1_048_576) {
+          throw new RedisBridgeError("INTERNAL", "Paper bridge snapshot exceeds the byte limit");
+        }
+        try {
+          return validator.parse(JSON.parse(snapshot));
+        } catch (error) {
+          throw new RedisBridgeError("INTERNAL", "Paper bridge snapshot failed schema validation", { cause: error });
+        }
+      } catch (error) {
+        if (error instanceof RedisBridgeError) throw error;
+        lastError = error;
+      } finally {
+        if (client?.isOpen) await client.close();
+      }
+    }
+    if (lastError !== undefined) throw new RedisBridgeError("INTERNAL", "Redis bridge connection failed", { cause: lastError });
+    throw new RedisBridgeError("TIMEOUT", "Timed out reading Paper bridge snapshot");
+  }
+
+  private async connect(client: RedisCommandClient): Promise<void> {
+    if (!client.isOpen) await client.connect();
+    if (!client.isOpen) throw new Error("Redis client did not enter the open state");
+  }
+
+  private async withDeadline<T>(operation: Promise<T>, client: RedisCommandClient, deadline: number): Promise<T> {
+    const remaining = deadline - this.now();
+    if (remaining <= 0) throw new RedisBridgeError("TIMEOUT", "Timed out waiting for Paper bridge response");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        operation,
+        new Promise<T>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new RedisBridgeError("TIMEOUT", "Timed out waiting for Paper bridge response"));
+            void client.close().catch(() => undefined);
+          }, remaining);
+        })
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+}
+
+export class RedisBridgeError extends Error {
+  constructor(readonly code: "TIMEOUT" | "INTERNAL", message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "RedisBridgeError";
+  }
+}
+
+export interface InMemoryBridgeOptions {
+  handler: (request: BridgeRequest) => Promise<BridgeResponse> | BridgeResponse;
+  latencyMs?: number;
+  fail?: (request: BridgeRequest) => Error | undefined;
+}
+
+export class InMemoryBridgeAdapter {
+  constructor(private readonly options: InMemoryBridgeOptions) {}
+
+  async request(input: unknown): Promise<BridgeResponse> {
+    const request = BridgeRequestSchema.parse(input);
+    if (this.options.latencyMs) {
+      await new Promise((resolve) => setTimeout(resolve, this.options.latencyMs));
+    }
+    const failure = this.options.fail?.(request);
+    if (failure) throw failure;
+    const response = BridgeResponseSchema.parse(await this.options.handler(request));
+    if (response.requestId !== request.requestId) {
+      throw new RedisBridgeError("INTERNAL", "Bridge reply request ID does not match");
+    }
+    return response;
+  }
+}
