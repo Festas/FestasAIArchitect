@@ -129,6 +129,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
 2. `RESOURCE_AUTONOMY_MODE=AUTONOMOUS_SURVIVAL` beschafft Material in reservierten Forst- und
    Steinbruchflächen. `HYBRID_DEPOT` verwendet nach dem Starterdepot Inventar und eigene Kiste.
    Verworfene, unbebaute Bauparzellen blockieren die Rohstoffsuche nicht; Claims werden weiterhin live geprüft.
+   In einer aktiven Bauzelle bleiben Bau- und Wegblöcke samt Drei-Block-Saum für die Forstwirtschaft tabu.
 3. Laufende Aufträge arbeiten ungefähr alle neun Sekunden weiter. `architect_physical_*`
    zählt fehlgeschlagene Versuche nach Ausführungsphase und Fehlerklasse. `architect_progress`
    zählt die aktuell geladenen Blöcke, die mit dem Bauplan übereinstimmen.

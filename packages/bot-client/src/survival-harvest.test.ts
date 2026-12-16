@@ -27,12 +27,12 @@ function fixture(allowed: (p: Position) => Promise<boolean> = async () => true) 
   const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
   const put = (x: number, y: number, z: number, name: string, state = registry.blocksByName[name].defaultState) =>
     world.set(key(x, y, z), state);
-  const tree = (x: number, z: number, persistent = false) => {
-    for (let y = 65; y < 68; y++) put(x, y, z, "oak_log");
+  const tree = (x: number, z: number, persistent = false, height = 3) => {
+    for (let y = 65; y < 65 + height; y++) put(x, y, z, "oak_log");
     const leaf = registry.blocksByName.oak_leaves;
     const state = Array.from({ length: leaf.maxStateId - leaf.minStateId + 1 }, (_, i) => leaf.minStateId + i)
       .find(id => Block.fromStateId(id, 0).getProperties().persistent === persistent)!;
-    put(x, 68, z, "oak_leaves", state);
+    put(x, 65 + height, z, "oak_leaves", state);
   };
   const bot = Object.assign(new EventEmitter(), {
     registry, entity: { position: new Vec3(.5, 65, .5), onGround: true }, entities: {},
@@ -73,7 +73,7 @@ function fixture(allowed: (p: Position) => Promise<boolean> = async () => true) 
       delete (bot.entities as Record<string, unknown>).drop;
     }
   };
-  return { bot: finder, tree, put, cuts, items, queue: () => new SurvivalQueue(finder, db, bounds, allowed, () => true) };
+  return { bot: finder, db, tree, put, cuts, items, queue: () => new SurvivalQueue(finder, db, bounds, allowed, () => true) };
 }
 
 function useWorldRays(bot: Bot) {
@@ -141,6 +141,16 @@ test("after a restarted harvest turn the queue tries a fifth tree rather than re
   assert.deepEqual(f.cuts, []);
   assert.equal(await f.queue().tick(job), "pending");
   assert.deepEqual(f.cuts, ["12,65,0"]);
+});
+
+test("a six-block oak in an unused corner is harvestable without touching the actual active footprint", async () => {
+  const f = fixture();
+  f.tree(3, 0);
+  f.tree(8, 0, false, 6);
+  f.bot.findBlocks = () => [new Vec3(3,65,0), new Vec3(8,65,0)];
+  Object.assign(f.db, { listArchitectCells: () => [{ i: 0, j: 0, state: "pending", jobId: job.id }] });
+  assert.equal(await f.queue().tick(job), "pending");
+  assert.deepEqual(f.cuts, ["8,65,0"]);
 });
 
 test("harvest reports bounded, redacted failure categories", async () => {
