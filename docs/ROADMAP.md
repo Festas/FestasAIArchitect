@@ -1,4 +1,4 @@
-# Roadmap: sechs kleine Issue-Vorlagen
+# Roadmap: sieben kleine Issue-Vorlagen
 
 Jedes Issue ist einzeln prüfbar, auch wenn spätere Issues die angegebenen Verträge/Artefakte vorheriger Meilensteine nutzen. Für isolierte Tests fehlen diese durch Fakes, nicht durch Umgehung von Sicherheitsgrenzen ersetzen. Keine Schätzung einzelner Blockkoordinaten durch ein LLM. Zielzustand und Abnahmekriterien sind verbindlich; Features außerhalb des jeweiligen Issues bleiben aus.
 
@@ -13,6 +13,12 @@ Jedes Issue ist einzeln prüfbar, auch wenn spätere Issues die angegebenen Vert
 **Umfang:** Paper-Plugin und Runtime-Libraries mit tatsächlich geprüften API-/Java-Versionen; RPC, begrenzte Snapshots und kombinierte, versionsgeprüfte Read-only-`ClaimProtectionAdapter` für konfigurierte Lands/WorldGuard/GriefPrevention/HuskClaims; Bounds immer erzwingen. Serverthread nur für sichere Capture-Operationen, IO asynchron. ACL-/TTL-Verträge implementieren.
 
 **Akzeptanz:** Tests für negative Koordinaten, inklusive Grenzen, fehlende Claims, geladene/ungeladene Chunks, Größen-/Zeitlimits, RPC-Deduplizierung, Snapshot-Konsistenz und Redis-Ausfall. Kombinierte Claims liefern nur dann `allowed`, wenn alle installierten Schutzsysteme für den dedizierten Bot geprüft wurden; fehlende, deaktivierte, versionsfremde oder widersprüchlich-unvollständige Prüfungen bleiben `unknown`. Gemeinsame Bounds-/Payload-Schemas und ein in-memory Bridge-Testadapter decken lokale Node-Tests ab. Die echte Paper-26.2-/Redis-/Lands-/WorldGuard-Integration, Versionsabgleich, Neustart-/Ladefolge- und TPS-Schutzmessung sowie Prüfung auf keinerlei Block-, Inventar- oder Entityänderung bleiben ein Release-Gate. Unverfügbare Pflichtadapter müssen Claims als `unknown` melden.
+
+### 2a. Verifier-gesteuerter Paper build.apply
+
+**Umfang:** Additiver Bridge-RPC v2 für `build.apply` und `build.undo`, mit shared Zod-Verträgen, Redis-Client und In-memory-Fake. Default `architect.zone` entspricht den Settlement-Bounds; konfigurierbare inklusive Grenzen, Volumenlimit Default 64³, explizite Material-Allowlist, Claim-Prüfung (nur `allowed`), TPS-Pausierung, geladene Chunks und Spieler-Exclusion werden serverseitig erzwungen. Der Paper-Main-Thread setzt bounded Batches ausschließlich nach vollständiger Vorprüfung und einem persistent fsync-gesicherten Vorher-Zustands-Journal; Redis, Journal-I/O und Serialisierung laufen asynchron. Persistent `/architect pause|resume|status|undo <jobId>` mit `festas.architect.admin`, Audit und idempotentem Undo. Nur vollständig expandierte, deterministisch verifizierte Template-/Anker-/Rotations-/Paletten-Aufträge dürfen den Pfad aufrufen; Chat/LLM bleiben toolfrei. Keine Welt-/Entity-/Inventaränderung durch den Bot-Account, kein OP/Creative, keine Chat-Befehle. Aktivierung standardmäßig aus. Aktuell werden inline Blockzustände unterstützt; `.schem`-Hash-Verweise bleiben bis zum gehärteten Bibliotheksdecoder nicht verfügbar.
+
+**Akzeptanz:** Java-/Node-Tests für negative und inklusive Bounds, `unknown` Claim ohne Mutation vor dem ersten Block, verbotene Materialien, Pause/Persistenz, exaktes Undo aus dem Journal, Volumenlimit, Rotation und Spieler im Zielvolumen. Redis-Timeout/ACL/TTL und bestehende Read-RPC-v1-Regression bleiben grün. Vor Freigabe echter isolierter Integrationstest mit Paper 26.2, Velocity Modern Forwarding, ViaVersion/ViaBackwards sowie den installierten Claim-Providern; Neustart/Crash vor und nach Blockmutation, TPS-Einbruch und Journal-/Redis-Ausfall prüfen. Keine Produktivaktivierung ohne bestandenen Test.
 
 ## 3. Physischer Executor und Lagerhaus
 
