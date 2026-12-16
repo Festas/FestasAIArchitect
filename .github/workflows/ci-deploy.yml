@@ -1,22 +1,32 @@
-name: Build and deploy template
+name: Verify and deploy architect
+
 on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      action:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: inputs.action == '' || inputs.action == 'deploy'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4.2.2
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4.4.0
         with:
           node-version: '22'
           cache: npm
       - run: npm ci
+      # Includes npm run check and npm test (which runs npm run build).
       - run: npm run pilot:preflight
       - uses: actions/setup-java@v4.7.1
         with:
@@ -26,10 +36,121 @@ jobs:
         with:
           gradle-version: '9.3.1'
       - run: gradle -p plugins/paper-ai-bridge build
+
   deploy:
-    # Template only: implement an approved, credentialed deployment before enabling.
-    if: ${{ false }}
     needs: build
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (needs.build.result == 'success' ||
+       (needs.build.result == 'skipped' && contains(fromJSON('["preflight","status","stop"]'), inputs.action)))
+    concurrency:
+      group: chat-pilot
+      cancel-in-progress: false
+    env:
+      ACTION: ${{ inputs.action || 'deploy' }}
     runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
     steps:
-      - run: echo "Deploy intentionally disabled"
+      - uses: actions/checkout@v4.2.2
+      - name: Refuse stale releases
+        if: env.ACTION == 'deploy'
+        run: test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+
+      - name: Prepare SSH
+        shell: bash
+        env:
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          SSH_PORT: ${{ vars.SSH_PORT || '22' }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] ||
+            [[ ! "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] ||
+            [[ "$SSH_USER" == root ]] ||
+            [[ -z "$SSH_PRIVATE_KEY" || -z "$SSH_KNOWN_HOSTS" ]] ||
+            [[ ! "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$SSH_PORT < 1 || 10#$SSH_PORT > 65535 )); then
+            echo 'SSH configuration is invalid.' >&2
+            exit 1
+          fi
+          dir="$RUNNER_TEMP/ssh"
+          install -d -m 700 "$dir"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$dir/id"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$dir/known_hosts"
+          chmod 600 "$dir/id" "$dir/known_hosts"
+          cat > "$dir/config" <<EOF
+          Host pilot
+            HostName $SSH_HOST
+            Port $((10#$SSH_PORT))
+            User $SSH_USER
+            IdentityFile $dir/id
+            IdentitiesOnly yes
+            IdentityAgent none
+            BatchMode yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile $dir/known_hosts
+            GlobalKnownHostsFile /dev/null
+            UpdateHostKeys no
+            PasswordAuthentication no
+            KbdInteractiveAuthentication no
+            PreferredAuthentications publickey
+            ClearAllForwardings yes
+            RequestTTY no
+            ConnectTimeout 15
+            ServerAliveInterval 15
+          EOF
+          chmod 600 "$dir/config"
+          test "$(ssh -F "$dir/config" pilot id -un)" = "$SSH_USER"
+          # Public host-key fingerprint for pinning the separate Paper release account.
+          ssh-keygen -lf "$dir/known_hosts" | awk '{print "Pinned host fingerprint: " $2}'
+          echo "SSH_CFG=$dir/config" >> "$GITHUB_ENV"
+
+      - name: Upload release and runtime files
+        if: env.ACTION == 'deploy'
+        shell: bash
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_BOT_REDIS_PASSWORD: ${{ secrets.AI_BOT_REDIS_PASSWORD }}
+          RELEASE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -z "$GEMINI_API_KEY" ]]; then
+            echo 'Repository secret GEMINI_API_KEY is missing.' >&2
+            exit 1
+          fi
+          if [[ -z "$AI_BOT_REDIS_PASSWORD" ]]; then
+            echo 'Repository secret AI_BOT_REDIS_PASSWORD is missing.' >&2
+            exit 1
+          fi
+          git archive --format=tar.gz HEAD | ssh -F "$SSH_CFG" pilot "set -eu; umask 077
+            base=\$HOME/festas-ai-architect; rel=\$base/releases/$RELEASE
+            mkdir -p \$base/releases; rm -rf \$rel.tmp; mkdir \$rel.tmp
+            tar -xzf - -C \$rel.tmp
+            if test -d \$rel; then rm -rf \$rel.tmp; else mv \$rel.tmp \$rel; fi"
+          ssh -F "$SSH_CFG" pilot 'set -eu; umask 077; d=$HOME/.config/festas-ai/chat-pilot
+            mkdir -p "$d/secrets"; chmod 700 "$d" "$d/secrets"'
+          printf '%s' "$GEMINI_API_KEY" | ssh -F "$SSH_CFG" pilot 'set -eu; umask 077
+            f=$HOME/.config/festas-ai/chat-pilot/secrets/gemini_api_key
+            cat > "$f.tmp"; test -s "$f.tmp"; mv "$f.tmp" "$f"'
+          unset GEMINI_API_KEY
+          printf '%s' "$AI_BOT_REDIS_PASSWORD" | ssh -F "$SSH_CFG" pilot 'set -eu; umask 077
+            f=$HOME/.config/festas-ai/chat-pilot/secrets/redis_bot_password
+            cat > "$f.tmp"; test -s "$f.tmp"; mv "$f.tmp" "$f"'
+          unset AI_BOT_REDIS_PASSWORD
+          echo "Release $RELEASE uploaded."
+
+      - name: Run ${{ env.ACTION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$ACTION" in preflight|deploy|status|stop) ;; *) exit 64 ;; esac
+          ssh -F "$SSH_CFG" pilot bash -s -- "$ACTION" "$GITHUB_SHA" < scripts/chat-pilot-remote.sh
+
+      - name: Remove SSH material
+        if: always()
+        shell: bash
+        run: rm -rf -- "$RUNNER_TEMP/ssh"

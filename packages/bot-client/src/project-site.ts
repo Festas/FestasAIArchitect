@@ -18,18 +18,27 @@ function checkSnapshot(snapshot: { bounds: SnapshotBounds; capturedAt: string },
     throw new Error("Stale or mismatched project snapshot");
 }
 
-export async function actionAllowed(reader: Pick<CityArchitect, "snapshot">, bounds: SnapshotBounds, p: Position) {
+export async function actionAllowed(reader: Pick<CityArchitect, "snapshot">, bounds: SnapshotBounds, p: Position,
+  operation: "frontier" | "action_claim" | "assist" | "inscribe" = "action_claim",
+  action?: { material: string; lines?: string[] }) {
   if (!within(bounds, p)) return false;
-  const snapshot = await reader.snapshot("action_claim", p, p, TerrainSnapshotSchema);
+  const snapshot = await reader.snapshot(operation, p, p, TerrainSnapshotSchema, action);
   checkSnapshot(snapshot, { world: bounds.world, min: p, max: p });
   return snapshot.columns.length === 1 && snapshot.columns[0].surfaceY === p[1] && snapshot.columns[0].claim === "allowed";
 }
 
 export async function inspectSite(reader: Pick<CityArchitect, "snapshot">, bounds: SnapshotBounds, i: number, j: number,
-  local: SiteSurvey): Promise<{ land: CellSurvey; survey: SiteSurvey }> {
+  local: SiteSurvey, rim = false): Promise<{ land: CellSurvey; survey: SiteSurvey }> {
   const [x, z] = cellOrigin(i, j);
   const min: Position = [x, Math.max( bounds.min[1], local.elevation.median - 60), z];
   const max: Position = [x + CELL_SIZE - 1, Math.min(bounds.max[1], min[1] + 149), z + CELL_SIZE - 1];
+  if (rim) {
+    for (const axis of [0,2]) {
+      min[axis] = Math.max(bounds.min[axis], min[axis]-1);
+      max[axis] = Math.min(bounds.max[axis], max[axis]+1);
+    }
+    max[1] = Math.min(max[1], min[1]+134);
+  }
   if (!within(bounds, min) || !within(bounds, max)) throw new Error("Parcel outside settlement");
   const terrain = await reader.snapshot("terrain", min, max, TerrainSnapshotSchema);
   const volume = await reader.snapshot("volume", min, max, VolumeSnapshotSchema);

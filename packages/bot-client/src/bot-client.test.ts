@@ -6,13 +6,15 @@ import { join } from "node:path";
 import test from "node:test";
 import type { Bot, BotOptions } from "mineflayer";
 import type { LLMProvider } from "@festas/shared";
-import { startBotClient } from "./bot-runtime.js";
+import { publishStatus, startBotClient } from "./bot-runtime.js";
+import { RespClient } from "./architect-resp.js";
 import { sanitizeChatOutput } from "./chat-safety.js";
 import { ChatService } from "./chat-service.js";
 import { loadConfig } from "./config.js";
 import { BotDatabase, estimateMicrousd } from "./database.js";
 import { reconnectDelayMs } from "./reconnect.js";
 import { createServerRouteController, isServerRouteConfirmation } from "./server-routing.js";
+import { SettlementLoop } from "./settlement-loop.js";
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -120,7 +122,8 @@ test("route confirmation requires a system message naming the exact target", () 
   assert.equal(isServerRouteConfirmation("Connecting you to survival", "chat", "survival"), false);
 });
 
-test("a missing or incorrect route confirmation retries once, then reports failure", async () => {
+test("an unconfirmed route reports failure and keeps retrying patiently until stopped", t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const commands: string[] = [];
   let failures = 0;
   const routing = createServerRouteController({
@@ -133,13 +136,18 @@ test("a missing or incorrect route confirmation retries once, then reports failu
     onUnconfirmed: () => { failures += 1; }
   });
   routing.onSpawn();
-  await wait(3);
+  t.mock.timers.tick(3);
   routing.onMessage("Connecting you to lobby", "system");
   routing.onMessage("Connecting you to survival", "chat");
-  await wait(20);
+  t.mock.timers.tick(20);
   assert.deepEqual(commands, ["/server survival", "/server survival"]);
+  t.mock.timers.tick(5);
   assert.equal(failures, 1);
+  t.mock.timers.tick(60_000);
+  assert.equal(commands.length, 3);
   routing.stop();
+  t.mock.timers.tick(120_000);
+  assert.equal(commands.length, 3);
 });
 
 test("a valid route confirmation prevents retrying", async () => {
@@ -224,6 +232,82 @@ test("a fresh proxy login or spawn after the switch command confirms routing", a
     if (event === "login") routing.onLogin(); else routing.onSpawn();
     assert.equal(confirmations, 1);
     routing.stop();
+  }
+});
+
+const architectConfig = {
+  world: "world", zone: { minX: -100, maxX: 100, minZ: -100, maxZ: 100 }, minY: -64, maxY: 319,
+  intervalMs: 90_000, plannerIntervalMs: 1_200_000, maxRadiusCells: 3, resourceMode: "HYBRID_DEPOT",
+  redisHost: "localhost", redisPort: 6380, redisUsername: "test", redisPassword: "test"
+} as const;
+
+test("public status uses one expiring write and closes the Redis connection on denial", async t => {
+  t.mock.method(RespClient.prototype, "connect", async () => {});
+  const close = t.mock.method(RespClient.prototype, "close", async () => {});
+  const send = t.mock.method(RespClient.prototype, "sendCommand", async (_args: string[]) => {
+    throw new Error("NOPERM");
+  });
+  await assert.rejects(publishStatus(architectConfig, "{}"), /NOPERM/);
+  assert.deepEqual(send.mock.calls.map(call => call.arguments[0]), [["SET", "festas:ai:public_status", "{}", "EX", "180"]]);
+  assert.equal(close.mock.callCount(), 1);
+});
+
+test("settlement work stays fenced across lobby fallback, respawn, rejoin and kick", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const active: Array<() => boolean> = [];
+  const ideas: string[] = [];
+  t.mock.method(ChatService.prototype, "handle", async () => {});
+  t.mock.method(SettlementLoop.prototype, "step", async (_: Bot, valid: () => boolean) => {
+    active.push(valid);
+    return "paused";
+  });
+  t.mock.method(SettlementLoop.prototype, "idea", (category: string) => ideas.push(category));
+  const directory = mkdtempSync(join(tmpdir(), "festas-route-"));
+  const config = loadConfig({
+    AUTH_CACHE_DIR: join(directory, "auth-cache"), SQLITE_PATH: join(directory, "runtime.sqlite"),
+    MAX_DAILY_LLM_BUDGET_USD: "0.25", MAX_DAILY_LLM_TOKENS: "20000",
+    LLM_PRICE_TABLE_VERSION: "operator-verified-test", GEMINI_API_KEY: "test",
+    GEMINI_FLASH_INPUT_USD_PER_MILLION: "0.3", GEMINI_FLASH_OUTPUT_USD_PER_MILLION: "2.5",
+    MC_JOIN_SERVER_DELAY_MS: "1000", MC_JOIN_SERVER_COOLDOWN_MS: "2000"
+  });
+  config.architect = architectConfig;
+  const commands: string[] = [];
+  const entity = { position: { x: 0, y: 64, z: 0 } };
+  const bot = Object.assign(new EventEmitter(), {
+    entity, username: config.username, players: { Alice: { entity } },
+    chat: (command: string) => commands.push(command), end() {}, quit() {}
+  });
+  const stop = startBotClient(config, { createBot: () => bot as unknown as Bot });
+  try {
+    bot.emit("spawn");
+    for (const loss of ["respawn", "lobby", "kicked"]) {
+      t.mock.timers.tick(1000);
+      assert.equal(commands.at(-1), "/server survival");
+      bot.emit("login");
+      bot.emit("spawn");
+      t.mock.timers.tick(10_000);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(active.at(-1)?.(), true);
+      assert.ok(active.slice(0, -1).every(valid => !valid()));
+      if (loss === "lobby") {
+        bot.emit("messagestr", "Connected to lobby", "chat");
+        assert.equal(active.at(-1)?.(), true);
+        bot.emit("chat", "Alice", "A garden would be nice!");
+        bot.emit("chat", "Bob", "A house would be nice!");
+        bot.emit("chat", "Alice", "Please don't build a bridge");
+        bot.emit("whisper", "Alice", "A park would be nice!");
+        assert.deepEqual(ideas, ["garden"]);
+        bot.emit("messagestr", "Connected to lobby", "system");
+        bot.emit("chat", "Alice", "A park would be nice!");
+        assert.deepEqual(ideas, ["garden"]);
+      } else bot.emit(loss);
+      assert.equal(active.at(-1)?.(), false);
+    }
+    assert.equal(active.length, 3);
+    assert.equal(commands.length, 3);
+  } finally {
+    await stop();
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

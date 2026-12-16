@@ -53,6 +53,10 @@ export class Evolution {
         scope TEXT PRIMARY KEY, charter TEXT NOT NULL, era TEXT NOT NULL, milestones TEXT NOT NULL,
         active TEXT
       );
+      CREATE TABLE IF NOT EXISTS settlement_lore (
+        entry INTEGER PRIMARY KEY, scope TEXT NOT NULL, at TEXT NOT NULL, summary TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS lore_recent ON settlement_lore(scope, entry);
       CREATE TABLE IF NOT EXISTS districts (
         scope TEXT NOT NULL, era TEXT NOT NULL, district TEXT NOT NULL, palette TEXT NOT NULL,
         PRIMARY KEY(scope,era,district)
@@ -101,6 +105,17 @@ export class Evolution {
   }
 
   charter(): ArchitecturalCharter | undefined { return this.state()?.charter; }
+  era() { return this.state()?.era; }
+
+  remember(summary: string) {
+    this.db.prepare("INSERT INTO settlement_lore(scope,at,summary) VALUES (?,?,?)")
+      .run(this.scope, new Date().toISOString(), summary.slice(0, 200));
+  }
+
+  history() {
+    return this.db.prepare("SELECT at,summary FROM settlement_lore WHERE scope=? ORDER BY entry DESC LIMIT 5")
+      .all(this.scope).map(row => ({ at: String(row.at), summary: String(row.summary) }));
+  }
 
   found(charter: ArchitecturalCharter): void {
     const milestones: SettlementMilestones = {

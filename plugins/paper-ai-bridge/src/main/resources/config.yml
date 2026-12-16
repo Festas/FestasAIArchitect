@@ -7,6 +7,9 @@ redis:
   database: 0
   key-prefix: festas:ai
   consumer: paper-bridge
+# Live border replaces static X/Z limits; world and Y limits remain mandatory.
+world-border-mode: true
+spawn-protection-radius: 256
 settlementBounds:
   world: survival
   minX: -256
@@ -46,6 +49,7 @@ build:
     - minecraft:glass
     - minecraft:torch
     - minecraft:lantern
+    - minecraft:oak_sign
   # Natural terrain/vegetation the architect may overwrite (journaled, claim-checked). Never containers.
   replaceable-materials:
     - minecraft:short_grass
@@ -65,4 +69,4 @@ build:
   allow-clearing: false
 claimProtection:
   required: false
-  bot-uuid: ""
+  bot-uuid: "a5261064-fa26-49b7-8059-e483c6378c23"

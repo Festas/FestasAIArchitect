@@ -178,11 +178,12 @@ final class BridgeWorker {
                 return;
             }
 
-            boolean actionClaim = "action_claim".equals(request.get("operation").getAsString());
+            boolean actionClaim = java.util.Set.of("action_claim", "frontier", "assist", "inscribe")
+                    .contains(request.get("operation").getAsString());
             if (actionClaim && (!config.buildEnabled() || builds.paused())) {
                 throw new SnapshotService.SnapshotException("CLAIMS_UNKNOWN", "Physical actions disabled");
             }
-            JsonObject snapshot = snapshots.handle(request);
+            JsonObject snapshot = snapshots.handle(request, builds);
             if (actionClaim && builds.paused()) {
                 throw new SnapshotService.SnapshotException("CLAIMS_UNKNOWN", "Physical actions paused");
             }

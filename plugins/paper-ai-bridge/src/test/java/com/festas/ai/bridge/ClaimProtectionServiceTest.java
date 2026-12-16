@@ -43,6 +43,12 @@ public final class ClaimProtectionServiceTest {
 
         check(service(new MutableSource(), true).check(null, 0, 64, 0) == Status.UNKNOWN,
                 "required coverage with no installed protection plugin must be unknown");
+        MutableSource mismatched = new MutableSource();
+        mismatched.install(ProtectionSystem.LANDS, true);
+        mismatched.registrations.add(registration(new FakeAdapter(ProtectionSystem.LANDS, Status.ALLOWED), true));
+        mismatched.registrations.add(registration(new FakeAdapter(ProtectionSystem.WORLD_GUARD, Status.ALLOWED), true));
+        check(service(mismatched, false).check(null, 0, 64, 0) == Status.UNKNOWN,
+                "an orphan provider must not be ignored beside another provider");
     }
 
     private static void eachProtectionSystemIsChecked() {

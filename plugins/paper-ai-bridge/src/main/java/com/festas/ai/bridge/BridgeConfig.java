@@ -15,6 +15,8 @@ record BridgeConfig(
         String keyPrefix,
         String consumer,
         String world,
+        boolean worldBorderMode,
+        int spawnProtectionRadius,
         int minX,
         int maxX,
         int minY,
@@ -66,6 +68,8 @@ record BridgeConfig(
                 config.getString("redis.key-prefix", ""),
                 config.getString("redis.consumer", ""),
                 config.getString("settlementBounds.world", ""),
+                config.getBoolean("world-border-mode", false),
+                config.getInt("spawn-protection-radius", 256),
                 config.getInt("settlementBounds.minX", 1),
                 config.getInt("settlementBounds.maxX", 0),
                 config.getInt("settlementBounds.minY", 1),
@@ -109,7 +113,8 @@ record BridgeConfig(
                 || !"festas:ai".equals(keyPrefix) || !consumer.matches("[A-Za-z0-9._-]{1,64}")) {
             throw new IllegalArgumentException("Invalid private Redis configuration");
         }
-        if (world.isBlank() || world.length() > 128 || minX > maxX || minY > maxY || minZ > maxZ
+        if (spawnProtectionRadius < 256 || spawnProtectionRadius > 29_999_984
+                || world.isBlank() || world.length() > 128 || minX > maxX || minY > maxY || minZ > maxZ
                 || minX < -29_999_984 || maxX > 29_999_984
                 || minZ < -29_999_984 || maxZ > 29_999_984) {
             throw new IllegalArgumentException("Invalid settlement bounds");
@@ -120,7 +125,7 @@ record BridgeConfig(
                 || maxConcurrentJobs < 1 || maxConcurrentJobs > 2
                 || requestTimeoutMs < 100 || requestTimeoutMs > 5_000
                 || requestsPerMinute < 1 || requestsPerMinute > 30
-                || minimumTps < 1 || minimumTps > 20) {
+                || !Double.isFinite(minimumTps) || minimumTps < 1 || minimumTps > 20) {
             throw new IllegalArgumentException("Invalid or unsafe Paper bridge performance limits");
         }
         if (maxBuildVolume < 1 || maxBuildVolume > 262_144L
@@ -141,13 +146,15 @@ record BridgeConfig(
 
     boolean contains(String requestedWorld, int x, int y, int z) {
         return world.equals(requestedWorld)
-                && x >= minX && x <= maxX
                 && y >= minY && y <= maxY
-                && z >= minZ && z <= maxZ;
+                && (worldBorderMode
+                    ? x >= -29_999_984 && x < 29_999_984 && z >= -29_999_984 && z < 29_999_984
+                    : x >= minX && x <= maxX && z >= minZ && z <= maxZ);
     }
 
     boolean containsBuildZone(String requestedWorld, int x, int y, int z) {
-        return architectZone.contains(requestedWorld, x, y, z);
+        return contains(requestedWorld, x, y, z)
+                && (worldBorderMode || architectZone.contains(requestedWorld, x, y, z));
     }
 }
 

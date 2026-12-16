@@ -6,15 +6,17 @@ import {
   type GeneratedPlan, type Selection, type SiteSurvey
 } from "@festas/city-planner";
 import {
-  PhysicalProjectSchema, type PhysicalProject, type SnapshotBounds, type LLMTextRequest
+  PhysicalProjectSchema, type PhysicalProject, type SnapshotBounds, type LLMTextRequest, type Position
 } from "@festas/shared";
 import { visionScore } from "@festas/verifier";
 import { cellOrigin, CELL_SIZE } from "./architect-city.js";
-import type { CityArchitect } from "./architect-loop.js";
+import { SnapshotUnavailable, type CityArchitect } from "./architect-loop.js";
 import type { ArchitectConfig } from "./config.js";
 import type { BotDatabase } from "./database.js";
 import { actionAllowed, inspectSite, siteProject, within } from "./project-site.js";
 import { reserved, SurvivalQueue } from "./survival.js";
+import { frontierRoad, inspectBuilt, signLines } from "./frontier.js";
+import { coords, SurvivalActions, up } from "./survival-actions.js";
 
 interface Planner {
   ready(): boolean;
@@ -33,12 +35,20 @@ export class SettlementLoop {
   private readonly mode: PhysicalProject["mode"];
   private readonly interval: number;
   private nextSurvey = 0;
+  private readonly frontier: boolean;
+  private lastPublication = 0;
 
   constructor(private readonly db: BotDatabase, private readonly reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite">, cfg: ArchitectConfig,
-    path: string, private readonly model: string, private readonly planner: Planner) {
+    path: string, private readonly model: string, private readonly planner: Planner,
+    private readonly publish?: (payload: string) => Promise<void>) {
     const { minX, maxX, minZ, maxZ } = cfg.zone;
     this.bounds = { world: cfg.world, min: [minX,cfg.minY,minZ], max: [maxX,cfg.maxY,maxZ] };
     const scope = createHash("sha256").update(JSON.stringify(this.bounds)).digest("hex").slice(0, 32);
+    this.frontier = cfg.frontier === true;
+    if (this.frontier) {
+      this.bounds.min = [-29_999_984,cfg.minY,-29_999_984];
+      this.bounds.max = [29_999_984,cfg.maxY,29_999_984];
+    }
     this.key = `town:${scope}:`;
     this.state = db.evolution(scope);
     this.directory = join(dirname(path), "blueprints", "generated");
@@ -47,7 +57,17 @@ export class SettlementLoop {
     this.interval = cfg.intervalMs;
   }
 
-  summary() { return this.state.summary(); }
+  summary() {
+    const current = this.state.summary();
+    return current && `${current} ${this.state.history().slice(0,2).map(e => e.summary).join(" ")}`;
+  }
+  idea(category: string) {
+    if (!this.state.charter() || !["house","garden","road","park","bridge"].includes(category)) return;
+    const key = this.key+"visitor";
+    if (Number(this.db.getArchitectMeta(key) ?? 0) > Date.now()) return;
+    this.state.remember(`Besucher wünschten sich: ${category}.`);
+    this.db.setArchitectMeta(key, String(Date.now()+300_000));
+  }
   feedback(player: string) { this.state.feedback(player); }
   hasJob() { return Boolean(this.db.settlementWork(this.key)); }
 
@@ -59,33 +79,73 @@ export class SettlementLoop {
     if (!lease) return "busy";
     const valid = () => active() && this.db.isExecutorLeaseValid(lease, Date.now());
     try {
+      if (this.publish && Date.now()-this.lastPublication > 60_000) {
+        this.lastPublication = Date.now();
+        await this.publish(JSON.stringify({ schemaVersion: 1, updatedAt: new Date().toISOString(),
+          state: this.hasJob() ? "building" : "planning", project: this.state.era() ?? "survey",
+          chronicle: this.state.history() })).catch(() => console.warn("Architect public status unavailable"));
+      }
+      if (this.frontier && (!await actionAllowed(this.reader,this.bounds,coords(p),"frontier") || !valid())) return "paused";
+      const permit = (point: Position) => actionAllowed(this.reader, this.bounds, point);
+      const walker = new SurvivalActions(bot,this.bounds,permit,valid);
       const work = this.db.settlementWork(this.key);
       if (work) {
         const job = PhysicalProjectSchema.parse(JSON.parse(work));
         if (job.mode !== this.mode || !job.blocks.every(b => within(this.bounds,b.position))) return "paused";
+        const action = async (point: Position, material: string, lines?: string[]) => {
+          if (!valid()) return false;
+          const here = bot.entity.position;
+          if (Math.hypot(point[0]+.5-here.x,point[1]+.5-here.y,point[2]+.5-here.z) > 5) {
+            const near = job.roads.find(r => Math.hypot(r[0]-point[0],r[1]-point[1],r[2]-point[2]) < 5 &&
+              String(r) !== String(point));
+            if (near) await walker.travel(up(near));
+          }
+          return valid() && actionAllowed(this.reader,this.bounds,point,lines ? "inscribe" : "assist",
+            lines ? { material, lines } : { material });
+        };
         const queue = executor ?? new SurvivalQueue(bot, this.db, this.bounds,
-          point => actionAllowed(this.reader, this.bounds, point), valid);
+          permit, valid, action);
+        const attempts = this.advance("turns");
+        if (attempts > 48 * job.blocks.length + 200) {
+          this.finish(job,false,0,queue.stock,false);
+          return "partial";
+        }
         const result = await queue.tick(job);
         if (result !== "completed" || !valid()) return result;
-        const plan = readRecipe(this.directory, job.schematic);
-        const site = await inspectSite(this.reader, this.bounds, job.i, job.j, this.local());
+        const site = await inspectSite(this.reader, this.bounds, job.i, job.j, this.local(), true);
+        const { success, retry } = inspectBuilt(job,site.land);
+        if (!valid()) return "paused";
+        if (retry) {
+          this.db.transaction(() => {
+            this.db.setSettlementWork(this.key);
+            this.store(retry);
+          });
+          return "repair";
+        }
         const [x,y,z] = job.origin;
         const expected = new Map(job.blocks.map(b => [String(b.position), b.state]));
-        const design = plan.blocks.map(({ position: [dx,dy,dz], ...block }) => ({
+        const design = job.route ? job.blocks : readRecipe(this.directory, job.schematic).blocks.map(({ position: [dx,dy,dz], ...block }) => ({
           position: [dx,dy,dz] as [number,number,number],
           state: expected.get(String([x+dx,y+dy,z+dz])) ?? block.state
         }));
-        const score = visionScore(design, ([dx,dy,dz]) => site.land.materialAt(x+dx,y+dy,z+dz));
+        const score = visionScore(design, ([dx,dy,dz]) => job.route ? site.land.materialAt(dx,dy,dz) :
+          site.land.materialAt(x+dx,y+dy,z+dz));
         const connected = job.roads.every(point => site.land.materialAt(...point) ===
           job.blocks.find(b => b.position.join() === point.join())?.state);
-        const success = job.blocks.every(block => site.land.materialAt(...block.position) === block.state);
         if (!valid()) return "paused";
-        this.db.transaction(() => {
-          this.state.finish(success, score, queue.stock, connected);
-          this.record(job, success ? "built" : "partial");
-          this.db.setSettlementWork(this.key);
-        });
+        this.finish(job, success, score, queue.stock, connected);
         return success ? "built" : "partial";
+      }
+      const sign = this.db.getArchitectMeta(this.key+"sign");
+      if (sign && this.frontier) {
+        const { target, feet, lines } = JSON.parse(sign);
+        if (this.advance("signTries") >= 3) this.db.setArchitectMeta(this.key+"sign","");
+        else {
+          await walker.travel(feet);
+          if (valid() && await actionAllowed(this.reader,this.bounds,target,"inscribe",{material:"minecraft:oak_sign",lines}))
+            this.db.setArchitectMeta(this.key+"sign","");
+          return "sign";
+        }
       }
       if (Date.now() < this.nextSurvey) return "idle";
       this.nextSurvey = Date.now() + this.interval;
@@ -101,6 +161,7 @@ export class SettlementLoop {
         if (!valid()) return "paused";
         this.db.transaction(() => {
           this.state.found(founded);
+          this.state.remember(`${signLines(founded.name,"","",0)[0]}: Die ersten Wege folgen dem Tal.`);
           this.db.setArchitectMeta(this.key + "site", JSON.stringify(survey));
         });
         return "founded";
@@ -116,21 +177,70 @@ export class SettlementLoop {
         if (!column.claimAllowed || column.artificial || reserved(this.db, land.originX+x, land.originZ+z)) return "skipped";
       }
       const choice = this.state.select(land.originX,land.originZ,survey,this.mode);
+      const grown = this.frontier && choice.era === "MATURE_CITY";
+      const distance = Number(this.db.getArchitectMeta(this.key+"distance") ?? 0);
+      const district = Number(this.db.getArchitectMeta(this.key+"town") ?? 0);
+      const town = district ? `${district} Neu-${charter.name.slice(0,48)}` : charter.name;
+      if (grown && (distance < 4 || survey.waterPercent > 45)) {
+        const link = frontierRoad(land,i,j,charter.eraPalettes[choice.era].road,town,this.mode,
+          this.db.getArchitectCell(i+1,j)?.state === "built",this.db.getArchitectCell(i,j+1)?.state === "built");
+        if (!link || !valid()) return "skipped";
+        this.db.transaction(() => this.store(link));
+        return "queued";
+      }
+      if (grown) {
+        choice.purpose = survey.waterPercent > 5 ? "harbor" : "outpost";
+        choice.district = `${district+1} Neu-${charter.name}: ${survey.biomes[0].name.slice(10)}`.slice(0,128);
+        delete choice.reuse;
+      }
       const plan = await this.blueprint(choice);
       if (!plan) return "deferred";
       const job = siteProject(land, plan, choice, charter, this.mode,i,j);
       if (!job || !valid()) return "skipped";
       this.db.transaction(() => {
         this.state.start(choice, plan.id, plan.variant, land.originX,land.originZ);
-        this.record(job,"pending");
-        this.db.setSettlementWork(this.key, JSON.stringify(job));
-        this.db.setArchitectMeta(this.key+"cursor","0");
+        this.store({...job, town: grown ? `${district+1} Neu-${charter.name.slice(0,48)}` : charter.name});
         this.db.setArchitectMeta(this.key+"candidate","");
       });
       return "queued";
+    } catch (error) {
+      if (error instanceof SnapshotUnavailable) {
+        console.warn(`Architect snapshot unavailable (${error.code})`);
+        return "bridge-unavailable";
+      }
+      throw error;
     } finally {
       this.db.releaseExecutorLease(lease, Date.now());
     }
+  }
+
+  private store(job: PhysicalProject) {
+      this.record(job,"pending");
+      this.db.setSettlementWork(this.key, JSON.stringify(job));
+      this.db.setArchitectMeta(this.key+"cursor","0");
+      this.db.setArchitectMeta(this.key+"turns","0");
+    }
+
+  private finish(job: PhysicalProject, success: boolean, score: number, stock: number, connected: boolean) {
+      this.db.transaction(() => {
+        const era = this.state.era()!;
+        if (!job.route) this.state.finish(success,score,stock,connected);
+        this.record(job, success ? "built" : "partial");
+        this.db.setSettlementWork(this.key);
+        if (!success) return;
+        if (job.route) this.advance("distance");
+        else if (["harbor","outpost"].includes(job.purpose)) {
+          this.advance("town");
+          this.db.setArchitectMeta(this.key+"distance","0");
+        }
+        const lines = signLines(job.town ?? this.state.charter()!.name,era,job.purpose,this.advance("ordinal")+1);
+        this.state.remember(`${lines[0]}: ${lines[1]} (${lines[2]}). ${lines[3]}.`);
+        const marker = job.roads[2], neighbor = job.roads[4];
+        if (marker && neighbor && this.frontier) {
+          this.db.setArchitectMeta(this.key+"sign",JSON.stringify({target:up(marker),feet:up(neighbor),lines}));
+          this.db.setArchitectMeta(this.key+"signTries","0");
+        }
+      });
   }
 
   private advance(name: string) {
@@ -153,15 +263,20 @@ export class SettlementLoop {
   private candidates(bx: number,bz: number) {
     const cells = this.db.listArchitectCells();
     const taken = new Set(cells.map(c => `${c.i},${c.j}`));
-    const built = cells.filter(c => c.state === "built");
+    const built = cells.filter(c => c.state === "built").sort((a,b) => b.updatedAt-a.updatedAt);
     const choices: [number, number][] = [];
     for (let i=bx-this.radius;i<=bx+this.radius;i++) for (let j=bz-this.radius;j<=bz+this.radius;j++) {
       const [x,z] = cellOrigin(i,j);
-      if (taken.has(`${i},${j}`) || (i===bx && j===bz) ||
+      if (taken.has(`${i},${j}`) || (!built.length && i===bx && j===bz) ||
           !within(this.bounds,[x,this.bounds.min[1],z]) ||
           !within(this.bounds,[x+CELL_SIZE-1,this.bounds.max[1],z+CELL_SIZE-1])) continue;
       if (built.length && !built.some(c => Math.abs(c.i-i)+Math.abs(c.j-j) === 1)) continue;
       choices.push([i,j]);
+    }
+    if (this.frontier && this.state.era() === "MATURE_CITY" && built.length) {
+      const [head] = built, first = built.at(-1)!;
+      const rank = (i: number,j: number) => Math.hypot(i-head.i,j-head.j)*4 - Math.hypot(i-first.i,j-first.j);
+      return choices.sort(([i,j],[u,v]) => rank(i,j)-rank(u,v));
     }
     return choices.sort(([i,j],[u,v]) => Math.hypot(i-bx,j-bz)-Math.hypot(u-bx,v-bz));
   }

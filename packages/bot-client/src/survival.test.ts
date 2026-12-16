@@ -30,6 +30,8 @@ function setup() {
   const actions: string[] = [];
   const pos = (x: number, y: number, z: number) => ({
     x, y, z, offset: (a: number, b: number, c: number) => pos(x + a, y + b, z + c),
+    minus: (p: PositionVector) => pos(x - p.x, y - p.y, z - p.z),
+    norm: () => Math.hypot(x, y, z), clone: () => pos(x,y,z), normalize: () => pos(x,y,z),
     floored: () => pos(Math.floor(x), Math.floor(y), Math.floor(z)),
     distanceTo: (p: PositionVector) => Math.hypot(x - p.x, y - p.y, z - p.z)
   });
@@ -133,6 +135,127 @@ test("survival clears only small plants, builds bottom-up and resumes from obser
   assert.deepEqual(actions, ["dig", "place", "place"]);
 });
 
+test("unreachable placements retry across restarts and only assist a permitted, stocked target once", async () => {
+  const { bot, db, blocks, actions } = setup();
+  bot.canSeeBlock = () => false;
+  Object.assign(bot, { world: { raycast: () => true } });
+  const single = { ...job, blocks: [job.blocks[1]] };
+  const step = (allowed: boolean) => new SurvivalQueue(bot, db, bounds, async p => p[1] === 64 || allowed,
+    () => true, async (p, state) => { actions.push(`${p}:${state}`); return false; }).tick(single);
+  await step(true);
+  assert.deepEqual(actions, []);
+  await step(true);
+  assert.equal(await step(true), "completed");
+  assert.deepEqual(actions, ["0,65,0:minecraft:oak_planks"]);
+  assert.equal(blocks.get(65), undefined);
+  for (let n = 0; n < 4; n++) await step(false);
+  assert.equal(actions.length, 1);
+});
+
+test("stalled bootstrap and missing supply cannot strand a later stocked target", async () => {
+  const { queue, actions } = setup();
+  const project = { ...job, purpose: "starter_depot", blocks: [
+    { position: [1,65,0] as Position, state: "minecraft:cobblestone" }, job.blocks[1]
+  ] };
+  for (let n = 0; n < 10 && !actions.length; n++) await queue().tick(project);
+  assert.deepEqual(actions, ["place"]);
+  assert.equal(await queue().tick(project), "completed");
+});
+
+test("a stalled target expires by wall clock across restarted queues", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { queue, actions } = setup();
+  const single = { ...job, blocks: [job.blocks[1]] };
+  assert.equal(await queue(false).tick(single), "blocked");
+  t.mock.timers.tick(120_000);
+  assert.equal(await queue().tick(single), "pending");
+  assert.equal(await queue().tick(single), "completed");
+  assert.deepEqual(actions, []);
+});
+
+test("an elevated placement uses an isolated step, steps down and removes it after restart", async () => {
+  const { bot, db, pos, actions } = setup();
+  const inventory = [{ name: "oak_planks", count: 1 }, { name: "scaffolding", count: 1 }];
+  const high = { ...job, blocks: [69,70].map(y => ({ position: [0,y,0] as Position, state: "minecraft:oak_planks" })) };
+  const world = new Map([["0,69,0","oak_planks"]]);
+  type Point = ReturnType<typeof pos>;
+  Object.assign(bot, {
+    entity: { position: pos(3.5,65,.5) }, inventory: { items: () => inventory },
+    world: { raycast: () => true },
+    blockAt: (position: Point) => ({
+      position, diggable: true, boundingBox: "block", name: position.y === 64 ? "grass_block" :
+        world.get([position.x,position.y,position.z].join()) ?? "air"
+    }),
+    canSeeBlock: (b: { position: Point }) => b.position.y < 69 || bot.entity.position.y === 66,
+    equip: async (item: unknown) => Object.assign(bot, { heldItem: item }),
+    placeBlock: async ({ position: p }: { position: Point }) => {
+      actions.push(bot.heldItem!.name);
+      world.set([p.x,p.y+1,p.z].join(), bot.heldItem!.name);
+    },
+    dig: async ({ position: p }: { position: Point }) => {
+      actions.push("remove");
+      world.delete([p.x,p.y,p.z].join());
+    }
+  });
+  class StepQueue extends SurvivalQueue {
+    protected override async stand([x,y,z]: Position) {
+      actions.push(`stand ${y}`);
+      Object.assign(bot.entity, { position: pos(x+.5,y,z+.5) });
+    }
+  }
+  const tick = (allowed: boolean) => new StepQueue(bot, db, bounds, async () => allowed, () => true).tick(high);
+  assert.equal(await tick(true), "pending");
+  assert.equal(world.get("1,65,0"), "scaffolding");
+  assert.equal(await tick(true), "pending");
+  assert.deepEqual(actions, ["scaffolding", "stand 66", "oak_planks", "stand 65", "remove"]);
+  assert.equal(world.has("1,65,0"), false);
+  assert.equal(await tick(true), "completed");
+});
+
+test("an exhausted sapling search persists without blocking construction, then replants", async () => {
+  const { db, queue, actions, bot } = setup();
+  const root = [4,65,0];
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [{ root, species: "oak", height: 3, planted: false }], quarries: [], stored: {}
+  }));
+  Object.assign(bot, { registry: { blocksByName: { oak_leaves: { id: 1 } } }, findBlocks: () => [] });
+  assert.equal(await queue().tick(job), "pending");
+  assert.deepEqual(actions, ["place"]);
+  assert.deepEqual(JSON.parse(db.getArchitectMeta("survival:v1")!).pending_replants[0].root, root);
+  const original = bot.blockAt;
+  let planted = false;
+  Object.assign(bot, {
+    inventory: { items: () => [{ name: "oak_sapling", count: 1 }] },
+    blockAt: (p: Parameters<Bot["blockAt"]>[0]) => p.x === 4 && p.y === 65
+      ? { ...original(p), name: planted ? "oak_sapling" : "air" } : original(p),
+    equip: async (item: unknown) => Object.assign(bot, { heldItem: item }),
+    placeBlock: async () => { planted = true; }
+  });
+
+  assert.equal(await queue().tick(job), "pending");
+  assert.ok(planted);
+  assert.deepEqual(JSON.parse(db.getArchitectMeta("survival:v1")!).pending_replants, []);
+});
+
+test("restarting after every leaf cannot reset a grove's search budget", async () => {
+  const { db, queue, actions, bot, pos } = setup();
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [{ root: [4,65,0], species: "oak", height: 3, planted: false }], quarries: [], stored: {}
+  }));
+  let leaves = 0;
+  const original = bot.blockAt;
+  Object.assign(bot, {
+    registry: { blocksByName: { oak_leaves: { id: 1 } } },
+    findBlocks: () => [pos(4,66,leaves % 3)],
+    blockAt: (p: Parameters<Bot["blockAt"]>[0]) => p.x === 4 && p.y === 66 && p.z === leaves % 3
+      ? { ...original(p), name: "oak_leaves", getProperties: () => ({ persistent: false }) } : original(p),
+    dig: async () => { leaves++; }
+  });
+  for (let n = 0; n < 5; n++) assert.equal(await queue().tick(job), "pending");
+  assert.equal(leaves, 4);
+  assert.deepEqual(actions, ["place"]);
+});
+
 test("no writes on a denied claim, occupied footprint, forbidden block, or bad reservation", async () => {
   const { db, blocks, actions, queue } = setup();
   assert.equal(await queue(false).tick(job), "blocked");
@@ -174,7 +297,11 @@ test("autonomous grove excludes architect cells, persists interrupted trunks and
   assert.equal(await queue().tick(autonomous), "blocked");
   assert.equal(reserved(db, 4, 0), false);
   db.listArchitectCells = occupied;
-  assert.equal(await queue().tick(autonomous), "pending");
+  for (let y = 64; y <= 68; y++) world.set(`4,${y},8`, world.get(`4,${y},0`)!);
+  Object.assign(bot, { findBlocks: () => [pos(4,65,8), pos(4,65,0)] });
+  assert.equal(await new SurvivalQueue(bot, db, bounds, async p => p[2] !== 8, () => true).tick(autonomous), "pending");
+  assert.equal(reserved(db, 4, 8), false);
+  assert.equal(world.get("4,65,8"), "oak_log");
   assert.ok(reserved(db, 7, 0));
   assert.equal(reserved(db, 8, 0), false);
   assert.equal(await queue(false).tick(autonomous), "blocked");

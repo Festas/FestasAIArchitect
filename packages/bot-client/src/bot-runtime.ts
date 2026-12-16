@@ -1,6 +1,6 @@
 import { createBot, type Bot, type BotOptions } from "mineflayer";
 import { ChatService, shouldRespondToNearbyChat, shouldRespondToPublicChat } from "./chat-service.js";
-import type { BotConfig } from "./config.js";
+import type { ArchitectConfig, BotConfig } from "./config.js";
 import { BotDatabase } from "./database.js";
 import { GeminiProvider } from "./gemini-provider.js";
 import { reconnectDelayMs } from "./reconnect.js";
@@ -24,6 +24,38 @@ interface BotRuntimeDependencies {
 }
 
 const ROUTE_VERIFICATION_TIMEOUT_MS = 15_000;
+
+function redisClient(config: ArchitectConfig): RespClient {
+  return new RespClient({
+    host: config.redisHost, port: config.redisPort,
+    username: config.redisUsername, password: config.redisPassword
+  });
+}
+
+export async function publishStatus(config: ArchitectConfig, payload: string): Promise<void> {
+  const client = redisClient(config);
+  const timeout = setTimeout(() => void client.close(), 5_000);
+  try {
+    await client.connect();
+    if (await client.sendCommand(["SET", "festas:ai:public_status", payload, "EX", "180"]) !== "OK")
+      throw new Error("Status publication failed");
+  } finally {
+    clearTimeout(timeout);
+    await client.close();
+  }
+}
+
+function visitorIdea(message: string) {
+  if (message.length > 160 || /[\/\d]|n['’]t\b|\b(?:no|not|never|dont|kein\w*|nicht|nie|ohne|remove|destroy|abreißen)\b/iu.test(message))
+    return;
+  if (!/\b(?:please|nice|love|great|would like|could you|how about|bitte|gerne?|toll|cool|schön|wünsche|wie wäre|kannst du)\b/iu.test(message))
+    return;
+  const categories = [
+    ["house", /\b(?:house|haus)\b/i], ["road", /\b(?:road|street|weg|strasse|straße)\b/i],
+    ["garden", /\b(?:garden|garten)\b/i], ["park", /\bpark\b/i], ["bridge", /\b(?:bridge|brücke)\b/i]
+  ] as const;
+  return categories.find(([, pattern]) => pattern.test(message))?.[0];
+}
 
 export function startBotClient(
   config: BotConfig,
@@ -56,12 +88,7 @@ export function startBotClient(
     zone: architectConfig.zone,
     maxRadiusCells: architectConfig.maxRadiusCells,
     bridge: dependencies.createArchitectBridge?.() ?? new RedisBridgeClient({
-      clientFactory: () => new RespClient({
-        host: architectConfig.redisHost,
-        port: architectConfig.redisPort,
-        username: architectConfig.redisUsername,
-        password: architectConfig.redisPassword
-      }),
+      clientFactory: () => redisClient(architectConfig),
       timeoutMs: 5_000,
       buildTimeoutMs: 300_000
     }),
@@ -76,7 +103,8 @@ export function startBotClient(
   }) : undefined;
   const settlement = architect && architectConfig && provider
     ? new SettlementLoop(db, architect, architectConfig, config.sqlitePath, config.geminiModel,
-      plannerProvider(config, db, provider, architectConfig.plannerIntervalMs))
+      plannerProvider(config, db, provider, architectConfig.plannerIntervalMs),
+      (payload: string) => publishStatus(architectConfig, payload))
     : undefined;
   if (settlement) console.info("Architect autonomous settlement enabled");
 
@@ -136,13 +164,15 @@ export function startBotClient(
       lookAtJob: job => getPresenceNavigation()?.lookAtJob(job) ?? Promise.resolve(),
       stop: () => presenceNavigation?.stop()
     };
-    const presence = createBotPresenceController({
+    let routeActive: (() => boolean) | undefined;
+    const startPresence = (active: () => boolean) => createBotPresenceController({
       targetServer: config.targetServer,
-      getActiveJob: () => architect?.activeSite() ?? db.getActiveExecutorJob(),
+      getActiveJob: () => active() ? architect?.activeSite() ?? db.getActiveExecutorJob() : undefined,
       navigation: lazyNavigation,
-      sendStatus: (message) => currentBot.chat(message),
-      sendRescueCommand: () => currentBot.chat("/spawn")
+      sendStatus: (message) => { if (active()) currentBot.chat(message); },
+      sendRescueCommand: () => { if (active()) currentBot.chat("/spawn"); }
     });
+    let presence: ReturnType<typeof startPresence> | undefined;
     const routing = createServerRouteController({
       targetServer: config.targetServer,
       command: config.joinServerCommand,
@@ -151,10 +181,18 @@ export function startBotClient(
       verificationTimeoutMs: ROUTE_VERIFICATION_TIMEOUT_MS,
       sendCommand: (command) => currentBot.chat(command),
       onConfirmed: () => {
+        attempt = 0;
+        const active = (): boolean => routeActive === active && !stopping && !reconnectScheduled && bot === currentBot;
+        routeActive = active;
         console.info(`Proxy routing confirmed for target ${config.targetServer}`);
-        if (!settlement) presence.start();
-        scheduleArchitect(10_000);
+        if (!settlement) {
+          presence = startPresence(active);
+          presence.start();
+        }
+        scheduleIdleLook();
+        scheduleArchitect(10_000, active);
       },
+      onLost: () => clearRoute(),
       onUnconfirmed: () => console.warn(`Proxy routing was not confirmed for target ${config.targetServer}`)
     });
 
@@ -166,36 +204,41 @@ export function startBotClient(
       if (enabled) console.info("Pilot swimming up");
     };
     let architectTimer: ReturnType<typeof setTimeout> | undefined;
-    const scheduleArchitect = (delayMs: number): void => {
-      if (!settlement || !architectConfig || stopping || reconnectScheduled) return;
+    const scheduleArchitect = (delayMs: number, active: () => boolean): void => {
+      if (!settlement || !architectConfig || !active()) return;
       if (architectTimer) clearTimeout(architectTimer);
       architectTimer = setTimeout(() => {
         architectTimer = undefined;
         const position = currentBot.entity?.position;
-        if (!position || stopping || reconnectScheduled) {
-          scheduleArchitect(architectConfig.intervalMs);
+        if (!active()) return;
+        if (!position || activeArchitectTask) {
+          scheduleArchitect(5_000, active);
           return;
         }
-        if (activeArchitectTask) {
-          scheduleArchitect(architectConfig.intervalMs);
-          return;
-        }
-        activeArchitectTask = settlement.step(currentBot, () => !stopping && !reconnectScheduled && bot === currentBot)
+        activeArchitectTask = settlement.step(currentBot, active)
           .then(outcome => console.info(`Architect step ${outcome}`))
           .catch(() => console.warn("Architect step failed"))
           .finally(() => {
             activeArchitectTask = undefined;
-            scheduleArchitect(settlement.hasJob() ? 5_000 : architectConfig.intervalMs);
+            if (active()) scheduleArchitect(settlement.hasJob() ? 9_000 : Math.min(90_000, architectConfig.intervalMs), active);
           });
       }, delayMs);
     };
-    const clearConnectionTimers = (): void => {
+    const clearRoute = (): void => {
+      routeActive = undefined;
       if (architectTimer) clearTimeout(architectTimer);
       architectTimer = undefined;
-      setFloating(false);
-      routing.stop();
-      presence.stop();
       if (idleTimer) clearTimeout(idleTimer);
+      try {
+        setFloating(false);
+        presence?.stop();
+        if (settlement) currentBot.pathfinder?.setGoal(null);
+      } catch { /* A disconnected client may already have dropped its controls. */ }
+      presence = undefined;
+    };
+    const clearConnectionTimers = (): void => {
+      routing.stop();
+      clearRoute();
     };
     clearTimersForCurrentConnection = clearConnectionTimers;
 
@@ -228,20 +271,21 @@ export function startBotClient(
     };
 
     const handleMessage = async (username: string, message: string, privateMessage: boolean): Promise<void> => {
-      if (stopping || username.toLowerCase() === currentBot.username.toLowerCase()) return;
+      const active = routeActive;
+      if (!active?.() || username.toLowerCase() === currentBot.username.toLowerCase()) return;
       const player = currentBot.players[username];
       const playerUuid = player?.uuid ?? `name:${username.toLowerCase()}`;
       await chat.handle(playerUuid, username, message, (text) => {
-        if (stopping) return;
+        if (!active()) return;
         if (privateMessage) currentBot.whisper(username, text);
         else currentBot.chat(text);
       });
     };
 
     currentBot.on("physicsTick", () => {
-      if (stopping || reconnectScheduled) return;
+      if (!routeActive?.()) return;
       const entity = currentBot.entity;
-      setFloating(!presence.isNavigating() && currentBot.game?.gameMode === "survival" && !!entity &&
+      setFloating(!presence?.isNavigating() && currentBot.game?.gameMode === "survival" && !!entity &&
         "isInWater" in entity && entity.isInWater === true);
     });
     currentBot.on("death", () => {
@@ -253,8 +297,6 @@ export function startBotClient(
     });
     currentBot.on("spawn", () => {
       if (stopping || reconnectScheduled) return;
-      attempt = 0;
-      scheduleIdleLook();
       routing.onSpawn();
     });
 
@@ -266,13 +308,19 @@ export function startBotClient(
     currentBot.on("respawn", () => {
       if (stopping || reconnectScheduled) return;
       routing.onRespawn();
-      if (!settlement) presence.onRespawn();
     });
 
     currentBot.on("messagestr", (message, position) => routing.onMessage(message, position));
     currentBot.on("chat", (username, message) => {
+      if (!routeActive?.() || username.toLowerCase() === currentBot.username.toLowerCase()) return;
       const aliases = [config.username, "Festas", "Architect"];
       const isNearby = isNearbyPlayer(username, currentBot, 12);
+      if (settlement && isNearby) {
+        const category = visitorIdea(message);
+        if (category) {
+          try { settlement.idea(category); } catch { console.warn("Visitor idea unavailable"); }
+        }
+      }
       if (shouldRespondToPublicChat(message, aliases) || (isNearby && shouldRespondToNearbyChat(message))) {
         trackChatTask(handleMessage(username, message, false), "Chat processing failed");
       }

@@ -2,7 +2,8 @@
 
 ## Status und Sicherheitsgrenzen
 
-Dieses Runbook bereitet einen einmaligen, manuell freizugebenden Erststart des Bot-Clients vor. Es ist **keine** Deployment-Automation und kein Nachweis für eine erreichbare oder kompatible Produktionsinstanz. In diesem Agentenlauf werden weder SSH-Zugriff noch Secrets verwendet und weder ein Server noch ein Minecraft-Proxy kontaktiert. Das bestehende Deploy-Job-Template bleibt deaktiviert; der SSH-Smoke-Test aus #13 prüft ausschließlich die dort dokumentierte `production`-Identität und überträgt keine Dateien.
+Das Runbook beschreibt den Erststart sowie den automatischen Folge-Deploy (Abschnitt 4b).
+Ein grüner Build allein belegt weder Spielweltzugriff noch die Aktivierung der Bridge.
 
 Der Pilot startet nur `bot` über `docker-compose.chat-pilot.yml`. Er verwendet ein eigenes Compose-Projekt, ein eigenes persistentes `/data`-Volume und ein automatisch angelegtes projektlokales Netzwerk. Er bindet weder Paper-Bridge noch Redis ein, veröffentlicht keine Ports und führt keine Bauaktionen aus. Nicht das bestehende Compose-Projekt oder dessen `minecraft-internal`-Netzwerk verwenden. Der Chat hat weiterhin keine Aktions-Tools; Spielerwünsche bleiben unverbindliche Vorschläge.
 
@@ -127,8 +128,15 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Entwürfe unter `/data/blueprints/generated/` neben der SQLite-Datenbank.
 2. `RESOURCE_AUTONOMY_MODE=AUTONOMOUS_SURVIVAL` beschafft Material in reservierten Forst- und
    Steinbruchflächen. `HYBRID_DEPOT` verwendet nach dem Starterdepot Inventar und eigene Kiste.
-3. Laufende Aufträge arbeiten ungefähr alle fünf Sekunden weiter. `blocked` bedeutet zum Beispiel
+3. Laufende Aufträge arbeiten ungefähr alle neun Sekunden weiter. `blocked` bedeutet zum Beispiel
    fehlende Freigabe, unerreichbare Position, fehlenden Setzling oder fehlendes Material.
+
+`ARCHITECT_FRONTIER=true` vergrößert den Horizont auf die aktuelle Paper-WorldBorder, sofern
+keine engeren `AI_SETTLEMENT_BOUNDS` gesetzt sind. Paper schützt mindestens 256 Blöcke um den Spawn.
+Ohne verlässliche Freigabe bleiben Weltänderungen gesperrt. Die Routing-Schleife wiederholt den
+Serverwechsel nach Lobby-Rückfall; der nächste Schritt liest Job und Live-Blöcke erneut.
+Nach erfolgreicher CI auf `main` ersetzt das Deployment den bisherigen Bot im selben Compose-Projekt.
+Bestehende Werte in `pilot.env` haben Vorrang. Der Server-Workflow übernimmt die Bridge separat.
 
 Nur Zellen im Umkreis `ARCHITECT_MAX_RADIUS_CELLS` um den Bot werden bearbeitet (geladene Chunks).
 Redis-Zugang: Bot-ACL-User `ai_bot`, Passwort aus dem Repository-Secret `AI_BOT_REDIS_PASSWORD`

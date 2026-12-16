@@ -77,7 +77,8 @@ final class ClaimProtectionService {
             Map<ProtectionSystem, InstalledPlugin> installed = new EnumMap<>(ProtectionSystem.class);
             installed.putAll(source.installedPlugins());
             List<Registration> registrations = List.copyOf(source.registrations());
-            if (installed.isEmpty() && !registrations.isEmpty()) {
+            if (registrations.stream().anyMatch(registration -> registration.adapter() == null
+                    || !installed.containsKey(registration.adapter().protectionSystem()))) {
                 return new Coverage(List.of(), true);
             }
             if (installed.isEmpty() && required) return new Coverage(List.of(), true);
@@ -119,7 +120,7 @@ final class ClaimProtectionService {
                 systems.add(new SystemCoverage(system, adapter, fingerprint));
             }
             return new Coverage(systems, false);
-        } catch (RuntimeException exception) {
+        } catch (RuntimeException | LinkageError exception) {
             return new Coverage(List.of(), true);
         }
     }
@@ -144,7 +145,7 @@ final class ClaimProtectionService {
         }
 
         Status check(World world, int x, int y, int z) {
-            if (coverage.requiredButUnspecified()) return Status.UNKNOWN;
+            if (coverage.requiredButUnspecified() || "claims-v2-unknown".equals(revision)) return Status.UNKNOWN;
             if (coverage.systems().isEmpty()) return Status.ALLOWED;
             if (botId == null) return Status.UNKNOWN;
 
@@ -158,7 +159,7 @@ final class ClaimProtectionService {
                 Status status;
                 try {
                     status = system.adapter().check(botId, world, x, y, z);
-                } catch (RuntimeException exception) {
+                } catch (RuntimeException | LinkageError exception) {
                     status = Status.UNKNOWN;
                 }
                 if (status == Status.PROTECTED) protectedLocation = true;
