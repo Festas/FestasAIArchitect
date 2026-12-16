@@ -2,12 +2,12 @@ import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { TestExecutorJob } from "@festas/shared";
 
-const MAX_SHORE_RADIUS = 8;
+const MAX_SHORE_RADIUS = 24;
 const MAX_JOB_DISTANCE = 64;
 const STATUS_INTERVAL_MS = 5 * 60_000;
 const PRESENCE_POLL_INTERVAL_MS = 30_000;
 const MAX_CANDIDATES = 16;
-const MAX_SHORE_PATH_NODES = 32;
+const MAX_SHORE_PATH_NODES = 64;
 const MAX_JOB_PATH_NODES = 128;
 const SAFE_STATUS = "Ich schaue mir gerade eine Baustelle an.";
 const unsafeSurfaceNames = new Set([
@@ -61,8 +61,12 @@ export function createBotPresenceController(options: BotPresenceControllerOption
     busy = true;
     try {
       if (options.navigation.isInWater()) {
-        await options.navigation.findSafeDryBlock(MAX_SHORE_RADIUS);
-        if (options.navigation.isInWater()) return;
+        const reached = await options.navigation.findSafeDryBlock(MAX_SHORE_RADIUS);
+        if (options.navigation.isInWater()) {
+          console.info("Pilot shore not found");
+          return;
+        }
+        if (reached) console.info("Pilot reached shore");
       }
 
       let job: TestExecutorJob | undefined;
