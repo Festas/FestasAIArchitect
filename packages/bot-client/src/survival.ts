@@ -14,7 +14,7 @@ type Job = {
 type Result = "pending" | "completed" | "blocked";
 type Tree = { root: Position; species: string; height: number; planted: boolean };
 type Attempt = { key: string; since: number; turns: number; failures: number; unreachable: number };
-type Watch = { job: string; skipped: string[]; attempt?: Attempt };
+type Watch = { job: string; skipped: string[]; attempt?: Attempt; materialRetry?: Record<string, number> };
 type Quarry = { parcel: SnapshotBounds; cursor: number; digging?: string };
 type Resources = {
   bounds: SnapshotBounds;
@@ -228,9 +228,11 @@ export class SurvivalQueue extends SurvivalActions {
         });
       const stock = this.inventory();
       const buildable = remaining.filter(t => t.current === "air" && supportFor(t));
-      const target = buildable.find(t => stock[t.item] > 0) ?? buildable[0] ??
+      const target = buildable.find(t => stock[t.item] > 0) ??
+        buildable.find(t => (this.watch.materialRetry?.[t.item] ?? 0) <= Date.now()) ??
         remaining.find(t => plants.has(t.current));
       if (!target) {
+        if (buildable.length) return "pending";
         // Every remaining target is unsupported. Let the authoritative rescan plan bounded repairs.
         this.phase = "support";
         this.report(new Error("No supported build targets"));
@@ -250,7 +252,16 @@ export class SurvivalQueue extends SurvivalActions {
         check(support);
         if (!this.inventory()[item]) {
           this.phase = "supply";
-          await this.supply(item);
+          try { await this.supply(item); }
+          catch (error) {
+            console.warn(`Architect unavailable build material ${item}`);
+            this.live();
+            if (buildable.some(t => t.item !== item)) {
+              (this.watch.materialRetry ??= {})[item] = Date.now() + 90_000;
+              this.checkpoint();
+            }
+            throw error;
+          }
         }
         else {
           this.phase = "place";

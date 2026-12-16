@@ -145,6 +145,8 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Von weiter weg geht er zuerst zu einem freigegebenen Standplatz in Reichweite, bevor er das Hindernis bestimmt.
    Nach gescheitertem oder unterbrochenem Zugang versucht er andere Stämme; der betreffende Stamm bleibt fünf Minuten zurückgestellt.
    Freie, gestützte Baupositionen haben Vorrang vor blockierten Stellen; vorhandenes Material vor neuer Beschaffung.
+   Scheitert die Beschaffung, werden andere benötigte Materialien zuerst versucht, ohne den Bauplan auszutauschen.
+   `architect_material_retry_*` zählt solche Beschaffungsfehler je verifiziertem Blocknamen.
    Sind alle offenen Blöcke ungestützt, startet sofort die Ist-Welt-Nachkontrolle für begrenzte Reparaturen.
    Die Werkbank darf auf geeignetem Waldboden stehen; die Lagerkiste wartet auf einen tatsächlich gebauten Depotboden.
    Nach einer unterbrochenen Forstpflege setzt der Bot den Bau fort und versucht die Pflege später erneut.
