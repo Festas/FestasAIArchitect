@@ -52,6 +52,10 @@ public final class BuildSafetyTest {
         check(!BuildRules.isReplaceable("minecraft:oak_planks", replaceable),
                 "player-style blocks are not replaceable");
         check(BuildRules.isAir("minecraft:cave_air"), "cave air counts as air");
+        check(BuildRules.isMechanical("minecraft:lever") && BuildRules.isMechanical("minecraft:oak_button"),
+                "redstone controls are always denied");
+        check(!BuildRules.isMechanical("minecraft:spruce_stairs") && !BuildRules.isMechanical("minecraft:oak_fence"),
+                "decorative stairs and fences are placeable");
         expectFailure(() -> BuildRules.normalizeReplaceableMaterials(List.of("minecraft:chest")),
                 "containers can never be replaceable");
         expectFailure(() -> BuildRules.normalizeAllowedMaterials(List.of("minecraft:lava")),

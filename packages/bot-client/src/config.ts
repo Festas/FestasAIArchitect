@@ -20,6 +20,65 @@ export interface BotConfig {
   dailyTokenBudget: number;
   inputUsdPerMillion: number;
   outputUsdPerMillion: number;
+  architect?: ArchitectConfig;
+}
+
+export interface ArchitectConfig {
+  redisHost: string;
+  redisPort: number;
+  redisUsername: string;
+  redisPassword: string;
+  world: string;
+  zone: { minX: number; maxX: number; minZ: number; maxZ: number };
+  intervalMs: number;
+  maxRadiusCells: number;
+}
+
+function integer(value: string | undefined, name: string, fallback: number): number {
+  const parsed = Number(value ?? fallback);
+  if (!Number.isSafeInteger(parsed)) throw new Error(`${name} must be an integer`);
+  return parsed;
+}
+
+function readSecretFile(path: string, name: string): string {
+  try {
+    const secretPath = resolve(path);
+    const secretStat = statSync(secretPath);
+    if (!secretStat.isFile() || secretStat.size <= 0 || secretStat.size > 4096) throw new Error("size");
+    const value = readFileSync(secretPath, "utf8").trim();
+    if (!value) throw new Error("empty");
+    return value;
+  } catch {
+    throw new Error(`${name} could not be read`);
+  }
+}
+
+export function loadArchitectConfig(env: NodeJS.ProcessEnv): ArchitectConfig | undefined {
+  if (env.ARCHITECT_ENABLED !== "true") return undefined;
+  const world = required(env.ARCHITECT_WORLD, "ARCHITECT_WORLD", "world");
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(world)) throw new Error("ARCHITECT_WORLD is invalid");
+  const zone = {
+    minX: integer(env.ARCHITECT_ZONE_MIN_X, "ARCHITECT_ZONE_MIN_X", -256),
+    maxX: integer(env.ARCHITECT_ZONE_MAX_X, "ARCHITECT_ZONE_MAX_X", 255),
+    minZ: integer(env.ARCHITECT_ZONE_MIN_Z, "ARCHITECT_ZONE_MIN_Z", -256),
+    maxZ: integer(env.ARCHITECT_ZONE_MAX_Z, "ARCHITECT_ZONE_MAX_Z", 255)
+  };
+  if (zone.minX > zone.maxX || zone.minZ > zone.maxZ) throw new Error("ARCHITECT_ZONE bounds are invalid");
+  const intervalMs = positiveInteger(env.ARCHITECT_INTERVAL_MS, "ARCHITECT_INTERVAL_MS", 90_000);
+  if (intervalMs < 15_000) throw new Error("ARCHITECT_INTERVAL_MS must be at least 15000");
+  const maxRadiusCells = positiveInteger(env.ARCHITECT_MAX_RADIUS_CELLS, "ARCHITECT_MAX_RADIUS_CELLS", 5);
+  if (maxRadiusCells > 12) throw new Error("ARCHITECT_MAX_RADIUS_CELLS must be at most 12");
+  return {
+    redisHost: required(env.ARCHITECT_REDIS_HOST, "ARCHITECT_REDIS_HOST"),
+    redisPort: positiveInteger(env.ARCHITECT_REDIS_PORT, "ARCHITECT_REDIS_PORT", 6380),
+    redisUsername: required(env.ARCHITECT_REDIS_USERNAME, "ARCHITECT_REDIS_USERNAME", "ai_bot"),
+    redisPassword: readSecretFile(required(env.ARCHITECT_REDIS_PASSWORD_FILE, "ARCHITECT_REDIS_PASSWORD_FILE"),
+      "ARCHITECT_REDIS_PASSWORD_FILE"),
+    world,
+    zone,
+    intervalMs,
+    maxRadiusCells
+  };
 }
 
 function required(value: string | undefined, name: string, fallback?: string): string {
@@ -112,6 +171,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     dailyTokenBudget: positiveInteger(env.MAX_DAILY_LLM_TOKENS, "MAX_DAILY_LLM_TOKENS", 200_000),
     priceTableVersion,
     inputUsdPerMillion: pricePerMillion(env.GEMINI_FLASH_INPUT_USD_PER_MILLION, "GEMINI_FLASH_INPUT_USD_PER_MILLION"),
-    outputUsdPerMillion: pricePerMillion(env.GEMINI_FLASH_OUTPUT_USD_PER_MILLION, "GEMINI_FLASH_OUTPUT_USD_PER_MILLION")
+    outputUsdPerMillion: pricePerMillion(env.GEMINI_FLASH_OUTPUT_USD_PER_MILLION, "GEMINI_FLASH_OUTPUT_USD_PER_MILLION"),
+    architect: loadArchitectConfig(env)
   };
 }

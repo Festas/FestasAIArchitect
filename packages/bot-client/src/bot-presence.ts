@@ -1,6 +1,11 @@
 import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
-import type { TestExecutorJob } from "@festas/shared";
+/** Minimal site shape shared by executor test jobs and architect builds. */
+export interface PresenceSite {
+  world: string;
+  anchor: [number, number, number];
+  bounds: { min: [number, number, number]; max: [number, number, number] };
+}
 
 const MAX_SHORE_RADIUS = 24;
 const MAX_JOB_DISTANCE = 64;
@@ -22,14 +27,14 @@ const { goals, Movements, pathfinder } = pathfinderModule;
 export interface BotPresenceNavigation {
   isInWater(): boolean;
   findSafeDryBlock(radius: number): Promise<boolean>;
-  visitJobSite(job: TestExecutorJob, maxDistance: number): Promise<boolean>;
-  lookAtJob(job: TestExecutorJob): Promise<void>;
+  visitJobSite(job: PresenceSite, maxDistance: number): Promise<boolean>;
+  lookAtJob(job: PresenceSite): Promise<void>;
   stop(): void;
 }
 
 export interface BotPresenceControllerOptions {
   targetServer: string;
-  getActiveJob: () => TestExecutorJob | undefined;
+  getActiveJob: () => PresenceSite | undefined;
   navigation: BotPresenceNavigation;
   sendStatus: (message: string) => void;
   /** Fixed, non-privileged player command used once per connection when no shore is reachable. */
@@ -77,7 +82,7 @@ export function createBotPresenceController(options: BotPresenceControllerOption
         if (reached) console.info("Pilot reached shore");
       }
 
-      let job: TestExecutorJob | undefined;
+      let job: PresenceSite | undefined;
       try {
         job = options.getActiveJob();
       } catch {
@@ -134,7 +139,7 @@ export function createMineflayerPresenceNavigation(bot: Bot): BotPresenceNavigat
   const findCandidates = (
     center: { x: number; y: number; z: number },
     radius: number,
-    bounds?: TestExecutorJob["bounds"]
+    bounds?: PresenceSite["bounds"]
   ): Array<{ x: number; y: number; z: number; distance: number }> => {
     const candidates: Array<{ x: number; y: number; z: number; distance: number }> = [];
     const centerX = Math.floor(center.x);

@@ -76,12 +76,17 @@ jobs:
         shell: bash
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_BOT_REDIS_PASSWORD: ${{ secrets.AI_BOT_REDIS_PASSWORD }}
           RELEASE: ${{ github.sha }}
         run: |
           set -euo pipefail
           [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]]
           if [[ -z "$GEMINI_API_KEY" ]]; then
             echo 'Repository secret GEMINI_API_KEY is missing.' >&2
+            exit 1
+          fi
+          if [[ -z "$AI_BOT_REDIS_PASSWORD" ]]; then
+            echo 'Repository secret AI_BOT_REDIS_PASSWORD is missing.' >&2
             exit 1
           fi
           git archive --format=tar.gz HEAD | ssh -F "$SSH_CFG" pilot "set -eu; umask 077
@@ -96,6 +101,10 @@ jobs:
             f=$HOME/.config/festas-ai/chat-pilot/secrets/gemini_api_key
             cat > "$f.tmp"; test -s "$f.tmp"; mv "$f.tmp" "$f"'
           unset GEMINI_API_KEY
+          printf '%s' "$AI_BOT_REDIS_PASSWORD" | ssh -F "$SSH_CFG" pilot 'set -eu; umask 077
+            f=$HOME/.config/festas-ai/chat-pilot/secrets/redis_bot_password
+            cat > "$f.tmp"; test -s "$f.tmp"; mv "$f.tmp" "$f"'
+          unset AI_BOT_REDIS_PASSWORD
           echo "Release $RELEASE uploaded."
 
       - name: Run ${{ inputs.action }}

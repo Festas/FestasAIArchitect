@@ -9,6 +9,7 @@ base="$HOME/festas-ai-architect"
 cfg="$HOME/.config/festas-ai/chat-pilot"
 project="festas-chat-pilot"
 runtime_secret="$cfg/runtime/gemini_api_key"
+runtime_redis_secret="$cfg/runtime/redis_bot_password"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 if [ -z "${DOCKER_HOST:-}" ] && [ -S "$XDG_RUNTIME_DIR/docker.sock" ]; then
@@ -16,7 +17,7 @@ if [ -z "${DOCKER_HOST:-}" ] && [ -S "$XDG_RUNTIME_DIR/docker.sock" ]; then
 fi
 
 compose() {
-  GEMINI_API_KEY_SOURCE="$runtime_secret" docker compose \
+  GEMINI_API_KEY_SOURCE="$runtime_secret" REDIS_BOT_PASSWORD_SOURCE="$runtime_redis_secret" docker compose \
     --env-file "$cfg/pilot.env" -p "$project" \
     -f "$base/current/docker-compose.chat-pilot.yml" "$@"
 }
@@ -27,10 +28,12 @@ compose() {
 prepare_runtime_secret() {
   mkdir -p "$cfg/runtime"
   chmod 700 "$cfg/runtime"
-  rm -f "$runtime_secret"
+  rm -f "$runtime_secret" "$runtime_redis_secret"
   install -m 0400 "$cfg/secrets/gemini_api_key" "$runtime_secret"
+  install -m 0400 "$cfg/secrets/redis_bot_password" "$runtime_redis_secret"
   docker run --rm --network none --user 0:0 --cap-drop ALL --cap-add CHOWN \
-    --entrypoint chown -v "$cfg/runtime:/secret" "${project}-bot" node:node /secret/gemini_api_key
+    --entrypoint chown -v "$cfg/runtime:/secret" "${project}-bot" node:node \
+    /secret/gemini_api_key /secret/redis_bot_password
 }
 
 require_docker() {
@@ -79,6 +82,13 @@ status_report() {
     /Pilot reached shore$/ { shore++ }
     /Pilot shore not found$/ { noshore++ }
     /Pilot sent spawn rescue$/ { rescue++ }
+    /Architect step built$/ { abuilt++ }
+    /Architect step (skipped|idle|not-loaded)$/ { aidle++ }
+    /Architect step (retry|paused|busy)$/ { adefer++ }
+    /Architect step (failed|partial)$/ { afail++ }
+    /Architect step bridge-unavailable$/ { abridge++ }
+    /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
+    /Architect skipped cell \([a-z-]+\)$/ { askip[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Error: (Failed to obtain profile data for |Your account currently does not have an Xbox profile)/ { profile++ }
     /Error: (Xbox Live authentication failed|Authentication failed, timed out|Failed to acquire authorization code|Failed to request live[.]com device code)/ { auth++ }
     /Error: (getaddrinfo (ENOTFOUND|EAI_AGAIN)|connect (ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH))/ { network++ }
@@ -92,6 +102,9 @@ status_report() {
       printf "network_connection_errors=%d\ngemini_keyfile_errors=%d\n", network, keyfile
       printf "pilot_swims=%d\npilot_deaths=%d\n", swims, deaths
       printf "pilot_shore_reached=%d\npilot_shore_not_found=%d\npilot_spawn_rescues=%d\n", shore, noshore, rescue
+      printf "architect_built=%d\narchitect_idle=%d\narchitect_deferred=%d\narchitect_failed=%d\narchitect_bridge_unavailable=%d\n", abuilt, aidle, adefer, afail, abridge
+      for (c in acode) printf "architect_code_%s=%d\n", c, acode[c]
+      for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
       for (c in oauth) printf "microsoft_oauth_error_%s=%d\n", c, oauth[c]
       for (c in xerr) printf "xbox_xerr_%s=%d\n", c, xerr[c]
     }
@@ -134,10 +147,12 @@ case "$action" in
   deploy)
     require_docker
     test -s "$cfg/secrets/gemini_api_key" || { echo "gemini key file missing"; exit 2; }
+    test -s "$cfg/secrets/redis_bot_password" || { echo "redis bot password file missing"; exit 2; }
     test -s "$cfg/pilot.env" || { echo "pilot.env missing"; exit 2; }
     # compose config needs the secret source to exist before the image is built.
     mkdir -p "$cfg/runtime"
     [ -e "$runtime_secret" ] || install -m 0400 "$cfg/secrets/gemini_api_key" "$runtime_secret"
+    [ -e "$runtime_redis_secret" ] || install -m 0400 "$cfg/secrets/redis_bot_password" "$runtime_redis_secret"
     compose config --quiet
     if ! compose build bot >"$cfg/last-build.log" 2>&1; then
       echo "build failed; last lines:"
