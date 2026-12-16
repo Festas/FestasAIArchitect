@@ -37,6 +37,27 @@ export interface ExecutorLease {
   expiresAtMs: number;
 }
 
+export interface ArchitectCellRow {
+  i: number;
+  j: number;
+  state: "building" | "built" | "skipped" | "failed" | "partial" | "pending";
+  kind: string;
+  label: string;
+  attempts: number;
+  jobId: string | null;
+  updatedAt: number;
+}
+
+interface RawArchitectCell {
+  i: number; j: number; state: ArchitectCellRow["state"]; kind: string; label: string;
+  attempts: number; job_id: string | null; updated_at: number;
+}
+
+function toArchitectCell(row: RawArchitectCell): ArchitectCellRow {
+  return { i: row.i, j: row.j, state: row.state, kind: row.kind, label: row.label, attempts: row.attempts,
+    jobId: row.job_id, updatedAt: row.updated_at };
+}
+
 export type ExecutorOperationState = "pending" | "intent" | "confirmed" | "conflict";
 const MAX_EXECUTOR_LEASE_TTL_MS = 30_000;
 
@@ -108,6 +129,21 @@ export class BotDatabase {
         token INTEGER NOT NULL CHECK(token >= 0)
       );
       INSERT OR IGNORE INTO executor_fence (id, token) VALUES (1, 0);
+      CREATE TABLE IF NOT EXISTS architect_meta (
+        key TEXT PRIMARY KEY CHECK(length(key) <= 64),
+        value TEXT NOT NULL CHECK(length(value) <= 65536)
+      );
+      CREATE TABLE IF NOT EXISTS architect_cells (
+        i INTEGER NOT NULL,
+        j INTEGER NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('building', 'built', 'skipped', 'failed', 'partial', 'pending')),
+        kind TEXT NOT NULL,
+        label TEXT NOT NULL,
+        attempts INTEGER NOT NULL CHECK(attempts >= 0),
+        job_id TEXT,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (i, j)
+      );
       CREATE TABLE IF NOT EXISTS executor_lease (
         id INTEGER PRIMARY KEY CHECK(id = 1),
         owner TEXT NOT NULL,
@@ -454,6 +490,34 @@ export class BotDatabase {
     } catch {
       return undefined;
     }
+  }
+
+  getArchitectMeta(key: string): string | undefined {
+    const row = this.db.prepare("SELECT value FROM architect_meta WHERE key = ?").get(key) as { value: string } | undefined;
+    return row?.value;
+  }
+
+  setArchitectMeta(key: string, value: string): void {
+    this.db.prepare("INSERT INTO architect_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(key, value);
+  }
+
+  getArchitectCell(i: number, j: number): ArchitectCellRow | undefined {
+    const row = this.db.prepare("SELECT * FROM architect_cells WHERE i = ? AND j = ?").get(i, j) as RawArchitectCell | undefined;
+    return row ? toArchitectCell(row) : undefined;
+  }
+
+  putArchitectCell(cell: ArchitectCellRow): void {
+    this.db.prepare(`
+      INSERT INTO architect_cells (i, j, state, kind, label, attempts, job_id, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(i, j) DO UPDATE SET state = excluded.state, kind = excluded.kind, label = excluded.label,
+        attempts = excluded.attempts, job_id = excluded.job_id, updated_at = excluded.updated_at
+    `).run(cell.i, cell.j, cell.state, cell.kind, cell.label, cell.attempts, cell.jobId, cell.updatedAt);
+  }
+
+  listArchitectCells(): ArchitectCellRow[] {
+    return (this.db.prepare("SELECT * FROM architect_cells").all() as unknown as RawArchitectCell[]).map(toArchitectCell);
   }
 
   close(): void {

@@ -5,6 +5,9 @@ import { BotDatabase } from "./database.js";
 import { GeminiProvider } from "./gemini-provider.js";
 import { reconnectDelayMs } from "./reconnect.js";
 import { createServerRouteController } from "./server-routing.js";
+import { RedisBridgeClient } from "@festas/shared";
+import { CityArchitect, type ArchitectBridge } from "./architect-loop.js";
+import { RespClient } from "./architect-resp.js";
 import {
   createBotPresenceController,
   createMineflayerPresenceNavigation,
@@ -14,6 +17,7 @@ import {
 interface BotRuntimeDependencies {
   createBot?: (options: BotOptions) => Bot;
   reconnectDelayMs?: typeof reconnectDelayMs;
+  createArchitectBridge?: () => ArchitectBridge;
   createPresenceNavigation?: (bot: Bot) => BotPresenceNavigation;
 }
 
@@ -38,6 +42,33 @@ export function startBotClient(
     inputUsdPerMillion: config.inputUsdPerMillion,
     outputUsdPerMillion: config.outputUsdPerMillion
   });
+
+  const architectConfig = config.architect;
+  const architect = architectConfig ? new CityArchitect({
+    world: architectConfig.world,
+    presenceWorld: config.targetServer,
+    zone: architectConfig.zone,
+    maxRadiusCells: architectConfig.maxRadiusCells,
+    bridge: dependencies.createArchitectBridge?.() ?? new RedisBridgeClient({
+      clientFactory: () => new RespClient({
+        host: architectConfig.redisHost,
+        port: architectConfig.redisPort,
+        username: architectConfig.redisUsername,
+        password: architectConfig.redisPassword
+      }),
+      timeoutMs: 5_000,
+      buildTimeoutMs: 300_000
+    }),
+    store: {
+      getMeta: key => db.getArchitectMeta(key),
+      setMeta: (key, value) => db.setArchitectMeta(key, value),
+      getCell: (i, j) => db.getArchitectCell(i, j),
+      putCell: record => db.putArchitectCell(record),
+      listCells: () => db.listArchitectCells()
+    },
+    announce: message => { try { bot?.chat(message); } catch { /* Announcements are best-effort. */ } }
+  }) : undefined;
+  if (architect) console.info("Architect autonomous building enabled");
 
   let bot: Bot | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -96,7 +127,7 @@ export function startBotClient(
     };
     const presence = createBotPresenceController({
       targetServer: config.targetServer,
-      getActiveJob: () => db.getActiveExecutorJob(),
+      getActiveJob: () => architect?.activeSite() ?? db.getActiveExecutorJob(),
       navigation: lazyNavigation,
       sendStatus: (message) => currentBot.chat(message),
       sendRescueCommand: () => currentBot.chat("/spawn")
@@ -111,6 +142,7 @@ export function startBotClient(
       onConfirmed: () => {
         console.info(`Proxy routing confirmed for target ${config.targetServer}`);
         presence.start();
+        scheduleArchitect(10_000);
       },
       onUnconfirmed: () => console.warn(`Proxy routing was not confirmed for target ${config.targetServer}`)
     });
@@ -122,7 +154,26 @@ export function startBotClient(
       floating = enabled;
       if (enabled) console.info("Pilot swimming up");
     };
+    let architectTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleArchitect = (delayMs: number): void => {
+      if (!architect || !architectConfig || stopping || reconnectScheduled) return;
+      if (architectTimer) clearTimeout(architectTimer);
+      architectTimer = setTimeout(() => {
+        architectTimer = undefined;
+        const position = currentBot.entity?.position;
+        if (!position || stopping || reconnectScheduled) {
+          scheduleArchitect(architectConfig.intervalMs);
+          return;
+        }
+        void architect.step(position.x, position.z)
+          .then(outcome => console.info(`Architect step ${outcome}`))
+          .catch(() => console.warn("Architect step failed"))
+          .finally(() => scheduleArchitect(architectConfig.intervalMs));
+      }, delayMs);
+    };
     const clearConnectionTimers = (): void => {
+      if (architectTimer) clearTimeout(architectTimer);
+      architectTimer = undefined;
       setFloating(false);
       routing.stop();
       presence.stop();

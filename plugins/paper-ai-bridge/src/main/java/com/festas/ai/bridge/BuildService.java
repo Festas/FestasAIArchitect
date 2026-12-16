@@ -377,7 +377,9 @@ final class BuildService {
             if (!BuildRules.isAllowedState(state, BuildRules.normalizeAllowedMaterials(config.allowedBuildMaterials()))) {
                 throw new BuildException("DENIED", "Build block state is outside the configured allowlist");
             }
-            if (data.getMaterial().isInteractable() && !isSafeSimpleTile(name)) {
+            // Bukkit marks stairs, fences and similar decor as "interactable"; the admin allowlist is the
+            // authority, plus a hard denylist for redstone and mechanically interactive blocks.
+            if (BuildRules.isMechanical(name) && !isSafeSimpleTile(name)) {
                 throw new BuildException("DENIED", "Interactive block states are forbidden");
             }
         } catch (IllegalArgumentException exception) {

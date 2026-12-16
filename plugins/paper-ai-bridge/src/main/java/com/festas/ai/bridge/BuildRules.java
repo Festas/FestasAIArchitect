@@ -83,6 +83,21 @@ final class BuildRules {
         }
     }
 
+    private static final List<String> MECHANICAL_SUFFIXES = List.of(
+            "_button", "_pressure_plate", "_bed", "anvil", "_sign_post");
+    private static final Set<String> MECHANICAL = Set.of(
+            "lever", "repeater", "comparator", "note_block", "daylight_detector", "observer", "piston",
+            "sticky_piston", "redstone_wire", "redstone_torch", "redstone_wall_torch", "tripwire_hook",
+            "target", "crafting_table", "cartography_table", "fletching_table", "smithing_table",
+            "loom", "stonecutter", "grindstone", "enchanting_table", "respawn_anchor", "cake",
+            "jukebox", "command_block", "bell", "lodestone", "conduit", "cauldron", "composter");
+
+    /** Redstone or mechanically interactive blocks; never placed even if misconfigured in the allowlist. */
+    static boolean isMechanical(String material) {
+        String name = material.startsWith("minecraft:") ? material.substring("minecraft:".length()) : material;
+        return MECHANICAL.contains(name) || MECHANICAL_SUFFIXES.stream().anyMatch(name::endsWith);
+    }
+
     static boolean isAllowedState(String state, Set<String> allowedMaterials) {
         if (state == null || state.length() > 256
                 || !state.matches("[a-z0-9_.-]+:[a-z0-9_./-]+(?:\\[[a-z0-9_.,=-]+\\])?")) return false;

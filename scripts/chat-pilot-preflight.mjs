@@ -43,7 +43,8 @@ function validateCompose(temporarySecret) {
     {
       env: {
         ...safeEnv,
-        GEMINI_API_KEY_SOURCE: temporarySecret
+        GEMINI_API_KEY_SOURCE: temporarySecret,
+        REDIS_BOT_PASSWORD_SOURCE: temporarySecret
       },
       stdio: ["ignore", "pipe", "ignore"]
     }
@@ -58,6 +59,9 @@ function validateCompose(temporarySecret) {
   assert.equal(bot.environment.GEMINI_API_KEY_FILE, "/run/secrets/gemini_api_key");
   assert.equal(Object.hasOwn(bot.environment, "GEMINI_API_KEY"), false);
   assert.equal(Object.hasOwn(bot.environment, "REDIS_URL"), false);
+  assert.equal(Object.hasOwn(bot.environment, "ARCHITECT_REDIS_PASSWORD"), false);
+  assert.equal(bot.environment.ARCHITECT_REDIS_PASSWORD_FILE, "/run/secrets/redis_bot_password");
+  assert.equal(bot.environment.ARCHITECT_REDIS_USERNAME, "ai_bot");
   assert.equal(Object.hasOwn(bot.environment, "PAPER_BRIDGE_URL"), false);
   assert.equal(bot.read_only, true);
   assert.notEqual(bot.privileged, true);
@@ -68,8 +72,11 @@ function validateCompose(temporarySecret) {
   assert.deepEqual(bot.secrets, [{
     source: "gemini_api_key",
     target: "/run/secrets/gemini_api_key"
+  }, {
+    source: "redis_bot_password",
+    target: "/run/secrets/redis_bot_password"
   }]);
-  assert.deepEqual(Object.keys(config.secrets ?? {}), ["gemini_api_key"]);
+  assert.deepEqual(Object.keys(config.secrets ?? {}).sort(), ["gemini_api_key", "redis_bot_password"]);
   assert.equal(config.secrets.gemini_api_key.file, temporarySecret);
   assert.equal(Object.values(config.networks ?? {}).some((network) => network.external), false);
 

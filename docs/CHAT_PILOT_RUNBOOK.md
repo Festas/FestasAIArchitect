@@ -114,6 +114,25 @@ sudo -iu festas-ai-deploy /home/festas-ai-deploy/festas-ai-architect/current/scr
 
 Preis-/Budgetwerte stehen in `deploy/chat-pilot.env` (Gemini API Standard, geprüft am 2026-12-15; 0,25 USD und 20.000 Tokens pro Tag). Bei Preisänderungen Werte und `LLM_PRICE_TABLE_VERSION` gemeinsam aktualisieren. Docker-Zugriff für den Deploy-Benutzer richtet der Host-Administrator separat ein; fehlt er, bricht `preflight` mit `docker=missing` oder `docker=no-access` ab.
 
+## 4b. Autonomer Architekt
+
+Mit `ARCHITECT_ENABLED=true` (in `deploy/chat-pilot.env`) entwickelt der Bot nach bestätigtem Wechsel auf
+Survival eigenständig eine Stadt. Ablauf je Schritt (`ARCHITECT_INTERVAL_MS`, Standard 90 s):
+
+1. Raster aus 20×20-Zellen (3 Blöcke Straße + Grundstück). Beim ersten Mal wählt der Bot die nächste
+   flache, freie Zelle neben sich als Marktplatz (Stadtzentrum); danach wächst die Stadt spiralförmig.
+2. Terrain- und Volumen-Snapshot der Zelle über die Bridge. Enthält die Zelle Claims, Wasser im
+   Baufeld, Spielerblöcke oder ist sie zu steil, wird sie übersprungen bzw. nur als Garten/Straße bebaut.
+3. Deterministischer Entwurf (Fachwerk-, Stein-, Backstein-, Birken-, Kirschholz- oder Sandsteinhaus mit
+   Satteldach, Fenstern, Tür, Laternen, Vorgarten und Baum; Gärten; Straßen mit Laternen).
+4. `build.apply` über die Bridge; Ergebnis wird in SQLite (`architect_cells`) gespeichert und im Chat
+   angekündigt. Unterbrochene Bauten werden nie blind wiederholt.
+
+Nur Zellen im Umkreis `ARCHITECT_MAX_RADIUS_CELLS` um den Bot werden bearbeitet (geladene Chunks).
+Redis-Zugang: Bot-ACL-User `ai_bot`, Passwort aus dem Repository-Secret `AI_BOT_REDIS_PASSWORD`
+als Secret-Datei. Not-Aus im Spiel: `/architect pause`, Rückgängig: `/architect undo <jobId>`.
+Status-Zähler: `architect_built`, `architect_skip_*`, `architect_code_*` im `status`-Lauf.
+
 ## 5. Stop, Daten und Rollback
 
 Im Survival-Modus hält der Pilot im Wasser die Sprungtaste zum Auftauchen (`pilot_swims`).
