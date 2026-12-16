@@ -1,6 +1,6 @@
-# Datenverträge v1 (Bridge und Blueprints), Claim-Adapter v2 und SQLite v2 (Meilenstein 1)
+# Datenverträge v1 (Bridge/Blueprints), Claim-Adapter v2, Executor v1 und SQLite v3
 
-Die Redis-RPC-, Terrain-, Volumen- und Claim-Nachrichten bleiben Wire-Verträge v1 und werden von `packages/shared` validiert. Der interne Paper-Servicevertrag zur Claim-Prüfung ist unabhängig davon auf v2 erhöht: jeder Provider nennt genau ein Schutzsystem, muss Vertrag v2 implementieren, die tatsächlich installierte Plugin-Version explizit unterstützen und Claims für die konfigurierte Bot-UUID read-only prüfen. `unknown` hat Vorrang, sobald irgendeine erkannte Prüfung fehlt oder unbestimmt ist; andernfalls ist der Status `protected`, wenn mindestens ein System ablehnt, `allowed` nur bei vollständiger Zustimmung. Ein registrierter Adapter belegt nicht die Abdeckung eines anderen Systems. `claimRevision` bindet die sortierte Menge erkannter Schutzsysteme, installierte Versionen, Adapterrevisionen und den Hash der Bot-UUID. Fehlende/mehrdeutige/deaktivierte/inkompatible Provider oder eine Revisionänderung während des Snapshots verhindern eine Freigabe. Nur wenn kein unterstütztes Schutz-Plugin installiert ist und `claimProtection.required` false ist, gilt der Bounds-only-Fall. Das lokale Chat-Gedächtnis und Kosten-Ledger aus Meilenstein 1 sind als additive SQLite-Schemaversion 2 implementiert. UTF-8/JSON, UTC-Zeitstempel in RFC 3339, IDs als UUID, Minecraft-Blockzustände als Namespaced-IDs inklusive sortierter Properties. Koordinaten sind ganzzahlige Weltkoordinaten, Grenzen inklusiv; Rotation ist im Uhrzeigersinn um Y und nur 0/90/180/270 Grad. Keine privaten Daten oder Credentials in Redis-Keys. Validatoren müssen unbekannte Felder und unbekannte Schema-Versionen ablehnen. Bei Änderungen neue Version einführen; Nachrichten niemals allein aufgrund eines LLM-Ergebnisses akzeptieren.
+Die Redis-RPC-, Terrain-, Volumen- und Claim-Nachrichten bleiben Wire-Verträge v1 und werden von `packages/shared` validiert. Der interne Paper-Servicevertrag zur Claim-Prüfung ist unabhängig davon auf v2 erhöht: jeder Provider nennt genau ein Schutzsystem, muss Vertrag v2 implementieren, die tatsächlich installierte Plugin-Version explizit unterstützen und Claims für die konfigurierte Bot-UUID read-only prüfen. `unknown` hat Vorrang, sobald irgendeine erkannte Prüfung fehlt oder unbestimmt ist; andernfalls ist der Status `protected`, wenn mindestens ein System ablehnt, `allowed` nur bei vollständiger Zustimmung. Ein registrierter Adapter belegt nicht die Abdeckung eines anderen Systems. `claimRevision` bindet die sortierte Menge erkannter Schutzsysteme, installierte Versionen, Adapterrevisionen und den Hash der Bot-UUID. Fehlende/mehrdeutige/deaktivierte/inkompatible Provider oder eine Revisionänderung während des Snapshots verhindern eine Freigabe. Nur wenn kein unterstütztes Schutz-Plugin installiert ist und `claimProtection.required` false ist, gilt der Bounds-only-Fall. Das lokale Chat-Gedächtnis und Kosten-Ledger aus Meilenstein 1 sind SQLite v2; der isolierte Executor ergänzt SQLite v3. UTF-8/JSON, UTC-Zeitstempel in RFC 3339, IDs als UUID, Minecraft-Blockzustände als Namespaced-IDs inklusive sortierter Properties. Koordinaten sind ganzzahlige Weltkoordinaten, Grenzen inklusiv; Rotation ist im Uhrzeigersinn um Y und nur 0/90/180/270 Grad. Keine privaten Daten oder Credentials in Redis-Keys. Validatoren müssen unbekannte Felder und unbekannte Schema-Versionen ablehnen. Bei Änderungen neue Version einführen; Nachrichten niemals allein aufgrund eines LLM-Ergebnisses akzeptieren.
 
 ## Offline-Blueprints v1 (Meilenstein 3a)
 
@@ -13,6 +13,42 @@ Die Redis-RPC-, Terrain-, Volumen- und Claim-Nachrichten bleiben Wire-Verträge 
 - Rotation ist im Uhrzeigersinn um Y, mit erneuter Normalisierung auf null. Richtungs-Properties und Markierungen rotieren mit; Treppen-Links/Rechts und Türscharniere bleiben bei einer Rotation unverändert (keine Spiegelung). `PaletteSwapper` ersetzt Namen ohne Kaskaden, validiert die erhaltenen Properties und berechnet die Materialliste neu.
 - `BuildSequence` v1 enthält `steps` mit `position`, `state`, `phase` und `support` (Kontaktposition, ggf. außerhalb des Modellvolumens). Strukturschichten laufen von unten nach oben; innerhalb einer Schicht wird von schon vorhandenen Kontakten aus traversiert. Danach folgen Schwerkraftblöcke und zuletzt Blöcke mit vorgeschriebenen Trägern. Der Aufrufer übergibt bekannte Vollblock-Träger explizit, z. B. Boden bei Y = −1; unklare Kontakte werden nicht angenommen. Die Sortierung ist konservativ, nutzt volle Kollisionsblöcke als Träger und lehnt nicht modellierte Substrate ab. Ein Doppel-Slab ist ein Sollzustand mit zwei benötigten Items, keine einzelne zugesicherte Interaktion. Der Vertrag ist kein Executor-Job und kein Live-Preflight.
 
+## Isolierte Executor-Testaufträge v1 (Meilenstein 3)
+
+`TestExecutorJobSchema` und `TestExecutionApprovalSchema` in `packages/shared/src/executor.ts` sind getrennte, strikt versionierte Verträge; unbekannte Felder werden verworfen. Ein ausführbarer Job muss `testOnly: true`, `mode: "HYBRID_DEPOT"`, eine einzelne Welt und inklusive Bounds bis höchstens 65.536 Blöcke nennen. Höchstens 256 vollständige, lückenlose Operationen mit Position, face-adjacent Support, erwarteter Vorher- und gewünschter Nachher-Blockstate sind zulässig. Ausschließlich Einsetzen in Luft ist erlaubt; einzig `scaffold_removal` darf einen Block entfernen. Verbotene Zustände und Materialien, einschließlich TNT, Lava, Feuer, Command-Blöcken und Endkristallen, werden fail-closed abgelehnt. Materialbedarf muss die Platzierungen exakt abdecken; zusätzliche Materialentnahmen sind unzulässig.
+
+Temporäre Gerüste sind ausschließlich `minecraft:scaffolding`, jede Platzierung muss eine spätere Entfernung haben, und Abbau erfolgt in umgekehrter Platzierreihenfolge. Platzierungen über vier Blöcke relativ zum Job-Anker müssen einen vorher platzierten Scaffold als Support nutzen. Bounds umfassen Depot, alle Aktions-/Supportpositionen und den vollständigen geprüften Laufweg. `FULL_SURVIVAL` ist kein erlaubter Executor-Modus.
+
+`planHash` ist SHA-256 der kanonisch (RFC 8785) sortierten UTF-8-JSON-Repräsentation des vollständigen Testjobs ohne `planHash`. Die separate Approval bindet Job-ID, Hash, Welt, Operator und Ablaufzeit (maximal 15 Minuten); Ablauf während der Ausführung stoppt den Executor. Zusätzlich muss eine vertrauenswürdige lokale `TestApprovalPolicy` die exakte Job-ID/Hash-Kombination, Testwelt und Operator freigeben. Diese Policy wird injiziert, nicht aus Chat, LLM-Ausgabe, Job-Payload oder einem Produktions-Environment-Default abgeleitet. `startBotClient` aktiviert den Executor nicht.
+
+Vor Materialentnahme, Bewegung und jeder Blockinteraktion liest `PaperBridgeWorldReader` aktuelle Block-/Claim-Snapshots. Claims müssen `allowed`, geladen und unter derselben `claimRevision` wie der Job sein; serverseitige Settlement-Bounds der Paper-Bridge gelten zusätzlich zu lokalen Job-Bounds. Jeder Laufweg (max. 256 Pathfinder-Knoten) wird vor Bewegung gegen Bounds und Claims geprüft; Pathfinder darf weder graben, platzieren noch Türen öffnen. Stale Snapshots, unbekannte/geschützte Claims, unzulässige Game-Mode, unerreichbare Depots, Materialmangel und Lease-/Approval-Verlust stoppen fail-closed.
+
+## SQLite v3: Test-Executor und Wiederaufnahme (implementiert)
+
+Die bestehende SQLite v2-Migration bleibt additiv. `executor_jobs` speichert den exakt freigegebenen Job-JSON-Payload und den Zustand; `executor_operations` hält pro Sequenz `pending`, `intent`, `confirmed` oder `conflict`. `executor_fence` vergibt monotone Fencing-Tokens; `executor_lease` hält einen einzelnen Eigentümer mit Ablaufzeit. Auch derselbe Owner kann keinen zweiten aktiven Lease parallel erwerben. Erwerb, Verlängerung und jede Zustandsänderung werden unter `BEGIN IMMEDIATE` bzw. mit Owner-/Token-Prüfung gegen einen aktuellen Lease ausgeführt. Neuere unbekannte `user_version`-Werte werden abgelehnt.
+
+```sql
+CREATE TABLE executor_jobs (
+  job_id TEXT PRIMARY KEY, plan_json TEXT NOT NULL CHECK(json_valid(plan_json)),
+  state TEXT NOT NULL CHECK(state IN ('executing','completed','paused')),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE executor_operations (
+  job_id TEXT NOT NULL REFERENCES executor_jobs(job_id) ON DELETE CASCADE,
+  sequence INTEGER NOT NULL CHECK(sequence >= 0),
+  state TEXT NOT NULL CHECK(state IN ('pending','intent','confirmed','conflict')),
+  observed_state TEXT, updated_at TEXT NOT NULL, PRIMARY KEY(job_id, sequence)
+);
+CREATE TABLE executor_fence (id INTEGER PRIMARY KEY CHECK(id=1), token INTEGER NOT NULL CHECK(token >= 0));
+CREATE TABLE executor_lease (
+  id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, fencing_token INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL
+);
+```
+
+Der SQLite-Lease läuft nach 30 Sekunden ab und wird alle 10 Sekunden erneuert. Er ist lokal-durable und fencing-fähig, aber keine verteilte Redis-Lease und kein Nachweis für Mehrmaschinenbetrieb. Der Bot wartet mindestens eine Sekunde zwischen bestätigten Blockaktionen.
+
+Vor dem Senden einer physischen Aktion wird `intent` dauerhaft gespeichert. Danach wartet der Executor auf den tatsächlichen Live-Blockstate, bevor er `confirmed` checkpointed. Nach Neustart vergleicht er zuerst den aktuellen Zustand: gewünschter Zustand → bestätigen und nicht wiederholen; identischer Vorzustand → nur bei weiterhin gültiger Freigabe erneut versuchen; jeder andere Zustand oder Lease-/Claim-/Boundsfehler → `conflict`/Pause. Depotentnahmen werden anhand des verbleibenden Bedarfs und real beobachteten Inventars fortgesetzt. Weltaktion und SQLite sind nicht atomar; es besteht ein Aktions-/Checkpoint-Fenster und es wird keine Exactly-once-Garantie behauptet.
+
 ## Redis: Keys, Lebensdauer und Transport
 
 | Key/Channel | Typ / Zugriff | Zweck |
@@ -20,7 +56,7 @@ Die Redis-RPC-, Terrain-, Volumen- und Claim-Nachrichten bleiben Wire-Verträge 
 | `festas:ai:rpc:requests` | Stream, Bot/Planner schreiben, Bridge liest Consumer Group `bridge` | begrenzte RPC-Anfragen |
 | `festas:ai:rpc:reply:<requestId>` | String, Bridge schreibt, Anfrager liest; TTL 60 s | eine Antwort je Anfrage |
 | `festas:ai:snapshot:<snapshotId>` | String, Bridge schreibt, interne Leser; TTL 60 s | Terrain- oder Volumen-Snapshot |
-| `festas:ai:lease:executor` | String, Executor; TTL 30 s, atomare Renewal | Lease mit monotonem Fencing-Token aus durablem Store |
+| `festas:ai:lease:executor` | String, für spätere verteilte Koordination reserviert | Meilenstein 3 nutzt SQLite als alleinige Executor-Lease-Quelle; Redis-Lease wird hier nicht aktiviert |
 | `festas:ai:public_status` | String, Status-Publisher schreibt, Website-Adapter liest; TTL 120 s | ausschließlich öffentliche Projektion |
 
 Es gibt keinen öffentlichen Redis-Port und keine Redis-basierte, allein dauerhafte Bau-Queue: SQLite ist Source of Truth. Redis-Streams dienen nur RPC; Nachrichten enthalten JSON im Feld `payload`. XACK erst nach vollständiger Bearbeitung/Antwort; verwaiste Einträge mit XAUTOCLAIM zurückholen, begrenzt trimmen und IDs deduplizieren. Consumer dürfen bei fehlender Antwort/Timeout nicht von Erfolg ausgehen. RPC ist at-least-once, nicht exactly-once. Snapshot-/Antwort-TTL ist kein Sicherheitsbeweis; vor Ausführung Claim- und Blockzustand erneut prüfen.
@@ -130,7 +166,7 @@ Dieser Laufzeittest wurde in der Coding-Umgebung nicht ausgeführt. Die Versions
 
 `job.operations` ist vollständig expandiert, lückenlos und eindeutig nach `sequence` ab 0 sortiert; alle Koordinaten inklusive Zwischenzuständen werden geprüft. Der Weltname stammt aus dem Snapshot. `planHash` ist SHA-256 der UTF-8-JSON-Repräsentation des Jobs ohne `planHash` und `approvalExpiresAt`, kanonisiert nach RFC 8785; `templateHash` ist SHA-256 der unveränderten Template-Bytes. `passed=true` nur bei leerer `issues`-Liste und nach erfolgreichem vollständigem Preflight; Report, Job, Snapshot und Claim-Revision müssen exakt übereinstimmen. `materials` enthält Gesamtbedarf inkl. Weg, Fundament und Gerüst; fehlendes Material ergibt einen Fehler. Ein Repair ist ein neuer Job mit derselben `projectId` und erhöhter `repairIteration`, nicht eine direkte Ausführung des Vision-Texts. `format` muss durch den Validator tatsächlich überprüft werden. Maximalgrößen sind zusätzlich serverseitig vor JSON-Parsing durchzusetzen.
 
-## SQLite v1
+## SQLite v1 (Entwurfschema)
 
 Pro Verbindung `PRAGMA foreign_keys=ON`; WAL, `busy_timeout`, Backup und Verschlüsselung/Dateirechte je Betriebsumgebung. Transaktionen schützen Job- und Checkpoint-Änderungen. JSON-Spalten werden mit obigem Schema validiert, nicht allein durch SQLite.
 
@@ -155,7 +191,7 @@ CREATE TABLE executor_fence (id INTEGER PRIMARY KEY CHECK(id=1), token INTEGER N
 
 ### SQLite v2: Chatgedächtnis und LLM-Kosten (implementiert)
 
-Die Bot-Datenbank setzt `PRAGMA user_version=2`, aktiviert Foreign Keys, WAL und `busy_timeout=5000`; Datenbank und dediziertes Datenverzeichnis erhalten restriktive Dateirechte. Bei einem vorhandenen Datenbankstand aus dem v1-Entwurf werden `conversation_memory` nach `player_memories`, `llm_usage` nach `llm_usage_ledger` und fehlende Spielernamen-/Preistabellenspalten additiv migriert. Neuere unbekannte `user_version`-Werte werden abgelehnt.
+Die Chat-/Budget-Tabellen wurden als SQLite-Schema v2 eingeführt. Die aktuelle Bot-Datenbank setzt `PRAGMA user_version=3`, aktiviert Foreign Keys, WAL und `busy_timeout=5000`; Datenbank und dediziertes Datenverzeichnis erhalten restriktive Dateirechte. Bei einem vorhandenen Datenbankstand aus dem v1-Entwurf werden `conversation_memory` nach `player_memories`, `llm_usage` nach `llm_usage_ledger` und fehlende Spielernamen-/Preistabellenspalten additiv migriert. Neuere unbekannte `user_version`-Werte werden abgelehnt.
 
 ```sql
 CREATE TABLE player_memories (
@@ -184,7 +220,7 @@ Jobs durchlaufen `draft -> validated -> executing -> completed` bzw. `paused`/`f
 
 ## Chat-Runtime-Credentials v1
 
-Der Bot akzeptiert den Gemini-Key entweder direkt über `GEMINI_API_KEY` oder als UTF-8-Datei über `GEMINI_API_KEY_FILE`; beide nicht-leeren Werte gleichzeitig sind ungültig. Die Datei muss regulär, lesbar, nicht leer und höchstens 4096 Bytes groß sein; ihr getrimmter Inhalt wird ausschließlich dem Provider-Adapter übergeben. Fehlende, leere oder ungültige Dateien stoppen den Start mit einer generischen Fehlermeldung ohne Dateiinhalte. Der Chat-Pilot verwendet ausschließlich `GEMINI_API_KEY_FILE`, dessen Wert auf den read-only Compose-Secret-Mount `/run/secrets/gemini_api_key` zeigt; das Secret selbst gehört nicht in eine Environment-Datei oder den Container-Environment-Wert. Dies ist eine additive Runtime-Konfiguration und ändert weder SQLite-Schema v2 noch Bridge-/Redis-Verträge.
+Der Bot akzeptiert den Gemini-Key entweder direkt über `GEMINI_API_KEY` oder als UTF-8-Datei über `GEMINI_API_KEY_FILE`; beide nicht-leeren Werte gleichzeitig sind ungültig. Die Datei muss regulär, lesbar, nicht leer und höchstens 4096 Bytes groß sein; ihr getrimmter Inhalt wird ausschließlich dem Provider-Adapter übergeben. Fehlende, leere oder ungültige Dateien stoppen den Start mit einer generischen Fehlermeldung ohne Dateiinhalte. Der Chat-Pilot verwendet ausschließlich `GEMINI_API_KEY_FILE`, dessen Wert auf den read-only Compose-Secret-Mount `/run/secrets/gemini_api_key` zeigt; das Secret selbst gehört nicht in eine Environment-Datei oder den Container-Environment-Wert. Dies ist eine additive Runtime-Konfiguration und ändert weder Bridge-/Redis-Verträge noch die Executor-Verträge; die aktuelle SQLite-Schemaversion ist 3.
 
 ## Website-Feed
 

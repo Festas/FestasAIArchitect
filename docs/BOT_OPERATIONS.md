@@ -10,6 +10,19 @@ Für einen getrennten, manuell freizugebenden Erststart des Chat-Clients ohne Pa
 
 Der Bot meldet eine passende Velocity-Systemnachricht als Routing-Bestätigung. Diese Nachricht ist kein kryptografischer oder unabhängiger Nachweis des Backends: Survival-Zugehörigkeit muss zusätzlich serverseitig oder durch den Testoperator verifiziert werden.
 
+## Meilenstein 3: Executor-Live-Gate
+
+Der Executor ist nur als injizierbare Test-API implementiert. Er ist nicht mit `startBotClient`, Chat, LLM-Ausgaben, Compose-`bot` oder einer produktiven Queue verbunden. Die Fake-World-Tests sind kein Integrationsnachweis; eine Produktionsaktivierung ist weder enthalten noch freigegeben.
+
+**Executor-Live-Gate: OFFEN / NICHT AUSGEFÜHRT.** Für diesen Checkout fehlen Zugang und ausdrückliche Freigabe einer isolierten Testwelt. Vor einem späteren manuellen Integrationstest müssen alle folgenden Punkte erfüllt sein:
+
+- [ ] Betreiber gibt eine wegwerfbare isolierte Testwelt und genau einen `HYBRID_DEPOT`-Auftrag ausdrücklich frei. Job-ID und Plan-Hash werden außerhalb von Chat/LLM in eine vertrauenswürdige Test-`TestApprovalPolicy` aufgenommen; Freigabe ist maximal 15 Minuten gültig.
+- [ ] Dedizierter Microsoft-Testaccount über echten Velocity-Proxy mit Modern Forwarding; serverseitig unabhängig bestätigt **kein OP, kein Creative, kein WorldEdit**. Niemals Offline-Auth oder direkten Backend-Zugang verwenden.
+- [ ] Tatsächliche Paper-26.2-, ViaVersion- und ViaBackwards-Versionen sowie die serverseitige Bounds-/Claim-Policy prüfen. Alle notwendigen Schutzadapter müssen für den Testaccount `allowed` liefern; unbekannt, stale, unloaded oder inkompatibel bedeutet Stopp.
+- [ ] Nur freigegebene Depotpositionen und exakt deklarierte Materialien verwenden. Ein kleiner, ungefährlicher Testjob muss reale Pathfinder-Bewegung, physische Kistenentnahme, Blockbestätigung, Gerüstabbau und einen kontrollierten Stop/Neustart ohne wiederholte Aktion nachweisen. Eine abgelaufene Freigabe erfordert erneute explizite Freigabe desselben Plan-Hashes; Konflikte erfordern einen neuen Plan. Keine Chat-/LLM-Anweisung darf einen Auftrag auslösen.
+- [ ] Weltzustand vor/nach dem Test und Game-Mode serverseitig prüfen. Bei Konflikt, Claimänderung, Lease-Verlust, Stuck-Detection oder unbestätigter Aktion pausieren und manuell untersuchen; keine Aktion blind wiederholen.
+- [ ] Ergebnis mit nicht geheimen Versions- und Statusdaten dokumentieren. Ohne echten Test bleibt das Gate offen und es darf keine Live-Kompatibilität oder Betriebsbereitschaft behauptet werden.
+
 ## Eingaben und sichere Vorbereitung
 
 Vor jedem Test alle Werte protokollieren, aber **keine Secrets oder Auth-Tokens**:
