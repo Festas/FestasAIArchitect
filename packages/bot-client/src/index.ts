@@ -7,6 +7,8 @@ export { sanitizeChatOutput, isDirectlyAddressed, looksLikeNearbyConversation } 
 export { BotDatabase, estimateMicrousd } from "./database.js";
 export { reconnectDelayMs } from "./reconnect.js";
 export { ChatService } from "./chat-service.js";
+export { generateStyleBrief, STYLE_BRIEF_GROUNDING } from "./style-brief.js";
+export type { StyleBrief, StyleBriefCategory } from "./style-brief.js";
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   let stop: (() => Promise<void>) | undefined;
