@@ -20,6 +20,7 @@ type Resources = {
   bounds: SnapshotBounds;
   grove: Tree[];
   pending_replants: { root: Position; species: string; tries: number; retryAt?: number }[];
+  groveCooldowns?: { root: Position; until: number }[];
   tendRetryAt?: number;
   scaffold?: { p: Position; exit: Position; retryAt: number };
   quarries: Quarry[];
@@ -54,6 +55,8 @@ function read(db: BotDatabase, raw = db.getArchitectMeta(KEY)): Resources | unde
   }
   s.pending_replants ??= [];
   check(s.tendRetryAt === undefined || Number.isSafeInteger(s.tendRetryAt) && s.tendRetryAt >= 0);
+  check(s.groveCooldowns === undefined || s.groveCooldowns.length <= 64 && s.groveCooldowns.every(({root, until}) =>
+    inside(root, bounds) && Number.isSafeInteger(until) && until >= 0));
   check(s.pending_replants.length <= 64 && s.pending_replants.every(r =>
     Number.isInteger(r.tries) && r.tries >= 0 && r.tries <= 4 &&
     (r.retryAt === undefined || Number.isSafeInteger(r.retryAt)) &&
@@ -576,23 +579,42 @@ export class SurvivalQueue extends SurvivalActions {
     const record = (error: unknown) => failures.add(error instanceof ClaimUnavailable ? "claim" :
       error instanceof SightUnavailable ? "sight" : error instanceof Unreachable ? "path" :
         error instanceof DigFailure ? "dig" : "other");
-    const tryTree = async (tree: Tree) => {
-      if (++attempts > 4) throw new Error("Tree search exhausted");
+    const tryTree = async (tree: Tree, register = false) => {
+      this.live();
+      attempts++;
+      const { root, species } = tree;
+      const now = Date.now();
+      this.state.groveCooldowns = [...(this.state.groveCooldowns ?? [])
+        .filter(c => c.until > now && String(c.root) !== String(root)).slice(-63), { root, until: now + 300_000 }];
+      this.save();
       try {
+        if (register) {
+          await this.permit(root);
+          grove.push(tree);
+          this.save();
+        }
         await this.cut(tree);
+        tree.planted = false;
+        this.state.groveCooldowns = this.state.groveCooldowns.filter(c => String(c.root) !== String(root));
+        this.save();
         return true;
-      } catch (error) { this.live(); record(error); return false; }
+      } catch (error) {
+        this.live();
+        record(error);
+        if (register && grove.at(-1) === tree && this.name(root) === `${species}_log`) {
+          grove.pop();
+          this.save();
+        }
+        return false;
+      }
     };
     for (const tree of grove) {
-      if (!tree.planted || !match(tree.species)) continue;
+      if (attempts >= 4) break;
+      if (!tree.planted || !match(tree.species) || this.coolingGrove(tree.root)) continue;
       const height = this.naturalTree(tree.root, tree.species);
       if (height) {
         tree.height = height;
-        if (await tryTree(tree)) {
-          tree.planted = false;
-          this.save();
-          return;
-        }
+        if (await tryTree(tree)) return;
       }
     }
     check(grove.length < 64);
@@ -600,27 +622,22 @@ export class SurvivalQueue extends SurvivalActions {
     const matching = names.flatMap(n => this.bot.registry.blocksByName[`${n}_log`]?.id ?? []);
     check(matching.length);
     for (const point of this.bot.findBlocks({ matching, maxDistance: 40, count: 1024 })) {
+      if (attempts >= 4 || grove.length >= 64) break;
       const root = coords(point);
-      if (!this.available(root, 3)) continue;
+      if (!this.available(root, 3) || this.coolingGrove(root)) continue;
       const species = this.name(root)?.replace(/_log$/, "");
       if (!species || !names.includes(species)) continue;
       const height = this.naturalTree(root, species);
       if (!height) continue;
-      const tree = { root, species, height, planted: false };
-      try { await this.permit(root); }
-      catch (error) { this.live(); record(error); if (++attempts >= 4) break; continue; }
-      grove.push(tree);
-      this.save();
-      if (await tryTree(tree)) return;
-      if (this.name(root) === `${species}_log`) {
-        grove.pop();
-        this.save();
-      }
-      if (attempts >= 4 || grove.length >= 64) break;
+      if (await tryTree({ root, species, height, planted: false }, true)) return;
     }
     if (attempts) this.phase = "grove-access";
     for (const reason of failures) console.warn(`Architect harvest failure (${reason})`);
     throw new Error("No available grove");
+  }
+
+  private coolingGrove(root: Position) {
+    return this.state.groveCooldowns?.some(c => c.until > Date.now() && String(c.root) === String(root));
   }
 
   private async cut(tree: Tree) {
@@ -669,6 +686,7 @@ export class SurvivalQueue extends SurvivalActions {
     let failures = 0;
     try {
       for (const tree of this.state.grove) {
+        if (this.coolingGrove(tree.root)) continue;
         try {
           if (await this.tendTree(tree)) return true;
         } catch {

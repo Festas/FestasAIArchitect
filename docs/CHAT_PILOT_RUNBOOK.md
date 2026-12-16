@@ -142,6 +142,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Dauerhaft gesetztes Laub bleibt unangetastet.
    Beim Holzabbau prüft der Bot erreichbare Blockflächen, statt allein auf freie Sicht zum Mittelpunkt zu vertrauen.
    Versperrt natürliches Laub derselben Baumart in der Forstparzelle die Sicht, darf er pro Schritt genau dieses Hindernis entfernen.
+   Nach gescheitertem oder unterbrochenem Zugang versucht er andere Stämme; der betreffende Stamm bleibt fünf Minuten zurückgestellt.
    Gestützte Baupositionen mit verfügbarem Material haben Vorrang vor neuer Beschaffung.
    Nach einer unterbrochenen Forstpflege setzt der Bot den Bau fort und versucht die Pflege später erneut.
    Beim Starterdepot versucht er höchstens drei Anläufe über begehbare Stellen der geplanten Straße.

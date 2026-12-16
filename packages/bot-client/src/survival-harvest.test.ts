@@ -132,6 +132,17 @@ test("1.21.4 fixture leaves denied trees and persistent foliage untouched", asyn
   assert.deepEqual(placed.cuts, []);
 });
 
+test("after a restarted harvest turn the queue tries a fifth tree rather than repeating denied candidates", async () => {
+  const f = fixture(async p => p[0] !== 8);
+  const candidates = [[8,0], [8,5], [8,-5], [8,10], [12,0]];
+  for (const [x,z] of candidates) f.tree(x, z);
+  f.bot.findBlocks = () => candidates.map(([x,z]) => new Vec3(x,65,z));
+  assert.equal(await f.queue().tick(job), "blocked");
+  assert.deepEqual(f.cuts, []);
+  assert.equal(await f.queue().tick(job), "pending");
+  assert.deepEqual(f.cuts, ["12,65,0"]);
+});
+
 test("harvest reports bounded, redacted failure categories", async () => {
   const cases = ["claim", "claim-error", "path", "sight", "dig", "readback"] as const;
   for (const scenario of cases) {
