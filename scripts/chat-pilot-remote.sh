@@ -169,6 +169,14 @@ case "$action" in
     fi
     prepare_runtime_secret
     compose up -d --force-recreate bot
+    # Unused rootless bridges keep their gateway IP inside the user namespace and would shadow the
+    # host Redis at 172.18.0.1. Remove the legacy default network and report any remaining overlap.
+    docker network rm "${project}_default" >/dev/null 2>&1 || true
+    for net in $(docker network ls -q); do
+      if docker network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$net" 2>/dev/null | grep -q '^172\.18\.\|[[:space:]]172\.18\.'; then
+        echo "rootless_network_overlaps_redis=$(docker network inspect -f '{{.Name}}' "$net")"
+      fi
+    done
     sleep 25
     status_report
     ;;
