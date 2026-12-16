@@ -132,6 +132,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
 3. Laufende Aufträge arbeiten ungefähr alle neun Sekunden weiter. `architect_physical_*`
    zählt fehlgeschlagene Versuche nach Ausführungsphase und Fehlerklasse. `architect_progress`
    zählt die aktuell geladenen Blöcke, die mit dem Bauplan übereinstimmen.
+   Weicher Bewuchs darf auch am eigenen Standplatz entfernt werden; mit freien Sichtlinien und aktueller Claim-Freigabe.
 
 `ARCHITECT_FRONTIER=true` vergrößert den Horizont auf die aktuelle Paper-WorldBorder, sofern
 keine engeren `AI_SETTLEMENT_BOUNDS` gesetzt sind. Paper schützt mindestens 256 Blöcke um den Spawn.

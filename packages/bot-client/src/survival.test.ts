@@ -148,6 +148,24 @@ test("survival builds on moss accepted by site planning", async () => {
   assert.equal(blocks.get(65), "oak_planks");
 });
 
+test("clearing a visible fern at the bot's feet does not require repositioning", async () => {
+  const { blocks, actions, queue, bot, pos } = setup();
+  blocks.set(65, "fern");
+  Object.assign(bot.entity, { position: pos(.5, 65, .5) });
+  const blockAt = bot.blockAt;
+  bot.blockAt = (p) => {
+    const block = blockAt(p);
+    if (block?.name === "fern") block.boundingBox = "empty";
+    return block;
+  };
+  bot.canSeeBlock = () => false;
+  Object.assign(bot, { world: { raycast: () => null } });
+  assert.equal(await queue(false).tick(job), "blocked");
+  assert.deepEqual(actions, []);
+  assert.equal(await queue().tick(job), "pending");
+  assert.deepEqual(actions, ["dig"]);
+});
+
 test("unreachable placements retry across restarts and only assist a permitted, stocked target once", async () => {
   const { bot, db, blocks, actions } = setup();
   bot.canSeeBlock = () => false;
