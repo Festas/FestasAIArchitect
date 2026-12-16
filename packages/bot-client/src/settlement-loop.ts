@@ -180,7 +180,12 @@ export class SettlementLoop {
       const {land,survey} = await inspectSite(this.reader,this.bounds,i,j,local);
       for (let x=0;x<CELL_SIZE;x++) for (let z=0;z<CELL_SIZE;z++) {
         const column = land.column(x,z);
-        if (!column.claimAllowed || column.artificial || reserved(this.db, land.originX+x, land.originZ+z)) return "skipped";
+        const reason = !column.claimAllowed ? "claim" : column.artificial ? "artificial" :
+          reserved(this.db, land.originX+x, land.originZ+z) ? "reserved" : undefined;
+        if (reason) {
+          console.info(`Architect skipped cell (${reason})`);
+          return "skipped";
+        }
       }
       const choice = this.state.select(land.originX,land.originZ,survey,this.mode);
       const grown = this.frontier && choice.era === "MATURE_CITY";
@@ -201,7 +206,8 @@ export class SettlementLoop {
       }
       const plan = await this.blueprint(choice);
       if (!plan) return "deferred";
-      const job = siteProject(land, plan, choice, charter, this.mode,i,j);
+      const job = siteProject(land, plan, choice, charter, this.mode,i,j,
+        reason => console.info(`Architect skipped cell (${reason})`));
       if (!job || !valid()) return "skipped";
       this.db.transaction(() => {
         this.state.start(choice, plan.id, plan.variant, land.originX,land.originZ);

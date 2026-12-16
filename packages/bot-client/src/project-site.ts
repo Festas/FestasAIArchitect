@@ -57,9 +57,38 @@ export async function inspectSite(reader: Pick<CityArchitect, "snapshot">, bound
   } };
 }
 
-/** One shared street along each north/west edge. Adjacent cells meet without placing into each other. */
+/** Soft vegetation the survival queue clears by hand. Tree trunks and ground are never cleared. */
+export const CLEARABLE = new Set(["short_grass", "tall_grass", "fern", "large_fern", "dandelion", "poppy",
+  "blue_orchid", "allium", "azure_bluet", "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy",
+  "cornflower", "lily_of_the_valley", "sunflower", "lilac", "rose_bush", "peony", "dead_bush", "moss_carpet",
+  "pink_petals", "bush", "firefly_bush", "leaf_litter", "short_dry_grass", "tall_dry_grass", "wildflowers",
+  "snow", "oak_leaves", "spruce_leaves", "birch_leaves", "jungle_leaves", "acacia_leaves", "dark_oak_leaves",
+  "mangrove_leaves", "cherry_leaves", "pale_oak_leaves", "azalea_leaves", "flowering_azalea_leaves"]);
+const free = (name: string | undefined) => name === "minecraft:air" ||
+  !!name?.startsWith("minecraft:") && CLEARABLE.has(name.slice(10));
+
+export type SiteRejection = "footprint" | "slope" | "stair" | "entrance" | "street" | "occupied" | "palette";
+
+/** Fit the plan at the best of several offsets. North/west streets are best-effort; the entrance path is required. */
 export function siteProject(land: CellSurvey, plan: GeneratedPlan, selection: Selection,
-  charter: ArchitecturalCharter, mode: PhysicalProject["mode"], i: number, j: number): PhysicalProject | undefined {
+  charter: ArchitecturalCharter, mode: PhysicalProject["mode"], i: number, j: number,
+  why?: (reason: SiteRejection) => void): PhysicalProject | undefined {
+  const reasons = new Map<SiteRejection, number>();
+  const center = [Math.floor((CELL_SIZE - plan.width) / 2), Math.floor((CELL_SIZE - plan.depth) / 2)];
+  const offsets: [number, number][] = [[0, 0]];
+  for (let r = 1; r <= 4; r++) for (const [a, b] of [[r,0],[-r,0],[0,r],[0,-r],[r,r],[-r,-r],[r,-r],[-r,r]]) offsets.push([a, b]);
+  for (const [dx, dz] of offsets) {
+    const x0 = center[0] + dx, z0 = center[1] + dz;
+    if (x0 < 2 || z0 < 2 || x0 + plan.width > CELL_SIZE || z0 + plan.depth > CELL_SIZE) continue;
+    const result = fit(land, plan, selection, charter, mode, i, j, x0, z0);
+    if (typeof result !== "string") return result;
+    reasons.set(result, (reasons.get(result) ?? 0) + 1);
+  }
+  if (why) why([...reasons].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "footprint");
+}
+
+function fit(land: CellSurvey, plan: GeneratedPlan, selection: Selection, charter: ArchitecturalCharter,
+  mode: PhysicalProject["mode"], i: number, j: number, x0: number, z0: number): PhysicalProject | SiteRejection {
   const { road, light } = charter.eraPalettes[selection.era];
   const street = selection.palette.includes(road) ? road : selection.palette[0];
   const blocks: PhysicalProject["blocks"] = [];
@@ -69,20 +98,22 @@ export function siteProject(land: CellSurvey, plan: GeneratedPlan, selection: Se
     if (!column.claimAllowed || column.artificial || column.water || column.ground === undefined) return;
     const y = column.ground;
     const material = land.materialAt(land.originX + x, y, land.originZ + z);
-    if (!material || !/^minecraft:(grass_block|dirt|coarse_dirt|podzol|stone|andesite|granite|diorite|sand|gravel)$/.test(material)) return;
+    if (!material || !/^minecraft:(grass_block|dirt|coarse_dirt|rooted_dirt|podzol|moss_block|stone|andesite|granite|diorite|tuff|sand|gravel)$/.test(material)) return;
     return y;
   };
-  const x0 = Math.floor((CELL_SIZE - plan.width) / 2);
-  const z0 = Math.floor((CELL_SIZE - plan.depth) / 2);
+  const clear = (x: number, z: number, from: number, to: number) => {
+    for (let h = from; h <= to; h++) if (!free(land.materialAt(land.originX + x, h, land.originZ + z))) return false;
+    return true;
+  };
   const entrance = x0 + Math.floor(plan.width / 2);
   const base: number[] = [];
   for (let x = x0; x < x0 + plan.width; x++) for (let z = z0; z < z0 + plan.depth; z++) {
     const y = ground(x, z);
-    if (y === undefined) return;
+    if (y === undefined) return "footprint";
     base.push(y);
   }
   const floor = Math.max(...base) + 1;
-  if (floor - Math.min(...base) > 3) return;
+  if (floor - Math.min(...base) > 3) return "slope";
   const origin: Position = [land.originX + x0, floor, land.originZ + z0];
   function fill(x: number, z: number, y: number, state: string) {
     const bottom = ground(x, z);
@@ -97,9 +128,9 @@ export function siteProject(land: CellSurvey, plan: GeneratedPlan, selection: Se
     const state = selection.reuse && alternate && y > 0
       ? original === accent ? alternate : original === alternate ? accent : original
       : original;
-    if (!selection.palette.includes(state)) return;
+    if (!selection.palette.includes(state)) return "palette";
     if (!y) {
-      if (!fill(x0 + x, z0 + z, floor, state)) return;
+      if (!fill(x0 + x, z0 + z, floor, state)) return "footprint";
     } else blocks.push({ position: [origin[0] + x, floor + y, origin[2] + z], state });
   }
   // A permanent service stair reaches the low eave without pathfinder digging or pillaring.
@@ -109,29 +140,37 @@ export function siteProject(land: CellSurvey, plan: GeneratedPlan, selection: Se
     const x = x0 - 1, z = z0 + k;
     const bottom = ground(x, z);
     const top = floor + eave - k - 1;
-    if (bottom === undefined || bottom >= top || (k === eave - 1 && top !== bottom + 1)) return;
+    if (bottom === undefined || bottom >= top || (k === eave - 1 && top !== bottom + 1)) return "stair";
     for (let h = bottom + 1; h <= top; h++)
       blocks.push({ position: [land.originX + x, h, land.originZ + z], state: accent });
   }
-  for (const [dx, dz, length] of [[1,0,CELL_SIZE], [0,1,CELL_SIZE], [0,1,z0]]) {
-    let previous: number | undefined;
-    for (let k = dx ? 0 : 1; k < length; k++) {
-      const x = length === z0 ? entrance : k * dx, z = k * dz;
-      const y = ground(x,z);
-      if (y === undefined || (previous !== undefined && Math.abs(previous - y) > 1)) return;
-      previous = y;
-      if (!fill(x,z,y + 1,street)) return;
+  let previous: number | undefined;
+  for (let k = 1; k < z0; k++) {
+    const y = ground(entrance, k);
+    if (y === undefined || (previous !== undefined && Math.abs(previous - y) > 1) ||
+        !clear(entrance, k, y + 1, y + 3) || !fill(entrance, k, y + 1, street)) return "entrance";
+    previous = y;
+    roads.push([land.originX + entrance, y + 1, land.originZ + k]);
+  }
+  if (!roads.length || Math.abs(roads.at(-1)![1] - floor) > 1) return "entrance";
+  const occupied = new Set(blocks.map(b => String(b.position)));
+  let edge = 0;
+  for (const [dx, dz] of [[1, 0], [0, 1]]) {
+    for (let k = dx ? 0 : 1; k < CELL_SIZE; k++) {
+      const x = k * dx, z = k * dz, y = ground(x, z);
+      if (y === undefined || occupied.has(String([land.originX + x, y + 1, land.originZ + z])) ||
+          !clear(x, z, y + 1, y + 2) || !fill(x, z, y + 1, street)) continue;
       roads.push([land.originX + x, y + 1, land.originZ + z]);
+      edge++;
     }
   }
-  if (Math.abs(roads.at(-1)![1] - floor) > 1) return;
+  if (edge < CELL_SIZE) return "street";
   const lamp = ground(2,2);
-  if (lamp === undefined || !fill(2,2,lamp + 1,street)) return;
-  blocks.push({ position: [land.originX + 2, lamp + 2, land.originZ + 2], state: light });
-  for (const { position } of blocks) {
-    const before = land.materialAt(...position);
-    if (!before || !/^minecraft:(air|short_grass|fern|dandelion|poppy)$/.test(before)) return;
+  if (lamp !== undefined && clear(2, 2, lamp + 1, lamp + 3) && !occupied.has(String([land.originX + 2, lamp + 1, land.originZ + 2]))) {
+    if (!roads.some(r => r[0] === land.originX + 2 && r[2] === land.originZ + 2)) fill(2, 2, lamp + 1, street);
+    blocks.push({ position: [land.originX + 2, lamp + 2, land.originZ + 2], state: light });
   }
+  for (const { position } of blocks) if (!free(land.materialAt(...position))) return "occupied";
   return PhysicalProjectSchema.parse({ version: 1, id: randomUUID(), schematic: plan.id, purpose: selection.purpose,
     mode, i, j, origin, blocks, roads });
 }

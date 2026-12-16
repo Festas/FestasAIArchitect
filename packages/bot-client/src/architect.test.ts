@@ -225,3 +225,35 @@ test("bridge failures map to fixed, credential-free categories", () => {
   assert.equal(bridgeErrorCategory(wrap("Redis authentication failed")), "auth");
   assert.equal(bridgeErrorCategory(wrap("Redis error: NOPERM")), "acl");
 });
+
+test("survival site fitting clears soft forest vegetation, avoids trunks and reports a rejection reason", async () => {
+  const { siteProject } = await import("./project-site.js");
+  const { world, get } = flatWorld();
+  const [x0, z0] = cellOrigin(3, 3);
+  for (let x = x0; x < x0 + CELL_SIZE; x++) for (let z = z0; z < z0 + CELL_SIZE; z++) {
+    world.set(`${x},65,${z}`, (x + z) % 3 ? "minecraft:tall_grass" : "minecraft:leaf_litter");
+  }
+  for (let y = 65; y <= 69; y++) world.set(`${x0 + 9},${y},${z0 + 9}`, "minecraft:oak_log");
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) world.set(`${x0 + 9 + dx},70,${z0 + 9 + dz}`, "minecraft:oak_leaves");
+  world.set(`${x0 + 4},65,${z0}`, "minecraft:oak_log");
+  const wall = "minecraft:oak_planks", accent = "minecraft:cobblestone";
+  const blocks = [];
+  for (let x = 0; x < 5; x++) for (let z = 0; z < 5; z++) {
+    blocks.push({ position: [x, 0, z] as [number, number, number], state: accent });
+    if (x === 0 || z === 0 || x === 4 || z === 4) for (let y = 1; y <= 2; y++)
+      blocks.push({ position: [x, y, z] as [number, number, number], state: wall });
+  }
+  const plan = { id: "generated-test", blocks, width: 5, depth: 5, billOfMaterials: {}, variant: "v" };
+  const selection = { era: "PIONEER_CAMP" as const, district: "camp", purpose: "starter_depot", palette: [accent, wall], avoid: [] };
+  const charter = { eraPalettes: { PIONEER_CAMP: { primary: [wall], accent: [accent], road: accent, light: "minecraft:torch" } } } as never;
+  const reasons: string[] = [];
+  const job = siteProject(survey(get, 3, 3), plan, selection, charter, "AUTONOMOUS_SURVIVAL", 3, 3, r => reasons.push(r));
+  assert.ok(job, `forest cell must be buildable (${reasons.join()})`);
+  assert.ok(job.blocks.every(({ position: [x, y, z] }) => get(x, y, z) !== "minecraft:oak_log"));
+  assert.ok(job.blocks.some(({ position: [x, y, z] }) => get(x, y, z) === "minecraft:tall_grass"));
+  assert.equal(new Set(job.blocks.map(b => String(b.position))).size, job.blocks.length);
+  assert.ok(job.roads.length >= CELL_SIZE);
+  for (let x = x0; x < x0 + CELL_SIZE; x++) for (let z = z0; z < z0 + CELL_SIZE; z++) world.set(`${x},65,${z}`, "minecraft:oak_log");
+  assert.equal(siteProject(survey(get, 3, 3), plan, selection, charter, "AUTONOMOUS_SURVIVAL", 3, 3, r => reasons.push(r)), undefined);
+  assert.ok(reasons.length === 1);
+});
