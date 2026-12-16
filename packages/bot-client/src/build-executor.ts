@@ -22,7 +22,7 @@ const LEASE_RENEW_MS = 10_000;
 const APPROVAL_MAX_AGE_MS = 15 * 60_000;
 const ACTION_CONFIRM_TIMEOUT_MS = 5_000;
 const ACTION_CONFIRM_POLL_MS = 100;
-const ACTION_DELAY_MS = 250;
+const ACTION_DELAY_MS = 1_000;
 type Block = NonNullable<ReturnType<Bot["blockAt"]>>;
 const pathfinderModule = createRequire(import.meta.url)("mineflayer-pathfinder") as typeof import("mineflayer-pathfinder");
 const { goals, Movements, pathfinder } = pathfinderModule;
@@ -45,7 +45,8 @@ export interface ExecutorWorldReader {
 export interface PhysicalExecutorActions {
   configure(
     job: TestExecutorJob,
-    validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void>
+    validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void>,
+    assertLease: () => void
   ): void;
   inventory(): Promise<Record<string, number>>;
   assertSurvival(): void;
@@ -78,6 +79,7 @@ export interface BuildExecutorOptions {
 export class BuildExecutor {
   private readonly owner = randomUUID();
   private readonly now: () => Date;
+  private activeApprovalExpiresAt = Number.MAX_SAFE_INTEGER;
 
   constructor(private readonly options: BuildExecutorOptions) {
     this.now = options.now ?? (() => new Date());
@@ -89,6 +91,7 @@ export class BuildExecutor {
     this.assertApproved(job, approval);
     const planJson = JSON.stringify(job);
     const nowMs = this.now().getTime();
+    const approvalExpiresAt = Date.parse(approval.expiresAt);
     let lease = this.options.database.acquireExecutorLease(this.owner, nowMs, LEASE_TTL_MS);
     if (!lease) throw new Error("Another executor holds the active lease");
     try {
@@ -98,8 +101,13 @@ export class BuildExecutor {
       throw error;
     }
 
+    this.activeApprovalExpiresAt = approvalExpiresAt;
     let leaseLost = false;
     const heartbeat = setInterval(() => {
+      if (this.now().getTime() >= approvalExpiresAt) {
+        leaseLost = true;
+        return;
+      }
       const renewed = this.options.database.renewExecutorLease(lease!, this.now().getTime(), LEASE_TTL_MS);
       if (!renewed) {
         leaseLost = true;
@@ -122,7 +130,7 @@ export class BuildExecutor {
         }
         await this.options.world.checkPath(job, checked);
         this.assertLease(lease!, leaseLost);
-      });
+      }, () => this.assertLease(lease!, leaseLost));
       await this.reconcileBeforeResume(job, lease, () => leaseLost);
       await this.ensureMaterials(job, lease, () => leaseLost);
       for (const operation of job.operations) {
@@ -170,6 +178,7 @@ export class BuildExecutor {
             job.jobId, operation.sequence, "intent", current.state, lease, this.now()
           );
           await this.options.actions.prepareTool(operation.position, operation.desiredAfter);
+          this.assertLease(lease, leaseLost);
           await this.options.actions.place(operation.position, support, operation.desiredAfter);
         } else {
           await this.options.actions.navigate(operation.position);
@@ -189,6 +198,7 @@ export class BuildExecutor {
             job.jobId, operation.sequence, "intent", current.state, lease, this.now()
           );
           await this.options.actions.prepareTool(operation.position, operation.expectedBefore);
+          this.assertLease(lease, leaseLost);
           await this.options.actions.removeScaffold(operation.position);
         }
 
@@ -210,6 +220,7 @@ export class BuildExecutor {
     } finally {
       clearInterval(heartbeat);
       this.options.database.releaseExecutorLease(lease, this.now().getTime());
+      this.activeApprovalExpiresAt = Number.MAX_SAFE_INTEGER;
     }
   }
 
@@ -235,6 +246,9 @@ export class BuildExecutor {
   }
 
   private assertLease(lease: ExecutorLease, leaseLost: boolean): void {
+    if (this.now().getTime() >= this.activeApprovalExpiresAt) {
+      throw new Error("Test executor approval expired; execution stopped");
+    }
     if (leaseLost || !this.options.database.isExecutorLeaseValid(lease, this.now().getTime())) {
       throw new Error("Executor lease was lost; execution stopped");
     }
@@ -289,12 +303,14 @@ export class BuildExecutor {
     lease: ExecutorLease,
     isLeaseLost: () => boolean
   ): Promise<void> {
-    const required = { ...job.materials };
+    const required: Record<string, number> = {};
     for (const operation of job.operations) {
-      if (operation.purpose === "scaffold_removal" ||
-          this.options.database.getExecutorOperation(job.jobId, operation.sequence)?.state !== "confirmed") continue;
+      if (operation.purpose === "scaffold_removal") continue;
+      const state = this.options.database.getExecutorOperation(job.jobId, operation.sequence)?.state;
+      if (state === undefined) throw new Error("Executor checkpoint is missing");
+      if (state === "confirmed") continue;
       const { item, count } = materialForState(operation.desiredAfter);
-      required[item] = Math.max(0, (required[item] ?? 0) - count);
+      required[item] = (required[item] ?? 0) + count;
     }
     let inventory = await this.options.actions.inventory();
     const missing = () => Object.fromEntries(Object.entries(required)
@@ -403,6 +419,9 @@ export class PaperBridgeWorldReader implements ExecutorWorldReader {
     const volume = await this.bridge.getSnapshot(volumeResponse.snapshotKey, VolumeSnapshotSchema);
     const index = volume.indices[0];
     const state = index === undefined ? undefined : volume.palette[index];
+    const capturedAtMs = this.now();
+    const claimAgeMs = capturedAtMs - Date.parse(claims.capturedAt);
+    const volumeAgeMs = capturedAtMs - Date.parse(volume.capturedAt);
     if (!state || claims.bounds.world !== job.world || volume.bounds.world !== job.world ||
         claims.claimRevision !== job.claimRevision || volume.claimRevision !== job.claimRevision ||
         !samePosition(claims.bounds.min, claimBounds.min) || !samePosition(claims.bounds.max, claimBounds.max) ||
@@ -411,7 +430,7 @@ export class PaperBridgeWorldReader implements ExecutorWorldReader {
         !samePosition(volume.bounds.min, position) || !samePosition(volume.bounds.max, position)) {
       throw new Error("Server snapshot is stale or does not match the approved job");
     }
-    if (this.now() - Date.parse(claims.capturedAt) > 5_000 || this.now() - Date.parse(volume.capturedAt) > 5_000) {
+    if (claimAgeMs < 0 || claimAgeMs > 5_000 || volumeAgeMs < 0 || volumeAgeMs > 5_000) {
       throw new Error("Server snapshot is stale");
     }
     return {
@@ -448,9 +467,10 @@ export class PaperBridgeWorldReader implements ExecutorWorldReader {
     });
     if (response.status !== "ok") throw new Error("Server navigation claim check did not succeed");
     const claims = await this.bridge.getSnapshot(response.snapshotKey, TerrainSnapshotSchema);
+    const claimAgeMs = this.now() - Date.parse(claims.capturedAt);
     if (claims.claimRevision !== job.claimRevision || claims.bounds.world !== job.world ||
         !samePosition(claims.bounds.min, claimBounds.min) || !samePosition(claims.bounds.max, claimBounds.max) ||
-        this.now() - Date.parse(claims.capturedAt) > 5_000) {
+        claimAgeMs < 0 || claimAgeMs > 5_000) {
       throw new Error("Navigation claim snapshot is stale or does not match the approved job");
     }
     for (const [x, , z] of positions) {
@@ -484,13 +504,18 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
   private validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void> = async () => {
     throw new Error("Navigation is not configured for an approved test job");
   };
+  private assertLease: () => void = () => {
+    throw new Error("Executor lease is not configured");
+  };
 
   constructor(private readonly bot: Bot) {
     pathfinder(bot);
     this.movements = new Movements(bot);
     this.movements.canDig = false;
+    this.movements.canOpenDoors = false;
     this.movements.allow1by1towers = false;
     this.movements.allowParkour = false;
+    this.movements.allowSprinting = false;
     this.movements.maxDropDown = 1;
     this.movements.placeCost = Number.POSITIVE_INFINITY;
     this.movements.scafoldingBlocks = [];
@@ -499,9 +524,11 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
 
   configure(
     job: TestExecutorJob,
-    validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void>
+    validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void>,
+    assertLease: () => void
   ): void {
     this.validatePath = validatePath;
+    this.assertLease = assertLease;
     const [minX, minY, minZ] = job.bounds.min;
     const [maxX, maxY, maxZ] = job.bounds.max;
     this.movements.exclusionAreasStep = [block => {
@@ -517,6 +544,7 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
   }
 
   async inventory(): Promise<Record<string, number>> {
+    this.assertLease();
     const contents: Record<string, number> = {};
     for (const item of this.bot.inventory.items()) {
       const name = `minecraft:${item.name}`;
@@ -526,6 +554,7 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
   }
 
   async navigate(position: readonly [number, number, number]): Promise<void> {
+    this.assertLease();
     this.assertSurvival();
     this.bot.pathfinder.setMovements(this.movements);
     const goal = new goals.GoalNear(position[0], position[1], position[2], 3);
@@ -552,6 +581,13 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
               last = current.clone();
               lastProgressAt = Date.now();
             }
+            try {
+              this.assertLease();
+            } catch (error) {
+              this.bot.pathfinder.stop();
+              reject(error);
+              return;
+            }
             if (Date.now() - lastProgressAt > 10_000) {
               this.bot.pathfinder.stop();
               reject(new Error("Physical navigation is stuck"));
@@ -573,6 +609,7 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
   }
 
   async withdraw(depot: readonly [number, number, number], materials: Record<string, number>): Promise<void> {
+    this.assertLease();
     this.assertSurvival();
     const chestBlock = this.blockAt(depot);
     if (!chestBlock || !["chest", "barrel"].includes(chestBlock.name)) {
@@ -581,6 +618,7 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
     const chest = await this.bot.openChest(chestBlock);
     try {
       for (const [name, count] of Object.entries(materials)) {
+        this.assertLease();
         const item = this.bot.registry.itemsByName[name.slice("minecraft:".length)];
         if (!item) throw new Error("Required depot item is not in the pinned Minecraft registry");
         await chest.withdraw(item.id, null, count);
@@ -591,6 +629,7 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
   }
 
   async prepareTool(position: readonly [number, number, number], state: string): Promise<void> {
+    this.assertLease();
     this.assertSurvival();
     const name = state.split("[", 1)[0]!.slice("minecraft:".length);
     const block = this.blockAt(position);
@@ -612,10 +651,13 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
     support: readonly [number, number, number],
     state: string
   ): Promise<void> {
+    this.assertLease();
     this.assertSurvival();
     const itemName = state.split("[", 1)[0]!.slice("minecraft:".length);
     const item = this.bot.inventory.items().find(entry => entry.name === inventoryItemName(itemName));
     if (!item) throw new Error(`Missing physical inventory item ${itemName}`);
+    const doubleSlab = itemName.endsWith("_slab") && state.includes("type=double");
+    if (doubleSlab && item.count < 2) throw new Error("Double slab placement requires two physical slab items");
     const reference = this.blockAt(support);
     if (!reference) throw new Error("Placement support is unavailable");
     await this.bot.equip(item, "hand");
@@ -623,9 +665,17 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
       position[0] - support[0], position[1] - support[1], position[2] - support[2]
     );
     await this.bot.placeBlock(reference, face);
+    if (doubleSlab) {
+      await this.bot.waitForTicks(2);
+      this.assertLease();
+      const placed = this.blockAt(position);
+      if (!placed || placed.name !== itemName) throw new Error("First slab placement was not observed");
+      await this.bot.activateBlock(placed, face);
+    }
   }
 
   async removeScaffold(position: readonly [number, number, number]): Promise<void> {
+    this.assertLease();
     this.assertSurvival();
     const scaffold = this.blockAt(position);
     if (!scaffold || scaffold.name !== "scaffolding") throw new Error("Tracked scaffold is unavailable");

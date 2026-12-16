@@ -2,6 +2,8 @@ import { z } from "zod";
 import { SnapshotBoundsSchema } from "./paper-bridge.js";
 import { blockStateSchema, positionSchema } from "./blueprints.js";
 
+export const MAX_TEST_EXECUTOR_OPERATIONS = 256;
+
 const uuid = z.uuid();
 const timestamp = z.iso.datetime({ offset: true });
 const planHash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -99,7 +101,7 @@ export const TestExecutorJobSchema = z.strictObject({
     materials => Object.keys(materials).length <= 256,
     "Too many executor materials"
   ),
-  operations: z.array(executorOperationSchema).min(1).max(65_536)
+  operations: z.array(executorOperationSchema).min(1).max(MAX_TEST_EXECUTOR_OPERATIONS)
 }).strict().superRefine((job, context) => {
   if (job.world !== job.bounds.world) {
     context.addIssue({ code: "custom", message: "Job world must match its bounded world", path: ["world"] });
@@ -201,13 +203,14 @@ export const TestExecutorJobSchema = z.strictObject({
     } catch (error) {
       context.addIssue({ code: "custom", message: error instanceof Error ? error.message : String(error), path: ["materials", item] });
     }
-    if (!Number.isSafeInteger(count) || count <= 0) {
-      context.addIssue({ code: "custom", message: "Material count must be a positive safe integer", path: ["materials", item] });
+    const expectedCount = requiredMaterials.get(item);
+    if (!Number.isSafeInteger(count) || count <= 0 || count !== expectedCount) {
+      context.addIssue({ code: "custom", message: "Materials must exactly match all placement operations", path: ["materials", item] });
     }
   }
   for (const [item, count] of requiredMaterials) {
-    if ((job.materials[item] ?? 0) < count) {
-      context.addIssue({ code: "custom", message: "Declared materials do not cover all placement operations", path: ["materials", item] });
+    if (job.materials[item] !== count) {
+      context.addIssue({ code: "custom", message: "Declared materials do not exactly cover placement operations", path: ["materials", item] });
     }
   }
 });

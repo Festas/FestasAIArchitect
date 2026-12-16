@@ -37,6 +37,7 @@ export interface ExecutorLease {
 }
 
 export type ExecutorOperationState = "pending" | "intent" | "confirmed" | "conflict";
+const MAX_EXECUTOR_LEASE_TTL_MS = 30_000;
 
 export class BotDatabase {
   private readonly db: DatabaseSync;
@@ -299,21 +300,17 @@ export class BotDatabase {
   }
 
   acquireExecutorLease(owner: string, nowMs: number, ttlMs: number): ExecutorLease | undefined {
-    if (!owner || !Number.isSafeInteger(nowMs) || !Number.isSafeInteger(ttlMs) || ttlMs < 1) return undefined;
+    if (!owner || owner.length > 128 || !Number.isSafeInteger(nowMs) ||
+        !Number.isSafeInteger(ttlMs) || ttlMs < 1 || ttlMs > MAX_EXECUTOR_LEASE_TTL_MS ||
+        !Number.isSafeInteger(nowMs + ttlMs)) return undefined;
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const current = this.db.prepare(
         "SELECT owner, fencing_token, expires_at_ms FROM executor_lease WHERE id = 1"
       ).get() as { owner: string; fencing_token: number; expires_at_ms: number } | undefined;
-      if (current && current.expires_at_ms > nowMs && current.owner !== owner) {
+      if (current && current.expires_at_ms > nowMs) {
         this.db.exec("ROLLBACK");
         return undefined;
-      }
-      if (current?.owner === owner && current.expires_at_ms > nowMs) {
-        const expiresAtMs = nowMs + ttlMs;
-        this.db.prepare("UPDATE executor_lease SET expires_at_ms = ? WHERE id = 1").run(expiresAtMs);
-        this.db.exec("COMMIT");
-        return { owner, fencingToken: current.fencing_token, expiresAtMs };
       }
       const fence = this.db.prepare("SELECT token FROM executor_fence WHERE id = 1").get() as { token: number };
       const fencingToken = fence.token + 1;
@@ -335,7 +332,8 @@ export class BotDatabase {
   }
 
   renewExecutorLease(lease: ExecutorLease, nowMs: number, ttlMs: number): ExecutorLease | undefined {
-    if (!Number.isSafeInteger(nowMs) || !Number.isSafeInteger(ttlMs) || ttlMs < 1) return undefined;
+    if (!Number.isSafeInteger(nowMs) || !Number.isSafeInteger(ttlMs) ||
+        ttlMs < 1 || ttlMs > MAX_EXECUTOR_LEASE_TTL_MS || !Number.isSafeInteger(nowMs + ttlMs)) return undefined;
     const expiresAtMs = nowMs + ttlMs;
     const result = this.db.prepare(`
       UPDATE executor_lease SET expires_at_ms = ?
@@ -367,8 +365,9 @@ export class BotDatabase {
         { plan_json: string } | undefined;
       if (existing && existing.plan_json !== planJson) throw new Error("Persisted executor job does not match the approved plan");
       this.db.prepare(`
-        INSERT OR IGNORE INTO executor_jobs (job_id, plan_json, state, created_at, updated_at)
+        INSERT INTO executor_jobs (job_id, plan_json, state, created_at, updated_at)
         VALUES (?, ?, 'executing', ?, ?)
+        ON CONFLICT(job_id) DO UPDATE SET state = 'executing', updated_at = excluded.updated_at
       `).run(jobId, planJson, now.toISOString(), now.toISOString());
       const insert = this.db.prepare(`
         INSERT OR IGNORE INTO executor_operations (job_id, sequence, state, updated_at)

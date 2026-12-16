@@ -70,7 +70,9 @@ class FakeActions implements PhysicalExecutorActions {
   reachableDepot = true;
   mode: "survival" | "creative" = "survival";
   onNavigate?: () => void;
+  onDelay?: () => void;
   validatePath?: (positions: readonly (readonly [number, number, number])[]) => Promise<void>;
+  assertLease?: () => void;
   failPlace: "before" | "after" | undefined;
 
   constructor(private readonly world: FakeWorld) {}
@@ -81,17 +83,21 @@ class FakeActions implements PhysicalExecutorActions {
 
   configure(
     _job: TestExecutorJob,
-    validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void>
+    validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void>,
+    assertLease: () => void
   ): void {
     this.validatePath = validatePath;
+    this.assertLease = assertLease;
   }
 
   async inventory(): Promise<Record<string, number>> {
+    this.assertLease?.();
     return { ...this.inventoryItems };
   }
 
   async navigate(position: readonly [number, number, number]): Promise<void> {
     this.onNavigate?.();
+    this.assertLease?.();
     await this.validatePath?.([position]);
   }
 
@@ -130,7 +136,9 @@ class FakeActions implements PhysicalExecutorActions {
     this.world.set(position, "minecraft:air");
   }
 
-  async delay(): Promise<void> {}
+  async delay(): Promise<void> {
+    this.onDelay?.();
+  }
 }
 
 function isFakeSolid(state: string): boolean {
@@ -255,7 +263,24 @@ test("requires explicit test approval and rejects forbidden block operations", a
       unauthorizedExecutor(database, world, actions).execute(forbidden, approvalFor(job)),
       /not allowed/
     );
+    const overdeclared = { ...job, materials: { "minecraft:oak_planks": 100 } };
+    assert.throws(() => TestExecutorJobSchema.parse(overdeclared), /exactly match/);
     assert.deepEqual(actions.placed, []);
+  } finally {
+    database.close();
+  }
+});
+
+test("fencing leases reject concurrent acquisitions and advance after expiry", () => {
+  const database = new BotDatabase(":memory:");
+  try {
+    const first = database.acquireExecutorLease("executor", 100, 30_000);
+    assert.ok(first);
+    assert.equal(database.acquireExecutorLease("executor", 101, 30_000), undefined);
+    database.releaseExecutorLease(first, 102);
+    const second = database.acquireExecutorLease("executor", 103, 30_000);
+    assert.ok(second);
+    assert.ok(second.fencingToken > first.fencingToken);
   } finally {
     database.close();
   }
@@ -316,6 +341,26 @@ test("lease loss stops movement before a block action", async () => {
       /lease was lost/
     );
     assert.deepEqual(actions.placed, []);
+  } finally {
+    database.close();
+  }
+});
+
+test("expired approval stops after checkpointing the confirmed operation", async () => {
+  const world = new FakeWorld();
+  const actions = new FakeActions(world);
+  const database = new BotDatabase(":memory:");
+  const job = createJob();
+  let now = fixedNow;
+  actions.onDelay = () => { now = new Date(fixedNow.getTime() + 61_000); };
+  try {
+    await assert.rejects(
+      createExecutor(database, world, actions, job, () => now).execute(job, approvalFor(job)),
+      /approval expired/
+    );
+    assert.equal(world.state([3, 61, 3]), "minecraft:oak_planks");
+    assert.equal(database.getExecutorOperation(job.jobId, 0)?.state, "confirmed");
+    assert.equal(actions.placed.length, 1);
   } finally {
     database.close();
   }
