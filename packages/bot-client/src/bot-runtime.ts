@@ -5,10 +5,16 @@ import { BotDatabase } from "./database.js";
 import { GeminiProvider } from "./gemini-provider.js";
 import { reconnectDelayMs } from "./reconnect.js";
 import { createServerRouteController } from "./server-routing.js";
+import {
+  createBotPresenceController,
+  createMineflayerPresenceNavigation,
+  type BotPresenceNavigation
+} from "./bot-presence.js";
 
 interface BotRuntimeDependencies {
   createBot?: (options: BotOptions) => Bot;
   reconnectDelayMs?: typeof reconnectDelayMs;
+  createPresenceNavigation?: (bot: Bot) => BotPresenceNavigation;
 }
 
 const ROUTE_VERIFICATION_TIMEOUT_MS = 15_000;
@@ -68,6 +74,25 @@ export function startBotClient(
 
     let reconnectScheduled = false;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let presenceNavigation: BotPresenceNavigation;
+    try {
+      presenceNavigation = (dependencies.createPresenceNavigation ?? createMineflayerPresenceNavigation)(currentBot);
+    } catch {
+      console.warn("Presence navigation is unavailable");
+      presenceNavigation = {
+        isInWater: () => false,
+        findSafeDryBlock: async () => false,
+        visitJobSite: async () => false,
+        lookAtJob: async () => {},
+        stop: () => {}
+      };
+    }
+    const presence = createBotPresenceController({
+      targetServer: config.targetServer,
+      getActiveJob: () => db.getActiveExecutorJob(),
+      navigation: presenceNavigation,
+      sendStatus: (message) => currentBot.chat(message)
+    });
     const routing = createServerRouteController({
       targetServer: config.targetServer,
       command: config.joinServerCommand,
@@ -75,7 +100,10 @@ export function startBotClient(
       retryDelayMs: config.switchCooldownMs,
       verificationTimeoutMs: ROUTE_VERIFICATION_TIMEOUT_MS,
       sendCommand: (command) => currentBot.chat(command),
-      onConfirmed: () => console.info(`Proxy routing confirmed for target ${config.targetServer}`),
+      onConfirmed: () => {
+        console.info(`Proxy routing confirmed for target ${config.targetServer}`);
+        presence.start();
+      },
       onUnconfirmed: () => console.warn(`Proxy routing was not confirmed for target ${config.targetServer}`)
     });
 
@@ -89,6 +117,7 @@ export function startBotClient(
     const clearConnectionTimers = (): void => {
       setFloating(false);
       routing.stop();
+      presence.stop();
       if (idleTimer) clearTimeout(idleTimer);
     };
     clearTimersForCurrentConnection = clearConnectionTimers;
@@ -135,7 +164,7 @@ export function startBotClient(
     currentBot.on("physicsTick", () => {
       if (stopping || reconnectScheduled) return;
       const entity = currentBot.entity;
-      setFloating(currentBot.game?.gameMode === "survival" && !!entity &&
+      setFloating(!presence.isNavigating() && currentBot.game?.gameMode === "survival" && !!entity &&
         "isInWater" in entity && entity.isInWater === true);
     });
     currentBot.on("death", () => {
@@ -150,6 +179,12 @@ export function startBotClient(
       attempt = 0;
       scheduleIdleLook();
       routing.onSpawn();
+    });
+
+    currentBot.on("respawn", () => {
+      if (stopping || reconnectScheduled) return;
+      routing.onRespawn();
+      presence.onRespawn();
     });
 
     currentBot.on("messagestr", (message, position) => routing.onMessage(message, position));
