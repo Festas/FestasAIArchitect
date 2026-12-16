@@ -5,7 +5,10 @@ import { SnapshotBoundsSchema, type Position, type SnapshotBounds } from "@festa
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
 import type { BotDatabase } from "./database.js";
 import { CLEARABLE, FOUNDATION_GROUND as ground } from "./project-site.js";
-import { add, check, ClaimUnavailable, coords, DigFailure, inside, SightUnavailable, sides, SurvivalActions, Unreachable, up } from "./survival-actions.js";
+import {
+  add, check, ClaimUnavailable, coords, DigFailure, EquipmentUnavailable, inside, InteractionExpired, SightUnavailable,
+  sides, SurvivalActions, SurvivalInactive, Unreachable, up
+} from "./survival-actions.js";
 
 type Job = {
   id: string; purpose: string; blocks: { position: Position; state: string }[];
@@ -148,7 +151,9 @@ export class SurvivalQueue extends SurvivalActions {
 
   private report(error: unknown) {
     const reason = error instanceof SightUnavailable ? "sight" : error instanceof Unreachable ? "unreachable" :
-      error instanceof ClaimUnavailable ? "claim" : error instanceof DigFailure ? "dig" : "precondition";
+      error instanceof ClaimUnavailable ? "claim" : error instanceof DigFailure ? "dig" :
+      error instanceof EquipmentUnavailable ? "equip" : error instanceof InteractionExpired ? "timeout" :
+      error instanceof SurvivalInactive ? "inactive" : "precondition";
     console.warn(`Architect survival ${this.phase}-${reason}`);
   }
 
