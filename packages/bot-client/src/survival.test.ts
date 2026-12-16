@@ -692,3 +692,31 @@ test("quarry checks the floor and neighbours before disturbing a terrace and per
   assert.deepEqual(actions, ["dig"]);
   assert.equal(JSON.parse(db.getArchitectMeta("survival:v1")!).quarries[0].cursor, 1);
 });
+
+test("the quarry survey uses a compact terraced parcel when the terrain has no wide flat footprint", async () => {
+  const { bot, db, queue, actions } = setup();
+  const dug = new Set<string>();
+  const key = ({x,y,z}: {x: number; y: number; z: number}) => `${x},${y},${z}`;
+  Object.assign(bot, {
+    inventory: { items: () => [{ name: "wooden_pickaxe", count: 1 }] },
+    blockAt: (position: Parameters<Bot["blockAt"]>[0]) => {
+      const {x,y,z} = position;
+      const cliffTop = x >= 4 && x <= 8 && Math.abs(z) <= 2 ? 64 : (x + z) % 2 === 0 ? 63 : 61;
+      const name = dug.has(key(position)) || y > cliffTop ? "air" : y === cliffTop ? "grass_block" : "stone";
+      return { name, position, diggable: true, boundingBox: "block" };
+    },
+    dig: async ({ position }: { position: Parameters<Bot["blockAt"]>[0] }) => {
+      actions.push("dig"); dug.add(key(position));
+    }
+  });
+  const project = { ...job, mode: "AUTONOMOUS_SURVIVAL" as const, blocks: [
+    { position: [0,64,0] as Position, state: "minecraft:cobblestone" }
+  ] };
+  assert.equal(await queue(false).tick(project), "blocked");
+  assert.equal(await queue().tick(project), "pending");
+  const { parcel, cursor } = JSON.parse(db.getArchitectMeta("survival:v1")!).quarries[0];
+  assert.deepEqual(parcel.min, [4,62,-2]);
+  assert.deepEqual(parcel.max, [8,64,2]);
+  assert.equal(cursor, 1);
+  assert.deepEqual(actions, ["dig"]);
+});
