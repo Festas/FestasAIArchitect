@@ -180,7 +180,7 @@ export class SurvivalActions {
     }
   }
 
-  protected async reach(p: Position, target = p, mode: "use" | "dig" | "clear" = "use") {
+  protected async reach(p: Position, target = p, mode: "use" | "dig" | "clear" = "use", approachOccluded = false) {
     this.live();
     const center = this.vector(p).offset(.5, .5, .5);
     const unobstructed = (eye: typeof center) => {
@@ -199,18 +199,26 @@ export class SurvivalActions {
     };
     if (!visible()) {
       const candidates = [];
-      let blockedSight = false;
+      const occluded: Position[] = [];
       for (let dy = -5; dy <= 1; dy++) for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
         if (mode === "use" && dx === 0 && dz === 0) continue;
         const feet = add(target, [dx, dy, dz]);
         const eye = this.vector(feet).offset(.5, 1.6, .5);
         if (eye.distanceTo(center) <= 4.2 && this.canStand(feet)) {
           if (unobstructed(eye) || mode !== "use" && this.digFace(p, eye)) candidates.push(new goals.GoalBlock(...feet));
-          else blockedSight = true;
+          else occluded.push(feet);
         }
       }
-      if (!candidates.length) throw blockedSight ? new SightUnavailable() : new Unreachable();
-      await this.walk(new goals.GoalCompositeAny(candidates));
+      if (candidates.length) await this.walk(new goals.GoalCompositeAny(candidates));
+      else if (occluded.length) {
+        const here = this.bot.entity.position;
+        if (approachOccluded && here.offset(0, 1.6, 0).distanceTo(center) > 4.3) {
+          // Reach a legal vantage before deciding which actual block occludes the trunk.
+          const distance = (point: Position) => here.distanceTo(this.vector(point).offset(.5, 0, .5));
+          occluded.sort((a,b) => distance(a) - distance(b));
+          await this.stand(occluded[0]);
+        } else throw new SightUnavailable();
+      } else throw new Unreachable();
     }
     await this.permit(p);
     if (!visible()) throw new SightUnavailable();
@@ -231,9 +239,9 @@ export class SurvivalActions {
     check(this.bot.heldItem?.name === name);
   }
 
-  protected async dig(p: Position, expected: string, tool?: string, safe?: () => boolean) {
+  protected async dig(p: Position, expected: string, tool?: string, safe?: () => boolean, approachOccluded = false) {
     if (tool) await this.equip(tool);
-    const b = await this.reach(p, p, CLEARABLE.has(expected) ? "clear" : "dig");
+    const b = await this.reach(p, p, CLEARABLE.has(expected) ? "clear" : "dig", approachOccluded);
     try {
       check(b.name === expected && b.diggable && this.bot.canDigBlock(b) && (!tool || this.bot.heldItem?.name === tool));
       if (expected.endsWith("_leaves")) check(b.getProperties().persistent === false);

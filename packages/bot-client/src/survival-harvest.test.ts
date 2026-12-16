@@ -107,10 +107,10 @@ test("harvest digs the visible log face when the center sight probe rejects it",
 });
 
 test("harvest clears only the natural grove leaf blocking the ray and rechecks its claim", async () => {
-  for (const allowLeaf of [false, true]) {
+  for (const [allowLeaf, start] of [[false, 6.5], [true, 6.5], [true, .5]] as const) {
     const f = fixture(async p => allowLeaf || p[0] !== 7);
     f.tree(8, 0);
-    f.bot.entity.position = new Vec3(6.5, 65, .5);
+    f.bot.entity.position = new Vec3(start, 65, .5);
     f.bot.canSeeBlock = () => false;
     for (const [x,z] of [[7,0], [9,0], [8,1], [8,-1]]) {
       for (let y = 65; y <= 66; y++) f.put(x, y, z, "oak_leaves");
