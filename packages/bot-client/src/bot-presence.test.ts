@@ -59,12 +59,14 @@ test("presence finds a bounded dry route before visiting and looking at an activ
 test("presence stops when no safe dry block exists in the shore-search radius", async () => {
   const calls: string[] = [];
   const messages: string[] = [];
+  let rescues = 0;
   const navigation = fakeNavigation({ inWater: true, shoreFound: false, siteFound: true, calls });
   const presence = createBotPresenceController({
     targetServer: "survival",
     getActiveJob: () => job,
     navigation,
-    sendStatus: message => messages.push(message)
+    sendStatus: message => messages.push(message),
+    sendRescueCommand: () => { rescues += 1; }
   });
 
   presence.start();
@@ -72,6 +74,10 @@ test("presence stops when no safe dry block exists in the shore-search radius", 
 
   assert.deepEqual(calls, ["shore:24"]);
   assert.deepEqual(messages, []);
+  assert.equal(rescues, 1);
+  presence.onRespawn();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(rescues, 1, "spawn rescue is sent at most once per connection");
   presence.stop();
 });
 

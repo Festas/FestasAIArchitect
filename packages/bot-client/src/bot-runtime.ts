@@ -98,7 +98,8 @@ export function startBotClient(
       targetServer: config.targetServer,
       getActiveJob: () => db.getActiveExecutorJob(),
       navigation: lazyNavigation,
-      sendStatus: (message) => currentBot.chat(message)
+      sendStatus: (message) => currentBot.chat(message),
+      sendRescueCommand: () => currentBot.chat("/spawn")
     });
     const routing = createServerRouteController({
       targetServer: config.targetServer,
