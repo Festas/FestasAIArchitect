@@ -558,6 +558,27 @@ export class SurvivalQueue extends SurvivalActions {
     return this.bot.inventory.items().find(i => new RegExp(`^(wooden|stone|iron|diamond|netherite)_${kind}$`).test(i.name))?.name;
   }
 
+  private quarrySite(): SnapshotBounds | undefined {
+    for (const [radius, layers] of [[7,6], [3,3], [2,2]]) {
+      let surveyed = 0;
+      for (const [x, y, z] of this.sites(radius, radius === 7 ? quarrySurface : mineable)) {
+        if (++surveyed > 96) break;
+        if (y - layers < this.bounds.min[1]) continue;
+        const parcel: SnapshotBounds = {
+          world: this.bounds.world, min: [x-radius, y-layers, z-radius], max: [x+radius, y, z+radius]
+        };
+        const surface = planQuarryTerraces(parcel, this.bounds).filter(p => p[1] === y);
+        const valid = surface.every(p => {
+          const top = this.at(up(p));
+          return mineable.has(this.name(p) ?? "") && mineable.has(this.name(up(p,-1)) ?? "") &&
+            top && (top.name === "air" || plants.has(top.name) &&
+              (!top.name.endsWith("_leaves") || top.getProperties().persistent === false));
+        });
+        if (valid && sides.every(s => mineable.has(this.name(add(surface[0], s)) ?? ""))) return parcel;
+      }
+    }
+  }
+
   private async mine() {
     const pick = this.tool("pickaxe");
     this.phase = "quarry-tool";
@@ -567,27 +588,19 @@ export class SurvivalQueue extends SurvivalActions {
     this.phase = "quarry-survey";
     if (!quarry || quarry.cursor === planQuarryTerraces(quarry.parcel, this.bounds).length) {
       check(quarries.length < 8);
-      let surveyed = 0;
-      for (const [x, y, z] of this.sites(7)) {
-        if (++surveyed > 96) break;
-        if (y - 6 < this.bounds.min[1]) continue;
-        const parcel: SnapshotBounds = { world: this.bounds.world, min: [x - 7, y - 6, z - 7], max: [x + 7, y, z + 7] };
-        const surface = planQuarryTerraces(parcel, this.bounds).filter(p => p[1] === y);
-        const flat = surface
-          .every(p => mineable.has(this.name(p) ?? "") && (this.name(up(p)) === "air" || plants.has(this.name(up(p)) ?? "")));
-        if (!flat) continue;
-        await this.permit(surface[0]);
-        quarry = { parcel, cursor: 0 };
-        quarries.push(quarry);
-        this.save();
-        break;
-      }
+      const parcel = this.quarrySite();
+      check(parcel);
+      await this.permit(planQuarryTerraces(parcel, this.bounds)[0]);
+      quarry = { parcel, cursor: 0 };
+      quarries.push(quarry);
+      this.save();
     }
     check(quarry);
     this.phase = "quarry-cut";
     const path = planQuarryTerraces(quarry.parcel, this.bounds);
     const { min, max } = quarry.parcel;
-    check(this.available([(min[0] + max[0]) / 2, max[1], (min[2] + max[2]) / 2], 7, true));
+    const radius = Math.max(max[0] - min[0], max[2] - min[2]) / 2;
+    check(this.available([(min[0] + max[0]) / 2, max[1], (min[2] + max[2]) / 2], radius, true));
     const p = path[quarry.cursor];
     check(p && this.available(p, 0, true));
     const name = this.name(p);
