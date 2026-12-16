@@ -4,3 +4,13 @@ main: com.festas.ai.bridge.FestasAIBridge
 api-version: '26.2'
 description: Read-only, bounded terrain and claim snapshots over the private Redis bridge.
 folia-supported: false
+dependencies:
+  server:
+    Lands:
+      load: BEFORE
+      required: false
+      join-classpath: true
+    WorldGuard:
+      load: BEFORE
+      required: false
+      join-classpath: true

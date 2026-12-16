@@ -288,6 +288,8 @@ final class SnapshotService {
     private Map<String, ClaimProtectionAdapter.Status> captureClaims(
             String worldName, JsonArray columns, ClaimProtectionService.Snapshot claimSnapshot, Instant requestDeadline
     ) throws Exception {
+        int verificationLimit = config.maxChunksPerTick() * 256;
+        requireClaimVerificationLimit(columns.size(), verificationLimit);
         Instant deadline = Instant.ofEpochMilli(
                 Math.min(requestDeadline.toEpochMilli(), System.currentTimeMillis() + config.requestTimeoutMs())
         );
@@ -296,6 +298,7 @@ final class SnapshotService {
             private final Map<String, ClaimProtectionAdapter.Status> statuses = new HashMap<>();
             private World world;
             private int cursor;
+            private boolean verifying;
 
             @Override
             public void run() {
@@ -324,9 +327,22 @@ final class SnapshotService {
                         int z = column.get("z").getAsInt();
                         int y = column.get("surfaceY").getAsInt();
                         ClaimProtectionAdapter.Status status = safeClaim(claimSnapshot, world, x, y, z);
-                        statuses.put(columnKey(x, z), status == null ? ClaimProtectionAdapter.Status.UNKNOWN : status);
+                        String key = columnKey(x, z);
+                        if (verifying) {
+                            requireSameClaimStatus(
+                                    statuses.get(key),
+                                    status == null ? ClaimProtectionAdapter.Status.UNKNOWN : status
+                            );
+                        } else {
+                            statuses.put(key, status == null ? ClaimProtectionAdapter.Status.UNKNOWN : status);
+                        }
                     }
                     if (cursor == columns.size()) {
+                        if (!verifying) {
+                            verifying = true;
+                            cursor = 0;
+                            return;
+                        }
                         String finalRevision = claimProtection.revision();
                         if (!claimSnapshot.revision().equals(finalRevision)) {
                             throw new SnapshotException("CLAIMS_UNKNOWN", "Claim revision changed during snapshot capture");
@@ -350,6 +366,20 @@ final class SnapshotService {
         } catch (java.util.concurrent.ExecutionException exception) {
             if (exception.getCause() instanceof SnapshotException snapshotException) throw snapshotException;
             throw new SnapshotException("CLAIMS_UNKNOWN", "Claim snapshot failed");
+        }
+    }
+
+    static void requireSameClaimStatus(
+            ClaimProtectionAdapter.Status captured, ClaimProtectionAdapter.Status confirmed
+    ) {
+        if (captured != confirmed) {
+            throw new SnapshotException("CLAIMS_UNKNOWN", "Claim status changed during snapshot capture");
+        }
+    }
+
+    static void requireClaimVerificationLimit(int columns, int limit) {
+        if (columns > limit) {
+            throw new SnapshotException("LIMIT", "Claim verification exceeds the per-tick safety bound");
         }
     }
 

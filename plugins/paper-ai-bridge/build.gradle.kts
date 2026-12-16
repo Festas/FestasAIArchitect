@@ -8,13 +8,31 @@ version = "0.2.0"
 repositories {
     mavenCentral()
     maven("https://repo.papermc.io/repository/maven-public/")
+    maven("https://repo.incredibleplugins.com/releases")
+    maven("https://maven.enginehub.org/repo/")
 }
 
-val paperVersion = providers.gradleProperty("paperVersion").orElse("26.2.build.135-stable")
+val paperVersion = providers.gradleProperty("paperVersion").orElse("26.2.build.112-stable")
+
+val landsApiVersion = "8.0.0"
+val worldGuardVersion = "7.0.18"
+val worldEditVersion = "7.4.0"
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
     testCompileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
+    // Protection plugins are provided at runtime by the server; keep their
+    // transitive Guava/Gson pins off the Paper compile classpath.
+    listOf(
+        "com.incredibleplugins:lands-api:$landsApiVersion",
+        "com.sk89q.worldguard:worldguard-core:$worldGuardVersion",
+        "com.sk89q.worldguard:worldguard-bukkit:$worldGuardVersion",
+        "com.sk89q.worldedit:worldedit-core:$worldEditVersion",
+        "com.sk89q.worldedit:worldedit-bukkit:$worldEditVersion"
+    ).forEach { coordinate ->
+        compileOnly(coordinate) { isTransitive = false }
+        testCompileOnly(coordinate) { isTransitive = false }
+    }
 }
 
 java {
@@ -43,8 +61,14 @@ val claimProtectionTest = tasks.register<JavaExec>("claimProtectionTest") {
     mainClass.set("com.festas.ai.bridge.ClaimProtectionServiceTest")
 }
 
+val claimProtectionProviderTest = tasks.register<JavaExec>("claimProtectionProviderTest") {
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath + sourceSets["main"].compileClasspath
+    mainClass.set("com.festas.ai.bridge.ClaimProtectionProviderTest")
+}
+
 tasks.named("check") {
-    dependsOn(claimProtectionTest)
+    dependsOn(claimProtectionTest, claimProtectionProviderTest)
 }
 
 // Claim tests run through claimProtectionTest; the JUnit test task has nothing to discover.
