@@ -247,7 +247,8 @@ test("return steps only nominate loaded footing closer to an unloaded project", 
   bot.blockAt = p => p.x <= 25 ? null : blockAt(p);
   const walker = new SurvivalActions(bot, bounds, async () => true, () => true);
   assert.deepEqual(walker.approachStances([0,65,0]), [
-    [32,65,0], [32,65,4], [32,65,-4], [32,65,8], [32,65,-8]
+    [32,65,0], [32,65,4], [32,65,-4], [32,65,8], [32,65,-8],
+    [36,65,0], [36,65,4], [36,65,-4], [36,65,8], [36,65,-8]
   ]);
 });
 

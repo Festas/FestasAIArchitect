@@ -7,6 +7,7 @@ import minecraftData from "minecraft-data";
 import type { Position } from "@festas/shared";
 import type { BotDatabase } from "./database.js";
 import { SurvivalQueue } from "./survival.js";
+import { SurvivalActions, Unreachable } from "./survival-actions.js";
 
 const require = createRequire(import.meta.url);
 const { Vec3 } = require("vec3");
@@ -36,7 +37,7 @@ function fixture(allowed: (p: Position) => Promise<boolean> = async () => true) 
   };
   const bot = Object.assign(new EventEmitter(), {
     registry, entity: { position: new Vec3(.5, 65, .5), onGround: true }, entities: {},
-    game: { gameMode: "survival" }, health: 20, inventory: { items: () => items },
+    game: { gameMode: "survival", minY: -64 }, health: 20, inventory: { items: () => items },
     world: { raycast: () => null }, clearControlStates() {},
     blockAt(p: { x: number; y: number; z: number }) {
       const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
@@ -82,6 +83,20 @@ function useWorldRays(bot: Bot) {
   world.getBlock = bot.blockAt.bind(bot);
   bot.world.raycast = (...args) => world.raycast(...args);
 }
+
+test("the real Pathfinder walks down a two-block step but refuses a three-block drop", async () => {
+  for (const height of [2, 3]) {
+    const f = fixture();
+    f.put(0, 64 + height, 0, "stone");
+    f.bot.entity.position = new Vec3(.5, 65 + height, .5);
+    const actions = new SurvivalActions(f.bot, bounds, async () => true, () => true);
+    if (height === 2) {
+      await actions.travel([2,65,0]);
+      assert.deepEqual(f.bot.entity.position.floored(), new Vec3(2,65,0));
+    } else await assert.rejects(actions.travel([2,65,0]), Unreachable);
+    assert.deepEqual(f.cuts, []);
+  }
+});
 
 test("1.21.4 registry and pathfinder harvest a natural tree and collect its drop", async () => {
   const f = fixture();
