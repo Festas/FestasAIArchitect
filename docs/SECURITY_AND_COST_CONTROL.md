@@ -34,6 +34,9 @@ Gründung und Rezeptentwurf reservieren gemeinsam über SQLite mindestens 20 Min
 (`PLANNER_INTERVAL_MINUTES`). Bei HTTP 429 wird ein bekannter `PerDay`-Quota-Identifier als
 Tageslimit behandelt (24 Stunden Pause); andere 429 respektieren `Retry-After` und den konfigurierten
 Mindestabstand. Provider-Fehlerdetails werden nicht geloggt. Die Provider-Sperre gilt auch für Chat.
+Bestehende Deployments mit `gemini-2.5-flash` verwenden den gleich bepreisten Text-Nachfolger
+`gemini-3.5-flash-lite` mit `MINIMAL`. Sichtbare Ausgabe und Thinking-Tokens werden zusammen
+gegen das reservierte Ausgabelimit abgerechnet.
 Bereits persistierte Survival-Aufträge laufen unabhängig davon mit Lease und `action_claim` weiter.
 Der Bot handelt als Spieler ohne OP. Diese Aktionen sind nicht im `build.apply`-Undo-Journal.
 

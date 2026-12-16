@@ -56,7 +56,7 @@ test("Gemini rejects invalid keys, thought parts and non-final responses", async
 test("gateway requires an explicitly thinking-disabled supported Gemini model", async () => {
   const db = new BotDatabase(":memory:");
   const limits = { dailyBudgetMicrousd: 2000, dailyTokenBudget: 2000, maxInputTokens: 1100, maxInputBytes: 100, maxOutputTokens: 10, maxResponseBytes: 100, maxTimeoutMs: 100 };
-  const pricing = { provider: "gemini", model: "gemini-2.5-flash", version: "v1", inputMicrousdPerMillionTokens: 1_000_000, outputMicrousdPerMillionTokens: 1_000_000 };
+  const pricing = { provider: "gemini", model: "gemini-2.5-flash-lite", version: "v1", inputMicrousdPerMillionTokens: 1_000_000, outputMicrousdPerMillionTokens: 1_000_000 };
   const geminiRequest = { ...request, model: pricing.model };
   await assert.rejects(new BudgetGateway({ ledger: db, provider: new GeminiProvider("key"), limits, pricing }).call(geminiRequest), /reasoning/i);
   const original = globalThis.fetch;
