@@ -25,6 +25,7 @@ type Resources = {
   scaffold?: { p: Position; exit: Position; retryAt: number };
   quarries: Quarry[];
   crafting_table?: Position;
+  workbenchFailures?: number;
   furnace?: Position;
   chest?: Position;
   stored: Record<string, number>;
@@ -57,6 +58,7 @@ function read(db: BotDatabase, raw = db.getArchitectMeta(KEY)): Resources | unde
   }
   s.pending_replants ??= [];
   check(s.tendRetryAt === undefined || Number.isSafeInteger(s.tendRetryAt) && s.tendRetryAt >= 0);
+  check(s.workbenchFailures === undefined || s.crafting_table && s.workbenchFailures === 1);
   check(s.groveCooldowns === undefined || s.groveCooldowns.length <= 64 && s.groveCooldowns.every(({root, until}) =>
     inside(root, bounds) && Number.isSafeInteger(until) && until >= 0));
   check(s.pending_replants.length <= 64 && s.pending_replants.every(r =>
@@ -411,12 +413,17 @@ export class SurvivalQueue extends SurvivalActions {
     } finally { await chest.close(); }
   }
 
+  private forgetTable() {
+    delete this.state.crafting_table;
+    delete this.state.workbenchFailures;
+    this.save();
+  }
+
   private tablePosition() {
     const position = this.state.crafting_table;
     const block = position && this.at(position);
     if (block && block.name !== "crafting_table") {
-      delete this.state.crafting_table;
-      this.save();
+      this.forgetTable();
       return;
     }
     return position;
@@ -437,9 +444,23 @@ export class SurvivalQueue extends SurvivalActions {
       this.phase = "craft-access";
       const position = step.table ? this.tablePosition() : undefined;
       if (step.table && !position) return this.station("crafting_table");
-      const table = position ? await this.reach(position) : undefined;
+      const table = position ? await this.reach(position).catch(error => {
+        this.live();
+        if (error instanceof Unreachable) {
+          if (this.state.workbenchFailures) this.forgetTable();
+          else {
+            this.state.workbenchFailures = 1;
+            this.save();
+          }
+        }
+        throw error;
+      }) : undefined;
       if (table) check(table.name === "crafting_table");
       else await this.permit(coords(this.bot.entity.position));
+      if (table && this.state.workbenchFailures) {
+        delete this.state.workbenchFailures;
+        this.save();
+      }
       this.phase = "craft-recipe";
       const id = this.bot.registry.itemsByName[step.item]?.id;
       check(id !== undefined);
@@ -464,9 +485,9 @@ export class SurvivalQueue extends SurvivalActions {
     await this.harvest(wood.exec(item)?.[1]);
   }
 
-  private available([x, y, z]: Position, radius: number, existing = false, grove = false) {
+  private available([x, y, z]: Position, radius: number, existing = false, allowActiveCell = false) {
     if (!inside([x - radius, y, z - radius], this.bounds) || !inside([x + radius, y, z + radius], this.bounds) ||
-      this.cells.some(({origin: [a,b], active}) => !(grove && active) &&
+      this.cells.some(({origin: [a,b], active}) => !(allowActiveCell && active) &&
         x + radius >= a && x - radius < a + CELL_SIZE && z + radius >= b && z - radius < b + CELL_SIZE) ||
       this.job.blocks.some(({ position }) => near(position, x, z, radius))) return false;
     if (!existing) {
@@ -477,12 +498,12 @@ export class SurvivalQueue extends SurvivalActions {
     return true;
   }
 
-  private *sites(radius: number, footing: ReadonlySet<string> = quarrySurface) {
+  private *sites(radius: number, footing: ReadonlySet<string> = quarrySurface, allowActiveCell = false) {
     const [x, y, z] = coords(this.bot.entity.position);
     for (let r = 2; r <= 40; r += 2) for (const d of sides) {
       for (let shift = -r; shift < r; shift += 4) {
         const p: Position = [x + d[0] * r + d[2] * shift, y, z + d[2] * r - d[0] * shift];
-        if (!this.available(p, radius)) continue;
+        if (!this.available(p, radius, false, allowActiveCell)) continue;
         for (let dy = 2; dy >= -4; dy--) {
           const q = up(p, dy);
           if (footing.has(this.name(q) ?? "") && this.name(up(q)) === "air") yield q;
@@ -495,7 +516,7 @@ export class SurvivalQueue extends SurvivalActions {
     if (!this.inventory()[item]) return this.supply(item);
     this.phase = "station";
     const candidates: Position[] = [];
-    for (const support of this.sites(0, ground)) {
+    for (const support of this.sites(0, ground, item === "crafting_table")) {
       if (this.at(support)?.boundingBox !== "block") continue;
       candidates.push(support);
       if (candidates.length === 4) break;
