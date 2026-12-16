@@ -131,7 +131,7 @@ export class CityArchitect {
       if (column.claim !== "allowed") continue;
       const start = ((column.x - min[0]) * depth + column.z - min[2]) * height;
       // Include the surface and shallow deposits, not a census of inaccessible underground blocks.
-      for (let y = Math.max(min[1], column.surfaceY - 5); y <= Math.min(max[1], column.surfaceY + 10); y++) {
+      for (let y = Math.max(min[1], column.surfaceY - 16); y <= Math.min(max[1], column.surfaceY + 10); y++) {
         const index = volume.indices[start + y - min[1]];
         const material = index === undefined ? undefined : volume.palette[index];
         if (material !== undefined) materials.add(material);
