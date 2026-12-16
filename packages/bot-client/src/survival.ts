@@ -668,7 +668,7 @@ export class SurvivalQueue extends SurvivalActions {
       if (this.name(p) === "air") continue;
       try {
         await this.dig(p, `${species}_log`, this.tool("axe"), () => this.treeSafe(p, species) &&
-          ["air", `${species}_log`, `${species}_leaves`].includes(this.name(up(p)) ?? ""));
+          ["air", `${species}_log`, `${species}_leaves`].includes(this.name(up(p)) ?? ""), true);
       } catch (error) {
         if (!(error instanceof SightUnavailable) || !await this.clearGroveSight(tree, p)) throw error;
         return;
