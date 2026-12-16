@@ -220,7 +220,15 @@ export function startBotClient(
           .catch((error: unknown) => {
             console.warn("Architect step failed");
             if (error instanceof SyntaxError) console.warn("Architect failure (invalid-json)");
-            else if (error instanceof Error && error.name === "ZodError") console.warn("Architect failure (invalid-schema)");
+            else if (error instanceof Error && error.name === "ZodError") {
+              console.warn("Architect failure (invalid-schema)");
+              // Field paths and issue codes only, never model text.
+              const issues = (error as Error & { issues?: { path: PropertyKey[]; code: string }[] }).issues ?? [];
+              for (const issue of issues.slice(0, 5)) {
+                const path = issue.path.map(String).join(".").replace(/[^A-Za-z0-9_.]/g, "").slice(0, 80);
+                console.warn(`Architect schema issue ${path || "root"} ${issue.code.replace(/[^a-z_]/g, "")}`);
+              }
+            }
             else if (error instanceof Error && error.message === "Budget exhausted") console.warn("Architect failure (budget)");
             else if (error instanceof Error && error.message === "Gateway call failed") console.warn("Architect failure (gateway)");
             else if (error instanceof Error && error.message === "Charter contains unsuitable or unobserved materials") {

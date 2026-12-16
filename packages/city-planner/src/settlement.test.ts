@@ -39,6 +39,30 @@ test("founding sends only site aggregates and rejects a charter copied from a di
   await assert.rejects(inventCharter(savanna, "test-model", async () => ({ text: JSON.stringify(dry) })));
 });
 
+test("verbose model prose and a contradictory roof are repaired, but materials stay strictly checked", async () => {
+  const site = surveySite(terrain("forest", true), ["minecraft:oak_log", "minecraft:stone"]);
+  const essay = "Built where the river bends — timber halls & stone footings; generous eaves shed the frequent rain! ".repeat(4);
+  const draft = {
+    schemaVersion: 1, name: "Riverbend Hollow — the town that grew from the timber clearing by the water", identity: essay,
+    siteRationale: `Oak/stone: ${essay}`, form: { roof: "flat", roofRise: 3, overhang: 1, facadeRhythm: 3, windows: "paired" },
+    eraPalettes: Object.fromEntries(SettlementEraSchema.options.map(era => [era, {
+      primary: ["minecraft:oak_planks", "minecraft:oak_planks"], accent: "minecraft:cobblestone",
+      road: "minecraft:cobblestone", light: "minecraft:torch"
+    }]))
+  };
+  const charter = await inventCharter(site, "test-model", async request => {
+    assert.match(request.systemPrompt, /at most 160 characters/);
+    return { text: JSON.stringify(draft) };
+  }, true);
+  assert.ok(charter.name.length <= 60 && charter.identity.length <= 160 && charter.siteRationale.length <= 160);
+  assert.match(charter.identity, /^Built where the river bends - timber halls - stone footings/);
+  assert.equal(charter.form.roofRise, 0);
+  assert.deepEqual(charter.eraPalettes.PIONEER_CAMP.primary, ["minecraft:oak_planks"]);
+  assert.deepEqual(charter.eraPalettes.PIONEER_CAMP.accent, ["minecraft:cobblestone"]);
+  draft.eraPalettes.MATURE_CITY!.road = "minecraft:diamond_block";
+  await assert.rejects(inventCharter(site, "test-model", async () => ({ text: JSON.stringify(draft) }), true), /unobserved/);
+});
+
 test("a connected and stocked settlement advances once; catalogue avoids repetition and failed designs", () => {
   const milestones = { completedBuildings: 3, connectedBuildings: 2, stockedMaterials: 64,
     hasDepot: true, hasWorkshop: false, hasCivicBuilding: false };
