@@ -8,6 +8,10 @@ Dieses Runbook ist für einen **dedizierten Testaccount** auf einer isolierten T
 
 Für einen getrennten, manuell freizugebenden Erststart des Chat-Clients ohne Paper-Bridge/Redis siehe [CHAT_PILOT_RUNBOOK.md](CHAT_PILOT_RUNBOOK.md). Dieses Runbook ergänzt die folgenden Live-Integrationsprüfungen, ersetzt sie nicht.
 
+## Meilenstein 5: Planner-Live-Gate
+
+**OFFEN / NICHT AUSGEFÜHRT.** Die isolierten Tests ersetzen keinen Test mit einem ausdrücklich genehmigten Budget und einer freigegebenen Testwelt. Vor einer späteren Aktivierung müssen Betreiber Preise und Provider-Spending-Cap prüfen, ein kleines Tages- und Tokenbudget festlegen und den Test auf der oben beschriebenen Velocity-/Paper-Umgebung durchführen. Dabei sind Claims, ablaufende Freigaben, Budgetende, bestätigte Ergebnisse und Neustart-/Konfliktfälle zu prüfen; unklare Schutz- oder Snapshotdaten bedeuten Stopp. Ergebnisse und Versionen ohne Zugangsdaten oder private Koordinaten dokumentieren. Eine produktive Aktivierung oder ein automatischer Bauauftrag ist damit nicht freigegeben.
+
 Der Bot meldet eine passende Velocity-Systemnachricht als Routing-Bestätigung. Diese Nachricht ist kein kryptografischer oder unabhängiger Nachweis des Backends: Survival-Zugehörigkeit muss zusätzlich serverseitig oder durch den Testoperator verifiziert werden.
 
 ## Meilenstein 3: Executor-Live-Gate

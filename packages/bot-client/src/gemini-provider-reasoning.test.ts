@@ -1,0 +1,75 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { GeminiProvider } from "./gemini-provider.js";
+import { BudgetGateway } from "./llm-gateway.js";
+import { BotDatabase } from "./database.js";
+
+const request = { model: "model", systemPrompt: "system", userMessage: "hello", maxOutputTokens: 10, timeoutMs: 100 };
+const payload = {
+  candidates: [{ finishReason: "STOP", content: { parts: [{ text: "ok" }] } }],
+  usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, thoughtsTokenCount: 3, totalTokenCount: 9 }
+};
+
+test("Gemini charges reasoning and total usage and rejects inconsistent usage", async () => {
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json(payload);
+    assert.deepEqual(await new GeminiProvider("key").generateText(request), { text: "ok", inputTokens: 4, outputTokens: 5 });
+    for (const usage of [
+      { promptTokenCount: 4, candidatesTokenCount: 2, thoughtsTokenCount: 3 },
+      { promptTokenCount: 4, candidatesTokenCount: 2, thoughtsTokenCount: 3, totalTokenCount: 8 },
+      { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: NaN }
+    ]) {
+      globalThis.fetch = async () => Response.json({ ...payload, usageMetadata: usage });
+      await assert.rejects(new GeminiProvider("key").generateText(request));
+    }
+  } finally { globalThis.fetch = original; }
+});
+
+test("Gemini rejects tool calls and bounds the provider JSON", async () => {
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({ ...payload, candidates: [{ finishReason: "STOP", content: { parts: [{ functionCall: {} }] } }] });
+    await assert.rejects(new GeminiProvider("key").generateText(request));
+    globalThis.fetch = async () => new Response("x".repeat(1_000_001));
+    await assert.rejects(new GeminiProvider("key").generateText(request));
+  } finally { globalThis.fetch = original; }
+});
+
+test("Gemini rejects invalid keys, thought parts and non-final responses", async () => {
+  for (const key of ["", " ", "x\nsecret", "x".repeat(4097)]) assert.throws(() => new GeminiProvider(key));
+  const original = globalThis.fetch;
+  try {
+    for (const candidate of [
+      { finishReason: "STOP", content: { parts: [{ text: "private thought", thought: true }] } },
+      { finishReason: "MAX_TOKENS", content: { parts: [{ text: "incomplete" }] } }
+    ]) {
+      globalThis.fetch = async (_url, init) => {
+        assert.equal(init?.redirect, "error");
+        return Response.json({ ...payload, candidates: [candidate] });
+      };
+      await assert.rejects(new GeminiProvider("key").generateText(request));
+    }
+  } finally { globalThis.fetch = original; }
+});
+
+test("gateway requires an explicitly thinking-disabled supported Gemini model", async () => {
+  const db = new BotDatabase(":memory:");
+  const limits = { dailyBudgetMicrousd: 2000, dailyTokenBudget: 2000, maxInputTokens: 1100, maxInputBytes: 100, maxOutputTokens: 10, maxResponseBytes: 100, maxTimeoutMs: 100 };
+  const pricing = { provider: "gemini", model: "gemini-2.5-flash", version: "v1", inputMicrousdPerMillionTokens: 1_000_000, outputMicrousdPerMillionTokens: 1_000_000 };
+  const geminiRequest = { ...request, model: pricing.model };
+  await assert.rejects(new BudgetGateway({ ledger: db, provider: new GeminiProvider("key"), limits, pricing }).call(geminiRequest), /reasoning/i);
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { generationConfig: { thinkingConfig: { thinkingBudget: number } } };
+      assert.equal(body.generationConfig.thinkingConfig.thinkingBudget, 0);
+      return Response.json({ ...payload, usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 6 } });
+    };
+    const disabled = new GeminiProvider("key", { disableThinking: true });
+    assert.deepEqual(await new BudgetGateway({ ledger: db, provider: disabled, limits, pricing }).call(geminiRequest), { text: "ok", inputTokens: 4, outputTokens: 2 });
+    await assert.rejects(disabled.generateText(request), /unsupported/i);
+    globalThis.fetch = async () => Response.json(payload);
+    await assert.rejects(disabled.generateText(geminiRequest));
+  } finally { globalThis.fetch = original; db.close(); }
+});

@@ -109,8 +109,9 @@ export class ChatService {
         maxOutputTokens: outputTokens,
         timeoutMs: 8_000
       });
-      if (result.inputTokens < 0 || result.outputTokens < 0 ||
-          result.inputTokens + result.outputTokens > reservedTokens) {
+      if (!Number.isSafeInteger(result.inputTokens) || !Number.isSafeInteger(result.outputTokens) ||
+          result.inputTokens <= 0 || result.outputTokens <= 0 ||
+          result.inputTokens > inputTokens || result.outputTokens > outputTokens) {
         this.options.db.markUsageUnknown(reservation.id);
         reply(UNAVAILABLE_REPLY);
         return;

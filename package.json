@@ -2,11 +2,11 @@
   "name": "@festas/ai-architect",
   "version": "1.0.0",
   "scripts": {
-    "build": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/bot-client && npm run build --workspace=@festas/city-planner && npm run build --workspace=@festas/verifier",
-    "check": "npm run build --workspace=@festas/shared && npm run check --workspace=@festas/shared && npm run check --workspace=@festas/bot-client && npm run check --workspace=@festas/city-planner && npm run check --workspace=@festas/verifier",
+    "build": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/verifier && npm run build --workspace=@festas/bot-client && npm run build --workspace=@festas/city-planner",
+    "check": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/verifier && npm run check --workspace=@festas/shared && npm run check --workspace=@festas/bot-client && npm run check --workspace=@festas/city-planner && npm run check --workspace=@festas/verifier",
     "test": "npm run build && node --test packages/bot-client/dist/*.test.js packages/shared/dist/*.test.js packages/city-planner/dist/*.test.js packages/verifier/dist/*.test.js",
     "pilot:preflight": "node scripts/chat-pilot-preflight.mjs",
-    "blueprints:compile": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/city-planner && node packages/city-planner/dist/compile-blueprints.js"
+    "blueprints:compile": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/verifier && npm run build --workspace=@festas/city-planner && node packages/city-planner/dist/compile-blueprints.js"
   },
   "private": true,
   "workspaces": [

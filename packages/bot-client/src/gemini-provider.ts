@@ -1,40 +1,64 @@
 import type { LLMProvider, LLMTextRequest, LLMTextResponse } from "@festas/shared";
-
-interface GeminiResponse {
-  candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-}
+import { object, postJson, providerHttpOptions, tokenCount, validateTextRequest } from "./llm-http.js";
 
 export class GeminiProvider implements LLMProvider {
-  constructor(private readonly apiKey: string) {
-    if (!apiKey) throw new Error("GEMINI_API_KEY is required to initialize the Gemini provider");
+  private readonly disableThinking: boolean;
+
+  constructor(private readonly apiKey: string, options: { disableThinking?: boolean } = {}) {
+    if (typeof apiKey !== "string" || !apiKey.trim() || apiKey.length > 4096 || /[\r\n]/.test(apiKey)) {
+      throw new Error("Invalid Gemini provider key");
+    }
+    if (options.disableThinking !== undefined && typeof options.disableThinking !== "boolean") {
+      throw new Error("Invalid Gemini provider options");
+    }
+    this.disableThinking = options.disableThinking === true;
+  }
+
+  supportsGatewayModel(model: string): boolean {
+    return this.disableThinking && (model === "gemini-2.5-flash" || model === "gemini-2.5-flash-lite");
   }
 
   async generateText(request: LLMTextRequest): Promise<LLMTextResponse> {
-    const response = await fetch(
+    validateTextRequest(request);
+    if (this.disableThinking && !this.supportsGatewayModel(request.model)) throw new Error("Unsupported Gemini model");
+    const result = object(await postJson(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(request.model)}:generateContent`,
+      { "x-goog-api-key": this.apiKey },
       {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "x-goog-api-key": this.apiKey
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: request.systemPrompt }] },
-          contents: [{ role: "user", parts: [{ text: request.userMessage }] }],
-          generationConfig: { maxOutputTokens: request.maxOutputTokens, temperature: 0.7 }
-        }),
-        signal: AbortSignal.timeout(request.timeoutMs)
-      }
-    );
-    if (!response.ok) throw new Error(`Gemini request failed with status ${response.status}`);
-    const result = await response.json() as GeminiResponse;
-    const text = result.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("").trim();
-    const inputTokens = result.usageMetadata?.promptTokenCount;
-    const outputTokens = result.usageMetadata?.candidatesTokenCount;
-    if (!text || !Number.isSafeInteger(inputTokens) || !Number.isSafeInteger(outputTokens)) {
-      throw new Error("Gemini response omitted text or usage metadata");
+        systemInstruction: { parts: [{ text: request.systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: request.userMessage }] }],
+        generationConfig: { maxOutputTokens: request.maxOutputTokens, temperature: 0.7,
+          ...(this.disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}) }
+      },
+      request.timeoutMs, providerHttpOptions({})
+    ));
+    const candidates = result?.candidates;
+    const candidate = Array.isArray(candidates) && candidates.length === 1 ? object(candidates[0]) : undefined;
+    const parts = object(candidate?.content)?.parts;
+    const usage = object(result?.usageMetadata);
+    const input = usage?.promptTokenCount;
+    const output = usage?.candidatesTokenCount;
+    const thoughts = usage?.thoughtsTokenCount ?? 0;
+    const total = usage?.totalTokenCount;
+    if (candidate?.finishReason !== "STOP" || !Array.isArray(parts) || parts.length < 1 ||
+        !tokenCount(input) || !tokenCount(output) || !tokenCount(thoughts) || !tokenCount(total) ||
+        (this.disableThinking && thoughts !== 0) ||
+        !Number.isSafeInteger(input + output + thoughts) || total < input + output + thoughts ||
+        (usage?.cachedContentTokenCount != null && (!tokenCount(usage.cachedContentTokenCount) || usage.cachedContentTokenCount > input)) ||
+        (usage?.toolUsePromptTokenCount != null && usage.toolUsePromptTokenCount !== 0)) {
+      throw new Error("Invalid Gemini response");
     }
-    return { text, inputTokens: inputTokens!, outputTokens: outputTokens! };
+    const texts: string[] = [];
+    for (const part of parts) {
+      const item = object(part);
+      if (!item || typeof item.text !== "string" || item.thought === true ||
+          item.functionCall != null || item.functionResponse != null || item.inlineData != null) {
+        throw new Error("Invalid Gemini response");
+      }
+      texts.push(item.text);
+    }
+    const text = texts.join("").trim();
+    if (!text) throw new Error("Invalid Gemini response");
+    return { text, inputTokens: input, outputTokens: total - input };
   }
 }
