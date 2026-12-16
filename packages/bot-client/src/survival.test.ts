@@ -713,6 +713,7 @@ test("the quarry survey uses a compact terraced parcel when the terrain has no w
     { position: [0,64,0] as Position, state: "minecraft:cobblestone" }
   ] };
   assert.equal(await queue(false).tick(project), "blocked");
+  assert.deepEqual(JSON.parse(db.getArchitectMeta("survival:v1")!).quarries, []);
   assert.equal(await queue().tick(project), "pending");
   const { parcel, cursor } = JSON.parse(db.getArchitectMeta("survival:v1")!).quarries[0];
   assert.deepEqual(parcel.min, [4,62,-2]);
