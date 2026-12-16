@@ -109,6 +109,17 @@ export class SettlementLoop {
           }
         };
         const here = coords(bot.entity.position);
+        if (!executor && job.blocks.some(({ position: [x,y,z] }) =>
+          !bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z)))) {
+          // A resource turn can move the client beyond the job's loaded chunks.
+          const candidates = [...stances().sort((a,b) => distance(a, job.origin) - distance(b, job.origin)).slice(0,3),
+            ...walker.approachStances(job.origin)];
+          if (!candidates.length) return "not-loaded";
+          const attempt = this.advance("return");
+          const arrived = await approach(candidates[attempt % candidates.length]);
+          console.info(`Architect job return ${arrived ? "arrived" : "unavailable"}`);
+          return arrived ? "pending" : "not-loaded";
+        }
         if (!executor && job.purpose === "starter_depot" && distance(here, job.origin) > 8) {
           const previous = Number(this.db.getArchitectMeta(this.key + "approach") ?? 0);
           if (previous < 3) {
@@ -261,6 +272,7 @@ export class SettlementLoop {
       this.db.setArchitectMeta(this.key+"cursor","0");
       this.db.setArchitectMeta(this.key+"turns","0");
       this.db.setArchitectMeta(this.key+"approach","0");
+      this.db.setArchitectMeta(this.key+"return","0");
     }
 
   private finish(job: PhysicalProject, success: boolean, score: number, stock: number, connected: boolean) {

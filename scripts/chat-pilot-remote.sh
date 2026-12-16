@@ -140,6 +140,8 @@ JS
     }
     /Architect depot approach arrived$/ { depot_arrived++ }
     /Architect depot approach unavailable$/ { depot_unavailable++ }
+    /Architect job return arrived$/ { job_return_arrived++ }
+    /Architect job return unavailable$/ { job_return_unavailable++ }
     match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
     /Architect snapshot unavailable \([A-Z_]+\)$/ { asnap[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
@@ -169,6 +171,7 @@ JS
       for (c in harvest) printf "architect_harvest_%s=%d\n", c, harvest[c]
       for (c in shortage) printf "architect_material_retry_%s=%d\n", c, shortage[c]
       if (depot_arrived || depot_unavailable) printf "architect_depot_approach_arrived=%d\narchitect_depot_approach_unavailable=%d\n", depot_arrived, depot_unavailable
+      if (job_return_arrived || job_return_unavailable) printf "architect_job_return_arrived=%d\narchitect_job_return_unavailable=%d\n", job_return_arrived, job_return_unavailable
       if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
       for (c in asnap) printf "architect_snapshot_%s=%d\n", c, asnap[c]

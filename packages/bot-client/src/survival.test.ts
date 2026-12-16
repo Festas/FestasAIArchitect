@@ -132,6 +132,20 @@ test("founding and starter depot survive restart; a daily 429 does not suspend p
   assert.equal(placed.size, 1);
   assert.equal(calls, 2);
   assert.ok(resumed.hasJob());
+  const project = db.listArchitectCells().find(c => c.state === "pending")!;
+  const { i, j } = project;
+  const farX = i * 20 + 36;
+  Object.assign(bot.entity, { position: pos(farX, 65, j * 20) });
+  const blockAt = bot.blockAt;
+  bot.blockAt = point => point.x < farX - 18 ? null : blockAt(point);
+  const travel = t.mock.method(SurvivalActions.prototype, "travel", async (destination: Position) => {
+    assert.ok(destination[0] <= farX - 8);
+    assert.equal(destination[1], 65);
+  });
+  assert.equal(await resumed.step(bot, () => true), "pending");
+  assert.equal(travel.mock.callCount(), 1);
+  assert.equal(db.getArchitectCell(i,j)?.jobId, project.jobId);
+  assert.equal(calls, 2);
 });
 
 test("survival clears only small plants, builds bottom-up and resumes from observed blocks", async () => {
@@ -224,6 +238,17 @@ test("the approach to a future road stays on existing ground until the road is b
   assert.deepEqual(walker.roadStance([0,65,0]), [0,66,0]);
   blocks.set(67, "stone");
   assert.equal(walker.roadStance([0,65,0]), undefined);
+});
+
+test("return steps only nominate loaded footing closer to an unloaded project", () => {
+  const { bot, pos } = setup();
+  Object.assign(bot.entity, { position: pos(40,65,0) });
+  const blockAt = bot.blockAt;
+  bot.blockAt = p => p.x <= 25 ? null : blockAt(p);
+  const walker = new SurvivalActions(bot, bounds, async () => true, () => true);
+  assert.deepEqual(walker.approachStances([0,65,0]), [
+    [32,65,0], [32,65,4], [32,65,-4], [32,65,8], [32,65,-8]
+  ]);
 });
 
 test("survival movement resumes a partial pathfinder search before walking", async () => {

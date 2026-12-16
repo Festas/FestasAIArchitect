@@ -152,6 +152,26 @@ export class SurvivalActions {
     return [road, up(road)].find(point => this.canStand(point));
   }
 
+  approachStances(target: Position): Position[] {
+    const [x,y,z] = coords(this.bot.entity.position);
+    const dx = target[0] - x, dz = target[2] - z;
+    const distance = Math.hypot(dx, dz);
+    if (distance < 3) return [];
+    const vx = dx / distance, vz = dz / distance;
+    const candidates: Position[] = [];
+    for (const step of [Math.min(16, distance), Math.min(8, distance)]) {
+      for (const side of [0, -4, 4, -8, 8]) {
+        const px = Math.round(x + step * vx - side * vz);
+        const pz = Math.round(z + step * vz + side * vx);
+        if (Math.hypot(target[0] - px, target[2] - pz) >= distance - 1) continue;
+        const point = [0, 1, -1, 2, -2, 3, -3, 4, -4].map(dy => [px,y+dy,pz] as Position)
+          .find(p => this.canStand(p));
+        if (point && !candidates.some(p => String(p) === String(point))) candidates.push(point);
+      }
+    }
+    return candidates;
+  }
+
   protected async stand(p: Position) {
     await this.permit(p);
     if (!this.canStand(p)) throw new Unreachable();
