@@ -14,7 +14,7 @@ export function isServerRouteConfirmation(message: string, position: string, tar
   const plainMessage = message.replace(/§[0-9a-fk-or]/gi, "").trim();
   const target = targetServer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(
-    `^(?:connecting you to|connected to|server(?: is)?\\s*[: ]+)\\s*${target}[.!…]?$`,
+    `^(?:connected to|server(?: is)?\\s*[: ]+)\\s*${target}[.!…]?$`,
     "i"
   ).test(plainMessage);
 }
@@ -22,27 +22,40 @@ export function isServerRouteConfirmation(message: string, position: string, tar
 export function createServerRouteController(options: ServerRouteControllerOptions): {
   onSpawn: () => void;
   onMessage: (message: string, position: string) => void;
+  onRespawn: () => void;
   stop: () => void;
 } {
   let attempts = 0;
   let verified = false;
   let stopped = false;
   let lastAttemptAt = 0;
+  let awaitingConfirmation = false;
   let routeTimer: ReturnType<typeof setTimeout> | undefined;
   let verificationTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const confirmRoute = (): void => {
+    if (stopped || verified || !awaitingConfirmation) return;
+    verified = true;
+    awaitingConfirmation = false;
+    if (routeTimer) clearTimeout(routeTimer);
+    if (verificationTimer) clearTimeout(verificationTimer);
+    options.onConfirmed?.();
+  };
 
   const attemptSwitch = (): void => {
     if (stopped || verified || attempts >= 2) return;
     attempts += 1;
     lastAttemptAt = Date.now();
+    awaitingConfirmation = true;
     try {
       options.sendCommand(options.command);
     } catch {
-      // A command send failure is handled like a missing proxy confirmation.
+      awaitingConfirmation = false;
     }
     verificationTimer = setTimeout(() => {
       verificationTimer = undefined;
       if (stopped || verified) return;
+      awaitingConfirmation = false;
       if (attempts < 2) {
         const cooldownRemaining = Math.max(0, options.retryDelayMs - (Date.now() - lastAttemptAt));
         routeTimer = setTimeout(attemptSwitch, cooldownRemaining);
@@ -61,11 +74,11 @@ export function createServerRouteController(options: ServerRouteControllerOption
       }, options.switchDelayMs);
     },
     onMessage(message, position) {
-      if (stopped || verified || !isServerRouteConfirmation(message, position, options.targetServer)) return;
-      verified = true;
-      if (routeTimer) clearTimeout(routeTimer);
-      if (verificationTimer) clearTimeout(verificationTimer);
-      options.onConfirmed?.();
+      if (!isServerRouteConfirmation(message, position, options.targetServer)) return;
+      confirmRoute();
+    },
+    onRespawn() {
+      confirmRoute();
     },
     stop() {
       stopped = true;

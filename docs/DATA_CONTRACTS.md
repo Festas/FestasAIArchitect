@@ -79,6 +79,8 @@ Der SQLite-Lease läuft nach 30 Sekunden ab und wird alle 10 Sekunden erneuert. 
 
 Vor dem Senden einer physischen Aktion wird `intent` dauerhaft gespeichert. Danach wartet der Executor auf den tatsächlichen Live-Blockstate, bevor er `confirmed` checkpointed. Nach Neustart vergleicht er zuerst den aktuellen Zustand: gewünschter Zustand → bestätigen und nicht wiederholen; identischer Vorzustand → nur bei weiterhin gültiger Freigabe erneut versuchen; jeder andere Zustand oder Lease-/Claim-/Boundsfehler → `conflict`/Pause. Depotentnahmen werden anhand des verbleibenden Bedarfs und real beobachteten Inventars fortgesetzt. Weltaktion und SQLite sind nicht atomar; es besteht ein Aktions-/Checkpoint-Fenster und es wird keine Exactly-once-Garantie behauptet.
 
+Die Präsenz liest ausschließlich lokal aus SQLite: `getActiveExecutorJob` liefert nur genau einen schema-validen Executor-Job im Zustand `executing`, solange ein nicht abgelaufener Lease existiert. Das ändert weder SQLite v3 noch aktiviert es einen Executor oder liest zusätzliche Redis-Keys. Der Präsenz-Pathfinder sucht höchstens acht Blöcke nach sicherem trockenem Boden und folgt einem aktiven Job nur innerhalb seiner Bounds und bis höchstens 64 Blöcke Entfernung; Abbauen, Platzieren und Türenöffnen bleiben deaktiviert. Ohne sicheren/erreichbaren Weg wird gestoppt. Eine feste Statusmeldung wird höchstens alle fünf Minuten gesendet. Ein ausstehender Serverwechsel darf nach erfolgreichem Senden des Route-Befehls durch ein Mineflayer-`respawn`-Event oder eine exakte Systemmeldung bestätigt werden; Spielerchat ist kein Routing-Signal.
+
 ## Redis: Keys, Lebensdauer und Transport
 
 | Key/Channel | Typ / Zugriff | Zweck |

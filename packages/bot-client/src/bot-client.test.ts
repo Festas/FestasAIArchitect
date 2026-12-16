@@ -112,7 +112,8 @@ test("Gemini credentials can be read from a mounted file and invalid configurati
 });
 
 test("route confirmation requires a system message naming the exact target", () => {
-  assert.equal(isServerRouteConfirmation("Connecting you to survival.", "system", "survival"), true);
+  assert.equal(isServerRouteConfirmation("Connecting you to survival.", "system", "survival"), false);
+  assert.equal(isServerRouteConfirmation("Connected to survival.", "system", "survival"), true);
   assert.equal(isServerRouteConfirmation("§aConnected to SURVIVAL", "system", "survival"), true);
   assert.equal(isServerRouteConfirmation("Connecting you to survival-2", "system", "survival"), false);
   assert.equal(isServerRouteConfirmation("Connecting you to lobby", "system", "survival"), false);
@@ -160,6 +161,46 @@ test("a valid route confirmation prevents retrying", async () => {
   assert.deepEqual(commands, ["/server survival"]);
   assert.equal(confirmations, 1);
   routing.stop();
+
+  let failedSendConfirmations = 0;
+  const failedSend = createServerRouteController({
+    targetServer: "survival",
+    command: "/server survival",
+    switchDelayMs: 1,
+    retryDelayMs: 2,
+    verificationTimeoutMs: 50,
+    sendCommand: () => { throw new Error("send failed"); },
+    onConfirmed: () => { failedSendConfirmations += 1; }
+  });
+  failedSend.onSpawn();
+  await wait(5);
+  failedSend.onRespawn();
+  assert.equal(failedSendConfirmations, 0);
+  failedSend.stop();
+});
+
+test("a respawn confirms routing only after the switch command was sent", async () => {
+  const commands: string[] = [];
+  let confirmations = 0;
+  const routing = createServerRouteController({
+    targetServer: "survival",
+    command: "/server survival",
+    switchDelayMs: 1,
+    retryDelayMs: 2,
+    verificationTimeoutMs: 50,
+    sendCommand: command => commands.push(command),
+    onConfirmed: () => { confirmations += 1; }
+  });
+  routing.onRespawn();
+  assert.equal(confirmations, 0);
+  routing.onSpawn();
+  await wait(5);
+  assert.deepEqual(commands, ["/server survival"]);
+  routing.onRespawn();
+  assert.equal(confirmations, 1);
+  routing.onRespawn();
+  assert.equal(confirmations, 1);
+  routing.stop();
 });
 
 test("runtime reconnects after disconnect and starts with explicit safe Mineflayer options", async () => {
@@ -167,6 +208,9 @@ test("runtime reconnects after disconnect and starts with explicit safe Mineflay
   const bots: Array<EventEmitter & Record<string, unknown>> = [];
   const commands: string[][] = [];
   const receivedOptions: BotOptions[] = [];
+  let presenceWaterChecks = 0;
+  let fakePresenceWater = false;
+  let finishShoreSearch: (() => void) | undefined;
   const createFakeBot = (options: BotOptions): Bot => {
     receivedOptions.push(options);
     const emitter = new EventEmitter() as EventEmitter & Record<string, unknown>;
@@ -198,7 +242,19 @@ test("runtime reconnects after disconnect and starts with explicit safe Mineflay
   });
   const stop = startBotClient(config, {
     createBot: createFakeBot,
-    reconnectDelayMs: () => 1
+    reconnectDelayMs: () => 1,
+    createPresenceNavigation: () => ({
+      isInWater: () => { presenceWaterChecks += 1; return fakePresenceWater; },
+      findSafeDryBlock: () => new Promise(resolve => {
+        finishShoreSearch = () => {
+          fakePresenceWater = false;
+          resolve(true);
+        };
+      }),
+      visitJobSite: async () => false,
+      lookAtJob: async () => {},
+      stop: () => {}
+    })
   });
   try {
     assert.equal(receivedOptions.length, 1);
@@ -212,14 +268,24 @@ test("runtime reconnects after disconnect and starts with explicit safe Mineflay
     bots[1]?.emit("spawn");
     await wait(5);
     assert.deepEqual(commands[1], ["/server survival"]);
+    assert.equal(presenceWaterChecks, 0);
+    fakePresenceWater = true;
+    bots[1]?.emit("respawn");
+    await wait(2);
+    assert.ok(presenceWaterChecks > 0);
     const current = bots[1]!;
     const controls: Array<[string, boolean]> = [];
     current.setControlState = (key: string, held: boolean) => controls.push([key, held]);
     current.entity = { isInWater: true };
-    current.game = { gameMode: "adventure" };
+    current.game = { gameMode: "survival" };
     current.emit("physicsTick");
     assert.deepEqual(controls, []);
-    current.game = { gameMode: "survival" };
+    assert.ok(finishShoreSearch);
+    finishShoreSearch();
+    await wait(2);
+    current.entity = { isInWater: false };
+    current.emit("physicsTick");
+    current.entity = { isInWater: true };
     current.emit("physicsTick");
     current.emit("physicsTick");
     current.entity = { isInWater: false };

@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { TestExecutorJobSchema, type TestExecutorJob } from "@festas/shared";
 
 export interface PlayerMemory {
   playerUuid: string;
@@ -433,6 +434,25 @@ export class BotDatabase {
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
+    }
+  }
+
+  getActiveExecutorJob(nowMs = Date.now()): TestExecutorJob | undefined {
+    if (!Number.isSafeInteger(nowMs)) return undefined;
+    const lease = this.db.prepare(
+      "SELECT 1 FROM executor_lease WHERE id = 1 AND expires_at_ms > ?"
+    ).get(nowMs);
+    if (!lease) return undefined;
+    const rows = this.db.prepare(`
+      SELECT job_id, plan_json FROM executor_jobs
+      WHERE state = 'executing' ORDER BY updated_at DESC LIMIT 2
+    `).all() as Array<{ job_id: string; plan_json: string }>;
+    if (rows.length !== 1) return undefined;
+    try {
+      const job = TestExecutorJobSchema.parse(JSON.parse(rows[0]!.plan_json));
+      return job.jobId === rows[0]!.job_id ? job : undefined;
+    } catch {
+      return undefined;
     }
   }
 
