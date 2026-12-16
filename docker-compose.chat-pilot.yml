@@ -49,6 +49,8 @@ services:
       - /tmp:rw,noexec,nosuid,size=16m
     volumes:
       - chat-pilot-data:/data
+    networks:
+      - pilot
     secrets:
       - source: gemini_api_key
         target: /run/secrets/gemini_api_key
@@ -63,3 +65,12 @@ secrets:
 
 volumes:
   chat-pilot-data:
+
+# Rootless Docker creates its own bridges inside the user namespace. The default
+# 172.18.0.0/16 would shadow the host's game-network Redis at 172.18.0.1, so the
+# pilot uses a dedicated, non-overlapping subnet and reaches Redis via the host.
+networks:
+  pilot:
+    ipam:
+      config:
+        - subnet: 10.231.0.0/24
