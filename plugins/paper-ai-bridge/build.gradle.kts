@@ -14,15 +14,25 @@ repositories {
 
 val paperVersion = providers.gradleProperty("paperVersion").orElse("26.2.build.112-stable")
 
+val landsApiVersion = "8.0.0"
+val worldGuardVersion = "7.0.18"
+val worldEditVersion = "7.4.0"
+
 dependencies {
     compileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
-    compileOnly("com.incredibleplugins:lands-api:8.1.0")
-    compileOnly("com.sk89q.worldguard:worldguard-bukkit:7.0.18")
-    compileOnly("com.sk89q.worldedit:worldedit-bukkit:7.4.0")
     testCompileOnly("io.papermc.paper:paper-api:${paperVersion.get()}")
-    testCompileOnly("com.incredibleplugins:lands-api:8.1.0")
-    testCompileOnly("com.sk89q.worldguard:worldguard-bukkit:7.0.18")
-    testCompileOnly("com.sk89q.worldedit:worldedit-bukkit:7.4.0")
+    // Protection plugins are provided at runtime by the server; keep their
+    // transitive Guava/Gson pins off the Paper compile classpath.
+    listOf(
+        "com.incredibleplugins:lands-api:$landsApiVersion",
+        "com.sk89q.worldguard:worldguard-core:$worldGuardVersion",
+        "com.sk89q.worldguard:worldguard-bukkit:$worldGuardVersion",
+        "com.sk89q.worldedit:worldedit-core:$worldEditVersion",
+        "com.sk89q.worldedit:worldedit-bukkit:$worldEditVersion"
+    ).forEach { coordinate ->
+        compileOnly(coordinate) { isTransitive = false }
+        testCompileOnly(coordinate) { isTransitive = false }
+    }
 }
 
 java {
