@@ -188,8 +188,9 @@ test("stalled bootstrap and missing supply cannot strand a later stocked target"
   const project = { ...job, purpose: "starter_depot", blocks: [
     { position: [1,65,0] as Position, state: "minecraft:cobblestone" }, job.blocks[1]
   ] };
-  for (let n = 0; n < 10 && !actions.length; n++) await queue().tick(project);
+  for (let n = 0; n < 4; n++) await queue().tick(project);
   assert.deepEqual(actions, ["place"]);
+  for (let n = 0; n < 3; n++) await queue().tick(project);
   assert.equal(await queue().tick(project), "completed");
 });
 
@@ -266,6 +267,27 @@ test("an exhausted sapling search persists without blocking construction, then r
   assert.equal(await queue().tick(job), "pending");
   assert.ok(planted);
   assert.deepEqual(JSON.parse(db.getArchitectMeta("survival:v1")!).pending_replants, []);
+});
+
+test("a lease lost during grove maintenance does not also consume the next construction turn", async () => {
+  const { db, actions, bot } = setup();
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [{ root: [4,65,0], species: "oak", height: 3, planted: false }], quarries: [], stored: {}
+  }));
+  let active = true;
+  const blockAt = bot.blockAt;
+  bot.blockAt = (p) => {
+    const block = blockAt(p);
+    if (block && p.x === 4 && p.y === 66 && p.z === 0) block.name = "oak_log";
+    return block;
+  };
+  bot.dig = async () => { active = false; };
+  const tick = () => new SurvivalQueue(bot, db, bounds, async () => true, () => active).tick(job);
+  assert.equal(await tick(), "blocked");
+  assert.equal(active, false);
+  active = true;
+  assert.equal(await tick(), "pending");
+  assert.deepEqual(actions, ["place"]);
 });
 
 test("restarting after every leaf cannot reset a grove's search budget", async () => {

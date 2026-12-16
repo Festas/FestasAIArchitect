@@ -98,7 +98,11 @@ export class SurvivalActions {
         throw new Unreachable();
       }), new Promise<never>((_, reject) => {
         watchdog = setInterval(() => {
-          try { this.live(); check(Date.now() - start < 30_000); } catch (error) { reject(error); }
+          try {
+            this.live();
+            // Leave time in the executor lease for the fallback and its fresh claim checks.
+            if (Date.now() - start >= 15_000) throw new Unreachable();
+          } catch (error) { reject(error); }
         }, 250);
       })]);
       this.live();
