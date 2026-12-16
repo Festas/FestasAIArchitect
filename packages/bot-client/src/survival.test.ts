@@ -345,6 +345,38 @@ test("stone supply replaces a missing saved workbench even after a depot chest w
   assert.equal(blocks.get(65), "crafting_table");
 });
 
+test("repeated unreachable workbench access leaves the old block alone and re-sits the station", async () => {
+  const { db, queue, bot, blocks } = setup();
+  const unreachable = [30,65,0];
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [], quarries: [], stored: {}, crafting_table: unreachable, chest: [10,65,0]
+  }));
+  const table = { name: "crafting_table", count: 1 };
+  const blockAt = bot.blockAt;
+  bot.blockAt = point => {
+    const block = blockAt(point)!;
+    if (point.x === 30 && point.y === 65 && point.z === 0) block.name = "crafting_table";
+    return block;
+  };
+  Object.assign(bot, {
+    registry: minecraftData("1.21.4"), world: { raycast: () => null },
+    pathfinder: { *getPathFromTo() { yield { result: { status: "noPath" } }; } },
+    inventory: { items: () => [table, { name: "oak_planks", count: 3 }, { name: "stick", count: 2 }] },
+    heldItem: table,
+    placeBlock: async () => { blocks.set(65, "crafting_table"); }
+  });
+  const project = { ...job, mode: "AUTONOMOUS_SURVIVAL" as const, blocks: [
+    { position: [0,65,0] as Position, state: "minecraft:cobblestone" }
+  ] };
+  assert.equal(await queue().tick(project), "blocked");
+  assert.deepEqual(JSON.parse(db.getArchitectMeta("survival:v1")!).crafting_table, unreachable);
+  assert.equal(await queue().tick(project), "blocked");
+  assert.equal(JSON.parse(db.getArchitectMeta("survival:v1")!).crafting_table, undefined);
+  assert.equal(await queue().tick(project), "pending");
+  assert.notDeepEqual(JSON.parse(db.getArchitectMeta("survival:v1")!).crafting_table, unreachable);
+  assert.equal(blocks.get(65), "crafting_table");
+});
+
 test("a crafted chest does not block the depot floor while its placement is still unsupported", async () => {
   const { db, queue, bot, actions } = setup();
   const blockAt = bot.blockAt;
