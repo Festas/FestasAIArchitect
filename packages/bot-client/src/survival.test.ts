@@ -563,6 +563,24 @@ test("road lighting uses the planned torch recipe and real observed input", asyn
   assert.equal(queue().stock, 4);
 });
 
+test("after a wood supply failure the resumed queue crafts another needed material", async () => {
+  const { bot, queue, actions } = setup();
+  const items = [{ name: "charcoal", count: 1 }, { name: "stick", count: 1 }];
+  Object.assign(bot, {
+    inventory: { items: () => items },
+    registry: { blocksByName: {}, itemsByName: { torch: { id: 1 } }, items: { 2: { name: "charcoal" }, 3: { name: "stick" } } },
+    recipesFor: () => [{ requiresTable: false, result: { count: 4 }, delta: [{ id: 2, count: -1 }, { id: 3, count: -1 }] }],
+    craft: async () => { actions.push("craft"); items.splice(0, 2, { name: "torch", count: 4 }); }
+  });
+  const project = { ...job, mode: "AUTONOMOUS_SURVIVAL" as const, blocks: [
+    { position: [2,65,0] as Position, state: "minecraft:oak_planks" },
+    { position: [0,65,0] as Position, state: "minecraft:torch" }
+  ] };
+  assert.equal(await queue().tick(project), "blocked");
+  assert.equal(await queue().tick(project), "pending");
+  assert.deepEqual(actions, ["craft"]);
+});
+
 test("quarry checks the floor and neighbours before disturbing a terrace and persists its cursor", async () => {
   const { bot, db, queue, actions } = setup();
   const parcel = { world: "world", min: [3, 58, -1], max: [17, 64, 13] };
