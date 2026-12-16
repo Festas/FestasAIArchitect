@@ -172,10 +172,14 @@ export class SurvivalQueue extends SurvivalActions {
         targets.set(String(p), item);
         const current = this.name(p);
         if (current === item || skipped.has(String(p))) continue;
-        if (current === "air" || current && plants.has(current)) remaining.push({ p, item, current });
+        if (current === "air" || current && plants.has(current) &&
+          (!current.endsWith("_leaves") || this.at(p)?.getProperties().persistent === false))
+          remaining.push({ p, item, current });
         else conflict ??= { key: String(p), phase: current === undefined ? "unloaded" : "occupied" };
       }
-      remaining.sort((a, b) => a.p[1] - b.p[1]);
+      const { x, y, z } = this.bot.entity.position;
+      const distance = ({ p }: typeof remaining[number]) => Math.hypot(p[0] + .5 - x, p[1] + .5 - y, p[2] + .5 - z);
+      remaining.sort((a, b) => a.p[1] - b.p[1] || distance(a) - distance(b));
       if (this.state.scaffold && this.state.scaffold.retryAt <= Date.now()) {
         this.state.scaffold.retryAt = Date.now() + 60_000;
         this.save();
