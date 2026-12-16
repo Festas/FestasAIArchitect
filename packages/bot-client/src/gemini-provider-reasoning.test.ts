@@ -62,12 +62,14 @@ test("gateway requires an explicitly thinking-disabled supported Gemini model", 
   const original = globalThis.fetch;
   try {
     globalThis.fetch = async (_url, init) => {
-      const body = JSON.parse(String(init?.body)) as { generationConfig: { thinkingConfig: { thinkingBudget: number } } };
+      const body = JSON.parse(String(init?.body)) as { generationConfig: { thinkingConfig: { thinkingBudget: number }; responseMimeType?: string } };
       assert.equal(body.generationConfig.thinkingConfig.thinkingBudget, 0);
+      assert.equal(body.generationConfig.responseMimeType, "application/json");
       return Response.json({ ...payload, usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, totalTokenCount: 6 } });
     };
     const disabled = new GeminiProvider("key", { disableThinking: true });
-    assert.deepEqual(await new BudgetGateway({ ledger: db, provider: disabled, limits, pricing }).call(geminiRequest), { text: "ok", inputTokens: 4, outputTokens: 2 });
+    assert.deepEqual(await new BudgetGateway({ ledger: db, provider: disabled, limits, pricing })
+      .call({ ...geminiRequest, responseFormat: "json" }), { text: "ok", inputTokens: 4, outputTokens: 2 });
     await assert.rejects(disabled.generateText(request), /unsupported/i);
     globalThis.fetch = async () => Response.json(payload);
     await assert.rejects(disabled.generateText(geminiRequest));
