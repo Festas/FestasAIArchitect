@@ -746,3 +746,33 @@ test("the quarry survey uses a compact terraced parcel when the terrain has no w
   assert.equal(cursor, 1);
   assert.deepEqual(actions, ["dig"]);
 });
+
+test("an unreachable intact first quarry block releases its reservation but a started terrace persists", async () => {
+  for (const cursor of [0, 1]) {
+    const { bot, db, queue, actions } = setup();
+    const parcel = { world: "world", min: [20,62,-2], max: [24,64,2] };
+    db.setArchitectMeta("survival:v1", JSON.stringify({
+      bounds, grove: [], quarries: [{ parcel, cursor }], stored: {}
+    }));
+    Object.assign(bot, {
+      registry: minecraftData("1.21.4"), world: { raycast: () => null },
+      pathfinder: { *getPathFromTo() { yield { result: { status: "noPath" } }; } },
+      inventory: { items: () => [{ name: "wooden_pickaxe", count: 1 }] }
+    });
+    const blockAt = bot.blockAt;
+    bot.blockAt = (position, extra) => {
+      const block = blockAt(position, extra)!;
+      if (position.y < 64) block.name = "stone";
+      if (cursor === 1 && position.x === 21 && position.y === 64 && position.z === -1) block.name = "air";
+      return block;
+    };
+    const project = { ...job, mode: "AUTONOMOUS_SURVIVAL" as const, blocks: [
+      { position: [0,65,0] as Position, state: "minecraft:cobblestone" }
+    ] };
+    assert.equal(await queue().tick(project), "blocked");
+    const state = JSON.parse(db.getArchitectMeta("survival:v1")!);
+    assert.equal(state.quarries.length, cursor);
+    assert.deepEqual(state.quarryCooldowns?.[0]?.corner, cursor === 0 ? parcel.min : undefined);
+    assert.deepEqual(actions, []);
+  }
+});
