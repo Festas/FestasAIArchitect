@@ -1,4 +1,10 @@
 export { importSchematic } from "./schematic.js";
+export { importLicensedSchematic } from "./licensed-schematic.js";
+export type { LicensedSchematicPolicy, SchematicProvenance } from "./licensed-schematic.js";
+export { generateTemplate } from "./generator.js";
+export type { GeneratedTemplate, GeneratorOptions, TemplateKind } from "./generator.js";
+export { TemplateRegistry } from "./template-registry.js";
+export type { RegisteredTemplate } from "./template-registry.js";
 export { BlockStateRotator, PaletteSwapper } from "./blueprint-transforms.js";
 export { BuildOrderPlanner } from "./build-order.js";
 export { CityPlanner } from "./planner.js";

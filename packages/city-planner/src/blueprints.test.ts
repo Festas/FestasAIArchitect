@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +9,7 @@ import nbt from "prismarine-nbt";
 import { voxelIndex, type Position } from "@festas/shared";
 import { BlockStateRotator, BuildOrderPlanner, PaletteSwapper, importSchematic } from "./index.js";
 import { compileCatalog } from "./compile-blueprints.js";
+import { assertBridgePaletteState } from "./schematic.js";
 
 type Tags = nbt.Compound["value"];
 type Block = [Position, string];
@@ -173,23 +175,95 @@ test("rejects post-1.21.4 blocks and forbidden names before or after a fallback"
   await assert.rejects(importSchematic(single("minecraft:oak_door[half=upper]"), "bad"), /counterpart.*1,0,0/i);
 });
 
-test("publishes only validated package pairs, deterministically on repeat", async () => {
+test("publishes only licensed, allowlisted packages with durable provenance", async () => {
   const root = await mkdtemp(join(tmpdir(), "blueprint-test-"));
   try {
     const raw = join(root, "raw");
     const catalog = join(root, "catalog");
     await mkdir(raw);
-    await writeFile(join(raw, "house.schem"), fixture());
-    await compileCatalog(raw, catalog);
+    const data = fixture();
+    const sidecar = join(raw, "house.schem.meta.json");
+    const provenance = { schemaVersion: 1, license: "CC-BY-4.0", author: "Example", source: "https://example.org/house", sha256: createHash("sha256").update(data).digest("hex") };
+    const config = {
+      sourceAllowlist: ["https://example.org/house"],
+      blockAllowlist: ["minecraft:air", "minecraft:stone_slab", "minecraft:spruce_stairs", "minecraft:oak_fence", "minecraft:oak_log", "minecraft:oak_door", "minecraft:oak_wall_sign"],
+    };
+    await writeFile(join(raw, "house.schem"), data);
+    await assert.rejects(compileCatalog(raw, catalog, config), /house\.schem/);
+    await writeFile(sidecar, JSON.stringify({ ...provenance, license: undefined }));
+    await assert.rejects(compileCatalog(raw, catalog, config));
+    await writeFile(sidecar, JSON.stringify({ ...provenance, license: "all rights reserved" }));
+    await assert.rejects(compileCatalog(raw, catalog, config));
+    await writeFile(sidecar, JSON.stringify({ ...provenance, sha256: undefined }));
+    await assert.rejects(compileCatalog(raw, catalog, config));
+    await writeFile(sidecar, JSON.stringify({ ...provenance, sha256: "0".repeat(64) }));
+    await assert.rejects(compileCatalog(raw, catalog, config), /sha256/i);
+    await writeFile(sidecar, JSON.stringify(provenance));
+    await assert.rejects(compileCatalog(raw, catalog, { ...config, sourceAllowlist: ["https://example.org/other"] }), /source.*allowlist/i);
+    for (const source of ["******example.org/house", "https://example.org/house?token=secret", "https://example.org/house#secret"]) {
+      await writeFile(sidecar, JSON.stringify({ ...provenance, source }));
+      await assert.rejects(compileCatalog(raw, catalog, { ...config, sourceAllowlist: [source] }));
+    }
+    await writeFile(sidecar, JSON.stringify(provenance));
+    await assert.rejects(compileCatalog(raw, catalog, { ...config, blockAllowlist: ["minecraft:air"] }), /allowlist/i);
+    await assert.rejects(compileCatalog(raw, catalog, {} as typeof config), /allowlist/i);
+    for (const state of ["minecraft:chest", "minecraft:oak_slab[waterlogged=true]"]) {
+      const unsafe = schem([1, 1, 1], [[pos(0, 0, 0), state]]);
+      await writeFile(join(raw, "house.schem"), unsafe);
+      await writeFile(sidecar, JSON.stringify({ ...provenance, sha256: createHash("sha256").update(unsafe).digest("hex") }));
+      await assert.rejects(compileCatalog(raw, catalog, {
+        ...config, blockAllowlist: ["minecraft:air", state.split("[", 1)[0]],
+      }), /forbidden/i);
+    }
+    await writeFile(join(raw, "house.schem"), data);
+    await writeFile(sidecar, JSON.stringify(provenance));
+    await compileCatalog(raw, catalog, config);
     const metadata = join(catalog, "house", "blueprint.json");
     const original = await readFile(metadata, "utf8");
-    await compileCatalog(raw, catalog);
+    await unlink(join(catalog, "house", "provenance.json"));
+    await compileCatalog(raw, catalog, config);
     assert.equal(await readFile(metadata, "utf8"), original);
-    assert.deepEqual((await readdir(join(catalog, "house"))).sort(), ["blueprint.json", "voxels.json"]);
+    assert.deepEqual(JSON.parse(await readFile(join(catalog, "house", "provenance.json"), "utf8")), provenance);
+    assert.deepEqual((await readdir(join(catalog, "house"))).sort(), ["blueprint.json", "provenance.json", "voxels.json"]);
     await writeFile(join(raw, "house.schem"), Buffer.from("invalid"));
-    await assert.rejects(compileCatalog(raw, catalog), /house\.schem/);
+    await assert.rejects(compileCatalog(raw, catalog, config), /house\.schem/);
     assert.equal(await readFile(metadata, "utf8"), original);
+    assert.deepEqual(JSON.parse(await readFile(join(catalog, "house", "provenance.json"), "utf8")), provenance);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("rejects malicious schematics and oversized dimensions before voxel allocation", async () => {
+  for (const name of ["command_block", "spawner"]) {
+    await assert.rejects(importSchematic(schem([1, 1, 1], [[pos(0, 0, 0), `minecraft:${name}`]]), "bad"), /forbidden/i);
+  }
+  const huge = gzipSync(nbt.writeUncompressed({
+    type: "compound", name: "", value: {
+      Version: nbt.int(2), DataVersion: nbt.int(4189),
+      Width: nbt.short(-1), Height: nbt.short(-1), Length: nbt.short(-1),
+    },
+  }));
+  await assert.rejects(importSchematic(huge, "huge"), /dimensions/i);
+  await assert.rejects(importSchematic(Buffer.from([10, 0, 0, 3, 0]), "broken"));
+  await assert.rejects(importSchematic(Buffer.from([10, 0, 0, 9, 0, 1, 120, 0, 0, 255, 255, 255, 0]), "malicious-list"));
+});
+
+test("validates used and unused palette states against static bridge restrictions", async () => {
+  const palette = (unused: string) => gzipSync(nbt.writeUncompressed({
+    type: "compound", name: "", value: {
+      Version: nbt.int(2), DataVersion: nbt.int(4189), Width: nbt.short(1), Height: nbt.short(1), Length: nbt.short(1),
+      Palette: nbt.comp({ "minecraft:stone": nbt.int(0), [unused]: nbt.int(1) }), BlockData: nbt.byteArray([0]),
+    },
+  }));
+  for (const state of ["minecraft:chest", "minecraft:barrel", "minecraft:shulker_box", "minecraft:oak_slab[waterlogged=true]"]) {
+    await assert.rejects(importSchematic(palette(state), "unsafe", {}, undefined, assertBridgePaletteState), /forbidden/i);
+  }
+  const seen: string[] = [];
+  await importSchematic(palette("minecraft:oak_slab"), "safe", {}, undefined, (name, state) => {
+    seen.push(state);
+    assertBridgePaletteState(name, state);
+  });
+  assert.ok(seen.some(state => state.startsWith("minecraft:stone")));
+  assert.ok(seen.some(state => state.includes("waterlogged=false")));
 });

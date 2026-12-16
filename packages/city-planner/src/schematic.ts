@@ -5,16 +5,97 @@ import {
   positionSchema, voxelIndex, voxelPosition, type BlueprintPackage, type Position,
 } from "@festas/shared";
 import {
-  add, airState, assertAllowed, at, directions, horizontal, isDoor, isSign, nameMapSchema, normalizeModel, opposite, validateState,
+  add, airState, assertAllowed, at, directions, formatState, horizontal, isDoor, isSign, nameMapSchema, normalizeModel, opposite, validateState,
   type NameMap, type ValidatedState,
 } from "./block-states.js";
 
 export const MAX_SCHEM_BYTES = 2 * 1024 * 1024;
 const MAX_NBT_BYTES = 8 * 1024 * 1024;
+const bridgeForbidden = new Set([
+  "air", "cave_air", "void_air", "water", "lava", "flowing_water", "flowing_lava", "tnt", "spawner",
+  "trial_spawner", "command_block", "chain_command_block", "repeating_command_block", "structure_block",
+  "structure_void", "jigsaw", "bedrock", "barrier", "end_portal", "end_gateway", "nether_portal",
+  "fire", "soul_fire", "end_crystal", "chest", "trapped_chest", "ender_chest", "barrel", "hopper",
+  "furnace", "blast_furnace", "smoker", "dispenser", "dropper", "brewing_stand", "crafter",
+  "lectern", "decorated_pot", "chiseled_bookshelf", "beacon", "shulker_box",
+]);
+
+/** Static import filter only; Paper performs additional runtime checks. */
+export function isSafeBridgeMaterial(material: string): boolean {
+  if (!/^minecraft:[a-z0-9_]+$/.test(material)) return false;
+  const name = material.slice("minecraft:".length);
+  if (bridgeForbidden.has(name) || name.endsWith("_shulker_box")) return false;
+  try {
+    assertAllowed(material);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function assertBridgePaletteState(name: string, state: string): void {
+  if (name === airState && state === airState) return;
+  if (!isSafeBridgeMaterial(name) || state.includes("waterlogged=true")) throw new Error(`Forbidden bridge palette state: ${name}`);
+}
+
 const qualify = (id: string) => id.split("[", 1)[0].includes(":") ? id : `minecraft:${id}`;
 type Tag = nbt.Tags[nbt.TagType];
 type Tags = nbt.Compound["value"];
 type TagList = nbt.List<nbt.TagType>["value"];
+
+// Bound nesting and collection counts before the third-party parser allocates objects.
+function checkNbt(data: Buffer): void {
+  let offset = 0;
+  let nodes = 0;
+  const take = (length: number) => {
+    if (length < 0 || length > data.length - offset) throw new Error("Truncated or invalid NBT");
+    const start = offset;
+    offset += length;
+    return start;
+  };
+  const byte = () => data.readUInt8(take(1));
+  const int = () => data.readInt32BE(take(4));
+  const text = () => { const length = data.readUInt16BE(take(2)); take(length); };
+  const payload = (type: number, depth: number): void => {
+    if (++nodes > 1_000_000 || depth > 64) throw new Error("NBT complexity limit exceeded");
+    switch (type) {
+      case 1: take(1); break;
+      case 2: take(2); break;
+      case 3: case 5: take(4); break;
+      case 4: case 6: take(8); break;
+      case 7: case 11: case 12: {
+        const count = int();
+        const size = type === 7 ? 1 : type === 11 ? 4 : 8;
+        if (count < 0) throw new Error("Invalid NBT array length");
+        take(count * size);
+        break;
+      }
+      case 8: text(); break;
+      case 9: {
+        const itemType = byte();
+        const count = int();
+        if (count < 0 || count > 1_000_000 - nodes || itemType > 12 || (itemType === 0 && count !== 0)) {
+          throw new Error("Invalid NBT list");
+        }
+        for (let i = 0; i < count; i++) payload(itemType, depth + 1);
+        break;
+      }
+      case 10:
+        for (;;) {
+          const child = byte();
+          if (child === 0) break;
+          text();
+          payload(child, depth + 1);
+        }
+        break;
+      default: throw new Error("Invalid NBT tag");
+    }
+  };
+  if (byte() !== 10) throw new Error("Invalid schematic NBT root");
+  text();
+  payload(10, 0);
+  if (offset !== data.length) throw new Error("Trailing NBT bytes");
+}
 
 function isCompoundList(list: TagList): list is nbt.List<nbt.TagType.Compound>["value"] {
   return list.type === "compound";
@@ -163,11 +244,15 @@ function extractMarkers(size: Position, states: ValidatedState[], blocks: Tags, 
   return { connectors, functionalAnchors };
 }
 
-export async function importSchematic(input: Buffer, id: string, blockFallbackMap: NameMap = {}): Promise<BlueprintPackage> {
+export async function importSchematic(
+  input: Buffer, id: string, blockFallbackMap: NameMap = {}, blockAllowlist?: ReadonlySet<string>,
+  checkPaletteState?: (name: string, state: string) => void,
+): Promise<BlueprintPackage> {
   blueprintIdSchema.parse(id);
   const fallback = nameMapSchema.parse(blockFallbackMap);
   if (input.length > MAX_SCHEM_BYTES) throw new Error("Schematic file exceeds 2 MiB");
   const data = input[0] === 0x1f && input[1] === 0x8b ? gunzipSync(input, { maxOutputLength: MAX_NBT_BYTES }) : input;
+  checkNbt(data);
   const { parsed, metadata } = await nbt.parse(data, "big");
   if (metadata.size !== data.length || data.at(-1) !== 0 || parsed.type !== "compound") throw new Error("Invalid schematic NBT root");
   const wrapped = tag(parsed.value, "Schematic");
@@ -198,21 +283,32 @@ export async function importSchematic(input: Buffer, id: string, blockFallbackMa
   }
   if (palette.size > MAX_BLUEPRINT_VOXELS) throw new Error("Palette exceeds voxel limit");
   const validated = new Map<number, ValidatedState>();
+  const validatePaletteState = (state: string) => {
+    const block = validateState(state, fallback);
+    if (blockAllowlist && (!blockAllowlist.has(state.split("[", 1)[0]) || !blockAllowlist.has(block.name))) {
+      throw new Error(`Block not in configured allowlist: ${state}`);
+    }
+    checkPaletteState?.(block.name, formatState(block));
+    return block;
+  };
   const states = decodeIndices(read(blocks, version === 3 ? "Data" : "BlockData", "byteArray"), count).map((index, i) => {
     const cached = validated.get(index);
     if (cached) return cached;
     return at(voxelPosition(size, i), () => {
       const state = palette.get(index);
       if (!state) throw new Error(`Missing palette ID ${index}`);
-      const block = validateState(state, fallback);
+      const block = validatePaletteState(state);
       validated.set(index, block);
       return block;
     });
   });
   for (const [index, state] of palette) {
-    if (!validated.has(index)) validateState(state, fallback);
+    if (!validated.has(index)) validatePaletteState(state);
   }
   const markers = extractMarkers(size, states, blocks, version);
+  if (blockAllowlist && states.some(state => !blockAllowlist.has(state.name))) {
+    throw new Error("Resulting block not in configured allowlist");
+  }
   const { model, billOfMaterials } = normalizeModel(size, states);
   return blueprintPackageSchema.parse({
     blueprint: { schemaVersion: 1, id, protocolVersion: blueprintProtocolVersion, ...markers, billOfMaterials }, model,

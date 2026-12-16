@@ -74,6 +74,8 @@ Der Executor benutzt Mineflayer/Pathfinder und normale Survival-Spielerinterakti
 
 Meilenstein 3a liefert ausschließlich lokale Blueprint-Daten und berechnet eine Platzierreihenfolge relativ zu explizit übergebenen Trägerblöcken. Die Kompatibilitätsprüfung verwendet die statische Java-1.21.4-Registry, keine Live-Übersetzung. Ein `BuildSequence`-Resultat bescheinigt weder Erreichbarkeit noch Claims, aktuelle Weltzustände, konkrete Survival-Interaktionen oder Paper-/ViaBackwards-Kompatibilität.
 
+Die Vorlagenbibliothek ergänzt deterministische Generatoren, eine lokale Registry und einen lizenz- und hashgebundenen Import. Operatoren müssen Quelle, Lizenz und Allowlisten vertrauenswürdig konfigurieren; weder eine Registrierung noch ein Stil-Brief bewirkt eine Aktion oder ersetzt den Verifier. Der Verifier fordert derzeit für alle Vorlagen Außentüren und lehnt türlose Varianten ab. Web-Grounding ist nicht implementiert, weil das bestehende Text-Budget-Gateway keine Recherchekosten absichert.
+
 ```mermaid
 flowchart LR
   T[Template + Rotation + Palette] --> V[Terrain- und Claim-Snapshot]
