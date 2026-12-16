@@ -56,6 +56,7 @@ export function startBotClient(
         port: config.port,
         username: config.username,
         auth: config.auth,
+        respawn: false,
         version: config.protocolVersion,
         profilesFolder: config.authCacheDir
       });
@@ -78,7 +79,15 @@ export function startBotClient(
       onUnconfirmed: () => console.warn(`Proxy routing was not confirmed for target ${config.targetServer}`)
     });
 
+    let floating = false;
+    const setFloating = (enabled: boolean): void => {
+      if (enabled === floating) return;
+      currentBot.setControlState("jump", enabled);
+      floating = enabled;
+      if (enabled) console.info("Pilot swimming up");
+    };
     const clearConnectionTimers = (): void => {
+      setFloating(false);
       routing.stop();
       if (idleTimer) clearTimeout(idleTimer);
     };
@@ -123,7 +132,21 @@ export function startBotClient(
       });
     };
 
+    currentBot.on("physicsTick", () => {
+      if (stopping || reconnectScheduled) return;
+      const entity = currentBot.entity;
+      setFloating(currentBot.game?.gameMode === "survival" && !!entity &&
+        "isInWater" in entity && entity.isInWater === true);
+    });
+    currentBot.on("death", () => {
+      if (stopping || reconnectScheduled) return;
+      console.error("Pilot stopped after death");
+      stopping = true;
+      clearConnectionTimers();
+      currentBot.quit("Survival protection check required");
+    });
     currentBot.on("spawn", () => {
+      if (stopping || reconnectScheduled) return;
       attempt = 0;
       scheduleIdleLook();
       routing.onSpawn();

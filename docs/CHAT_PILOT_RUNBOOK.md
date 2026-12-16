@@ -116,6 +116,11 @@ Preis-/Budgetwerte stehen in `deploy/chat-pilot.env` (Gemini API Standard, gepr�
 
 ## 5. Stop, Daten und Rollback
 
+Im Survival-Modus hält der Pilot im Wasser die Sprungtaste zum Auftauchen (`pilot_swims`).
+Er sucht kein Ufer und verändert keine Blöcke. Bei Tod trennt er die Verbindung ohne
+automatischen Respawn oder Reconnect (`pilot_deaths`). Vor erneutem Start den Spawn und
+den UUID-gebundenen Schadensschutz auf Survival prüfen.
+
 Bei jedem unerwarteten Verhalten, fehlender Bestätigung, Budget-/Preisproblem, Log-Leck oder Host-Unsicherheit:
 
 ```sh
