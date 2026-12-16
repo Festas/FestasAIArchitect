@@ -142,6 +142,9 @@ JS
     /Architect depot approach unavailable$/ { depot_unavailable++ }
     /Architect job return arrived$/ { job_return_arrived++ }
     /Architect job return unavailable$/ { job_return_unavailable++ }
+    match($0, /Architect job return failure (claim|path|no-stance)$/) {
+      job_return_failure[substr($0, RSTART + 29, RLENGTH - 29)]++
+    }
     match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
     /Architect snapshot unavailable \([A-Z_]+\)$/ { asnap[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
@@ -172,6 +175,7 @@ JS
       for (c in shortage) printf "architect_material_retry_%s=%d\n", c, shortage[c]
       if (depot_arrived || depot_unavailable) printf "architect_depot_approach_arrived=%d\narchitect_depot_approach_unavailable=%d\n", depot_arrived, depot_unavailable
       if (job_return_arrived || job_return_unavailable) printf "architect_job_return_arrived=%d\narchitect_job_return_unavailable=%d\n", job_return_arrived, job_return_unavailable
+      for (c in job_return_failure) printf "architect_job_return_%s=%d\n", c, job_return_failure[c]
       if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
       for (c in asnap) printf "architect_snapshot_%s=%d\n", c, asnap[c]

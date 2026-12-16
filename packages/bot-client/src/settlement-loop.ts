@@ -99,12 +99,13 @@ export class SettlementLoop {
           return point ? [point] : [];
         })
           .filter(point => distance(point, coords(bot.entity.position)) <= 48);
-        const approach = async (point: Position) => {
+        const approach = async (point: Position, returning = false) => {
           try {
             await walker.travel(point);
             return true;
           } catch (error) {
             if (!(error instanceof Unreachable || error instanceof ClaimUnavailable) && valid()) throw error;
+            if (returning && valid()) console.warn(`Architect job return failure ${error instanceof ClaimUnavailable ? "claim" : "path"}`);
             return false;
           }
         };
@@ -114,9 +115,12 @@ export class SettlementLoop {
           // A resource turn can move the client beyond the job's loaded chunks.
           const candidates = [...stances().sort((a,b) => distance(a, job.origin) - distance(b, job.origin)).slice(0,3),
             ...walker.approachStances(job.origin)];
-          if (!candidates.length) return "not-loaded";
+          if (!candidates.length) {
+            console.warn("Architect job return failure no-stance");
+            return "not-loaded";
+          }
           const attempt = this.advance("return");
-          const arrived = await approach(candidates[attempt % candidates.length]);
+          const arrived = await approach(candidates[attempt % candidates.length], true);
           console.info(`Architect job return ${arrived ? "arrived" : "unavailable"}`);
           return arrived ? "pending" : "not-loaded";
         }

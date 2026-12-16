@@ -86,11 +86,13 @@ export class SurvivalActions {
     const m = new Movements(bot);
     m.canDig = m.allow1by1towers = m.canOpenDoors = m.allowParkour = m.allowSprinting = false;
     m.infiniteLiquidDropdownDistance = false;
-    m.maxDropDown = 1;
+    // Pathfinder measures from the feet to the top solid block's Y, not the landing feet.
+    m.maxDropDown = 3;
     m.scafoldingBlocks = [];
     m.placeCost = Infinity;
+    const unsafe = (name: string) => ["water", "lava", "powder_snow"].includes(name);
     m.exclusionAreasStep.push(b => b.position && inside(coords(b.position), this.bounds) &&
-      !["water", "lava", "powder_snow"].includes(b.name) ? 0 : 100);
+      !unsafe(b.name) ? 0 : 100);
     let found = false;
     for (const { result } of bot.pathfinder.getPathFromTo(m, bot.entity.position, goal, {
       timeout: 1000, tickTimeout: 20, optimizePath: false
@@ -103,6 +105,7 @@ export class SurvivalActions {
       }
       if (result.status !== "success" || result.path.length > 96) throw new Unreachable();
       check(result.path.every(n => inside(coords(n), this.bounds) && !n.toBreak.length && !n.toPlace.length));
+      if (result.path.some(n => unsafe(this.name(coords(n)) ?? ""))) throw new Unreachable();
       found = true;
       break;
     }
@@ -159,7 +162,7 @@ export class SurvivalActions {
     if (distance < 3) return [];
     const vx = dx / distance, vz = dz / distance;
     const candidates: Position[] = [];
-    for (const step of [Math.min(16, distance), Math.min(8, distance)]) {
+    for (const step of [Math.min(16, distance), Math.min(8, distance), Math.min(4, distance)]) {
       for (const side of [0, -4, 4, -8, 8]) {
         const px = Math.round(x + step * vx - side * vz);
         const pz = Math.round(z + step * vz + side * vx);
