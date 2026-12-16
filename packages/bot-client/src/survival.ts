@@ -20,6 +20,7 @@ type Resources = {
   bounds: SnapshotBounds;
   grove: Tree[];
   pending_replants: { root: Position; species: string; tries: number; retryAt?: number }[];
+  tendRetryAt?: number;
   scaffold?: { p: Position; exit: Position; retryAt: number };
   quarries: Quarry[];
   crafting_table?: Position;
@@ -52,6 +53,7 @@ function read(db: BotDatabase, raw = db.getArchitectMeta(KEY)): Resources | unde
       t.height >= 3 && t.height <= 5 && typeof t.planted === "boolean");
   }
   s.pending_replants ??= [];
+  check(s.tendRetryAt === undefined || Number.isSafeInteger(s.tendRetryAt) && s.tendRetryAt >= 0);
   check(s.pending_replants.length <= 64 && s.pending_replants.every(r =>
     Number.isInteger(r.tries) && r.tries >= 0 && r.tries <= 4 &&
     (r.retryAt === undefined || Number.isSafeInteger(r.retryAt)) &&
@@ -210,7 +212,9 @@ export class SurvivalQueue extends SurvivalActions {
           return q[1] < p[1] && ground.has(name ?? "") ||
             name && cube(name) && targets.get(String(q)) === name && (q[1] < p[1] || cube(item));
         });
-      const target = remaining.find(t => t.p[1] === remaining[0].p[1] &&
+      const stock = this.inventory();
+      const target = remaining.find(t => stock[t.item] > 0 && supportFor(t)) ??
+        remaining.find(t => t.p[1] === remaining[0].p[1] &&
         (plants.has(t.current) || supportFor(t))) ?? remaining[0];
       const { p, item, current } = target;
       return await this.attempt(String(p), async a => {
@@ -631,16 +635,27 @@ export class SurvivalQueue extends SurvivalActions {
   }
 
   private async tend() {
+    if (!this.state.grove.length || (this.state.tendRetryAt ?? 0) > Date.now()) return false;
+    // A maintenance turn interrupted by the lease must not consume the next build turn too.
+    this.live();
+    this.state.tendRetryAt = Date.now() + 60_000;
+    this.save();
     let failures = 0;
-    for (const tree of this.state.grove) {
-      try {
-        if (await this.tendTree(tree)) return true;
-      } catch {
-        this.live();
-        if (++failures >= 2) break;
+    try {
+      for (const tree of this.state.grove) {
+        try {
+          if (await this.tendTree(tree)) return true;
+        } catch {
+          this.live();
+          if (++failures >= 2) break;
+        }
       }
+      return false;
+    } finally {
+      this.live();
+      delete this.state.tendRetryAt;
+      this.save();
     }
-    return false;
   }
 
   private async tendTree(tree: Tree) {
