@@ -124,14 +124,21 @@ export class SurvivalActions {
     check(String(coords(this.bot.entity.position)) === String(p));
   }
 
-  protected async reach(p: Position, target = p) {
+  protected async reach(p: Position, target = p, clearing = false) {
     this.live();
+    const center = this.vector(p).offset(.5, .5, .5);
+    const unobstructed = (eye: typeof center) => {
+      const toward = center.minus(eye);
+      return !this.bot.world.raycast(eye, toward.clone().normalize(), toward.norm() - .01, block =>
+        !block.position.equals(this.vector(p)) && block.boundingBox === "block");
+    };
     const visible = () => {
       const feet = this.bot.entity.position;
+      const eye = feet.offset(0, 1.6, 0);
       const b = this.at(p);
-      return b && feet.offset(0, 1.6, 0).distanceTo(b.position.offset(.5, .5, .5)) <= 4.3 &&
-        (Math.abs(feet.x - target[0] - .5) > .81 || Math.abs(feet.z - target[2] - .5) > .81) &&
-        this.bot.canSeeBlock(b);
+      return b && eye.distanceTo(center) <= 4.3 &&
+        (clearing || Math.abs(feet.x - target[0] - .5) > .81 || Math.abs(feet.z - target[2] - .5) > .81) &&
+        (this.bot.canSeeBlock(b) || clearing && b.boundingBox === "empty" && unobstructed(eye));
     };
     if (!visible()) {
       const candidates = [];
@@ -140,14 +147,12 @@ export class SurvivalActions {
         return block && (block.name === "air" || block.boundingBox === "empty" && CLEARABLE.has(block.name));
       };
       for (let dy = -5; dy <= 1; dy++) for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
-        if (dx === 0 && dz === 0) continue;
+        if (!clearing && dx === 0 && dz === 0) continue;
         const feet = add(target, [dx, dy, dz]);
         const eye = this.vector(feet).offset(.5, 1.6, .5);
-        const toward = this.vector(p).offset(.5, .5, .5).minus(eye);
-        if (toward.norm() <= 4.2 && passable(feet) && passable(up(feet)) &&
+        if (eye.distanceTo(center) <= 4.2 && passable(feet) && passable(up(feet)) &&
           this.at(up(feet, -1))?.boundingBox === "block" &&
-          !this.bot.world.raycast(eye, toward.clone().normalize(), toward.norm() - .01, b =>
-            !b.position.equals(this.vector(p)) && b.boundingBox === "block")) {
+          unobstructed(eye)) {
           candidates.push(new goals.GoalBlock(...feet));
         }
       }
@@ -175,7 +180,7 @@ export class SurvivalActions {
 
   protected async dig(p: Position, expected: string, tool?: string, safe?: () => boolean) {
     if (tool) await this.equip(tool);
-    const b = await this.reach(p);
+    const b = await this.reach(p, p, CLEARABLE.has(expected));
     check(b.name === expected && b.diggable && this.bot.canDigBlock(b) && (!tool || this.bot.heldItem?.name === tool));
     check(!safe || safe());
     const started = Date.now();
