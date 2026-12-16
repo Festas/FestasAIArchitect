@@ -109,6 +109,7 @@ JS
     /Architect step (failed|partial)$/ { afail++ }
     /Architect step bridge-unavailable$/ { abridge++ }
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
+    match($0, /Architect schema issue [A-Za-z0-9_.]+ [a-z_]+$/) { aschema[substr($0, RSTART + 23, RLENGTH - 23)]++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ [a-z_]+$/) { aprog = substr($0, RSTART + 18, RLENGTH - 18) }
     match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
@@ -138,6 +139,7 @@ JS
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
       for (c in asnap) printf "architect_snapshot_%s=%d\n", c, asnap[c]
       for (c in claim) printf "architect_claim_%s=%d\n", c, claim[c]
+      for (c in aschema) { k = c; gsub(/ /, ":", k); printf "architect_schema_%s=%d\n", k, aschema[c] }
       for (c in afreason) printf "architect_failure_%s=%d\n", c, afreason[c]
       for (c in abcat) printf "architect_bridge_%s=%d\n", c, abcat[c]
       for (c in oauth) printf "microsoft_oauth_error_%s=%d\n", c, oauth[c]

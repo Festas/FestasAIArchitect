@@ -59,6 +59,43 @@ function materialsFor(survey: SiteSurvey): Set<string> {
   return candidates;
 }
 
+// Descriptive prose is cosmetic. Repair length and punctuation instead of discarding a whole design.
+function prose(value: unknown, limit: number): unknown {
+  if (typeof value !== "string") return value;
+  const text = value.normalize("NFC").replace(/[\u2013\u2014;/&+]/g, " - ").replace(/[!?]/g, ".")
+    .replace(/[^\p{L}\p{M}\p{N} ,.'’():-]/gu, " ").replace(/\s+/g, " ").trim();
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit);
+  return (cut.lastIndexOf(" ") > limit / 2 ? cut.slice(0, cut.lastIndexOf(" ")) : cut).replace(/[ ,:-]+$/, "");
+}
+
+export function normalizeCharter(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const input = raw as Record<string, unknown>;
+  const output: Record<string, unknown> = { ...input,
+    name: prose(input.name, 60), identity: prose(input.identity, 160), siteRationale: prose(input.siteRationale, 160) };
+  const form = input.form;
+  if (form && typeof form === "object" && !Array.isArray(form)) {
+    const f = { ...form } as Record<string, unknown>;
+    if (f.roof === "flat") f.roofRise = 0;
+    else if (f.roofRise === 0) f.roofRise = 1;
+    output.form = f;
+  }
+  const eras = input.eraPalettes;
+  if (eras && typeof eras === "object" && !Array.isArray(eras)) {
+    output.eraPalettes = Object.fromEntries(Object.entries(eras).map(([era, palette]) => {
+      if (!palette || typeof palette !== "object" || Array.isArray(palette)) return [era, palette];
+      const p = { ...palette } as Record<string, unknown>;
+      for (const key of ["primary", "accent"]) {
+        if (Array.isArray(p[key])) p[key] = [...new Set(p[key] as unknown[])].slice(0, 6);
+        else if (typeof p[key] === "string") p[key] = [p[key]];
+      }
+      return [era, p];
+    }));
+  }
+  return output;
+}
+
 export async function inventCharter(
   survey: SiteSurvey, model: string, call: (request: LLMTextRequest) => Promise<{ text: string }>,
   survival = false
@@ -78,13 +115,15 @@ roofRise:0..6 (0 only for flat),overhang:0..2,facadeRhythm:2..5,windows:narrow|p
 eraPalettes with keys PIONEER_CAMP, EARLY_VILLAGE, GROWING_TOWN, MATURE_CITY. Each contains
 primary and accent (1 to 6 distinct blocks each), road (one block), light (minecraft:torch or minecraft:lantern).
 Choose primary, accent and road only from allowedMaterials. Explain the terrain and biome influence.
+name: at most 60 characters. identity and siteRationale: one sentence of at most 160 characters each,
+using only letters, digits, spaces and , . ' ( ) : - characters.
 No coordinates, commands, markdown, or extra fields.`,
     userMessage: JSON.stringify({ survey, allowedMaterials: [...palette], ...(survival ? { availableLighting: ["minecraft:torch"] } : {}) }),
     maxOutputTokens: 1_500,
     timeoutMs: 15_000
   });
   if (Buffer.byteLength(response.text) > 8_192) throw new Error("Charter response exceeds the byte limit");
-  const charter = ArchitecturalCharterSchema.parse(JSON.parse(response.text));
+  const charter = ArchitecturalCharterSchema.parse(normalizeCharter(JSON.parse(response.text)));
   for (const era of SettlementEraSchema.options) {
     const { primary, accent, road, light } = charter.eraPalettes[era];
     for (const material of [...primary, ...accent, road, light]) validateState(material);
