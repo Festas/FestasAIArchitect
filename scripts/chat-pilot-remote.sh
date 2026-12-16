@@ -124,6 +124,7 @@ JS
     /Architect step (failed|partial)$/ { afail++ }
     /Architect step bridge-unavailable$/ { abridge++ }
     /Architect physical lease renewed$/ { lease_renewed++ }
+    /Architect untouched quarry released$/ { quarry_released++ }
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     match($0, /Architect schema issue [A-Za-z0-9_.]+ [a-z_]+$/) { aschema[substr($0, RSTART + 23, RLENGTH - 23)]++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ [a-z_]+$/) { aprog = substr($0, RSTART + 19, RLENGTH - 19) }
@@ -169,6 +170,7 @@ JS
       printf "pilot_shore_reached=%d\npilot_shore_not_found=%d\npilot_spawn_rescues=%d\n", shore, noshore, rescue
       printf "architect_built=%d\narchitect_idle=%d\narchitect_deferred=%d\narchitect_failed=%d\narchitect_bridge_unavailable=%d\n", abuilt, aidle, adefer, afail, abridge
       if (lease_renewed) printf "architect_physical_lease_renewed=%d\n", lease_renewed
+      if (quarry_released) printf "architect_quarry_released=%d\n", quarry_released
       for (c in acode) printf "architect_code_%s=%d\n", c, acode[c]
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
       if (aprog != "") printf "architect_progress=%s\n", aprog

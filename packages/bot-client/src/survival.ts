@@ -28,6 +28,7 @@ type Resources = {
   scaffold?: { p: Position; exit: Position; retryAt: number };
   quarries: Quarry[];
   quarryCandidate?: number;
+  quarryCooldowns?: { corner: Position; until: number }[];
   crafting_table?: Position;
   workbenchFailures?: number;
   furnace?: Position;
@@ -64,6 +65,8 @@ function read(db: BotDatabase, raw = db.getArchitectMeta(KEY)): Resources | unde
   check(s.tendRetryAt === undefined || Number.isSafeInteger(s.tendRetryAt) && s.tendRetryAt >= 0);
   check(s.workbenchFailures === undefined || s.crafting_table && s.workbenchFailures === 1);
   check(s.quarryCandidate === undefined || Number.isSafeInteger(s.quarryCandidate) && s.quarryCandidate >= 0);
+  check(s.quarryCooldowns === undefined || s.quarryCooldowns.length <= 16 &&
+    s.quarryCooldowns.every(({corner, until}) => inside(corner, bounds) && Number.isSafeInteger(until) && until >= 0));
   check(s.groveCooldowns === undefined || s.groveCooldowns.length <= 64 && s.groveCooldowns.every(({root, until}) =>
     inside(root, bounds) && Number.isSafeInteger(until) && until >= 0));
   check(s.pending_replants.length <= 64 && s.pending_replants.every(r =>
@@ -574,6 +577,8 @@ export class SurvivalQueue extends SurvivalActions {
         const parcel: SnapshotBounds = {
           world: this.bounds.world, min: [x-radius, y-layers, z-radius], max: [x+radius, y, z+radius]
         };
+        if (this.state.quarryCooldowns?.some(({corner, until}) =>
+          until > Date.now() && near(corner, parcel.min[0], parcel.min[2], 2))) continue;
         const surface = planQuarryTerraces(parcel, this.bounds).filter(p => p[1] === y);
         const valid = surface.every(p => {
           const top = this.at(up(p));
@@ -649,7 +654,19 @@ export class SurvivalQueue extends SurvivalActions {
     this.save();
     const soil = name === "dirt" || name === "grass_block";
     this.phase = "quarry-dig";
-    await this.dig(p, name, soil ? undefined : pick, safe);
+    try { await this.dig(p, name, soil ? undefined : pick, safe); }
+    catch (error) {
+      this.live();
+      if (error instanceof Unreachable && quarry.cursor === 0 && this.name(p) === name) {
+        const now = Date.now();
+        this.state.quarryCooldowns = [...(this.state.quarryCooldowns ?? [])
+          .filter(c => c.until > now).slice(-15), { corner: quarry.parcel.min, until: now + 300_000 }];
+        quarries.pop();
+        this.save();
+        console.info("Architect untouched quarry released");
+      }
+      throw error;
+    }
     quarry.cursor++;
     delete quarry.digging;
     this.save();
