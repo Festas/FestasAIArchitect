@@ -4,6 +4,13 @@ import {
   type BridgeRequest,
   type BridgeResponse
 } from "./paper-bridge.js";
+import {
+  BuildRequestSchema,
+  BuildResultSchema,
+  validateBuildApplyRequest,
+  type BuildRequest,
+  type BuildResult
+} from "./build-bridge.js";
 
 export interface RedisCommandClient {
   isOpen: boolean;
@@ -18,6 +25,7 @@ export interface RedisBridgeOptions {
   timeoutMs?: number;
   pollIntervalMs?: number;
   reconnectAttempts?: number;
+  buildTimeoutMs?: number;
   now?: () => number;
   sleep?: (milliseconds: number) => Promise<void>;
 }
@@ -31,6 +39,7 @@ export class RedisBridgeClient {
   private readonly timeoutMs: number;
   private readonly pollIntervalMs: number;
   private readonly reconnectAttempts: number;
+  private readonly buildTimeoutMs: number;
   private readonly now: () => number;
   private readonly sleep: (milliseconds: number) => Promise<void>;
 
@@ -42,12 +51,16 @@ export class RedisBridgeClient {
     this.timeoutMs = options.timeoutMs ?? 5_000;
     this.pollIntervalMs = options.pollIntervalMs ?? 50;
     this.reconnectAttempts = options.reconnectAttempts ?? 3;
+    this.buildTimeoutMs = options.buildTimeoutMs ?? 300_000;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
     if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs < 1 || this.timeoutMs > 5_000
       || !Number.isSafeInteger(this.pollIntervalMs) || this.pollIntervalMs < 1 || this.pollIntervalMs > 1_000
       || !Number.isSafeInteger(this.reconnectAttempts) || this.reconnectAttempts < 1 || this.reconnectAttempts > 5) {
       throw new Error("Redis bridge timeout, poll interval, or reconnect attempts exceed safe limits");
+    }
+    if (!Number.isSafeInteger(this.buildTimeoutMs) || this.buildTimeoutMs < 1_000 || this.buildTimeoutMs > 300_000) {
+      throw new Error("Redis build bridge timeout exceeds safe limits");
     }
   }
 
@@ -98,6 +111,19 @@ export class RedisBridgeClient {
     throw new RedisBridgeError("TIMEOUT", "Timed out waiting for Paper bridge response");
   }
 
+  async applyBuild(input: unknown, maxVolume?: number): Promise<BuildResult> {
+    const request = validateBuildApplyRequest(input, maxVolume);
+    return this.requestBuild(request);
+  }
+
+  async undoBuild(input: unknown): Promise<BuildResult> {
+    const request = BuildRequestSchema.parse(input);
+    if (request.operation !== "build.undo") {
+      throw new RedisBridgeError("INTERNAL", "Expected a build.undo request");
+    }
+    return this.requestBuild(request);
+  }
+
   async getSnapshot<T>(snapshotKey: string, validator: SnapshotValidator<T>): Promise<T> {
     if (!/^festas:ai:snapshot:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(snapshotKey)) {
       throw new RedisBridgeError("INTERNAL", "Snapshot key is outside the bridge namespace");
@@ -135,6 +161,53 @@ export class RedisBridgeClient {
   private async connect(client: RedisCommandClient): Promise<void> {
     if (!client.isOpen) await client.connect();
     if (!client.isOpen) throw new Error("Redis client did not enter the open state");
+  }
+
+  private async requestBuild(request: BuildRequest): Promise<BuildResult> {
+    const deadline = Math.min(Date.parse(request.deadline), this.now() + this.buildTimeoutMs);
+    if (deadline <= this.now()) throw new RedisBridgeError("TIMEOUT", "Bridge request deadline has expired");
+    const requestKey = `${this.prefix}:rpc:requests`;
+    const replyKey = `${this.prefix}:rpc:reply:${request.requestId}`;
+    const payload = JSON.stringify(request);
+    if (new TextEncoder().encode(payload).byteLength > 20 * 1024 * 1024) {
+      throw new RedisBridgeError("INTERNAL", "Paper build request exceeds the byte limit");
+    }
+    let published = false;
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt < this.reconnectAttempts && this.now() < deadline; attempt += 1) {
+      let client: RedisCommandClient | undefined;
+      try {
+        client = this.options.clientFactory();
+        await this.withDeadline(this.connect(client), client, deadline);
+        if (!published) {
+          await this.withDeadline(client.sendCommand(["XADD", requestKey, "*", "payload", payload]), client, deadline);
+          published = true;
+        }
+        while (this.now() < deadline) {
+          const response = await this.withDeadline(client.sendCommand(["GET", replyKey]), client, deadline);
+          if (typeof response === "string") {
+            if (new TextEncoder().encode(response).byteLength > 4_096) {
+              throw new RedisBridgeError("INTERNAL", "Paper build response exceeds the byte limit");
+            }
+            const parsed = BuildResultSchema.parse(JSON.parse(response));
+            if (parsed.requestId !== request.requestId || parsed.jobId !== request.jobId) {
+              throw new RedisBridgeError("INTERNAL", "Build reply request IDs do not match");
+            }
+            return parsed;
+          }
+          await this.sleep(Math.min(this.pollIntervalMs, deadline - this.now()));
+        }
+      } catch (error) {
+        if (error instanceof RedisBridgeError && error.code === "TIMEOUT") throw error;
+        if (error instanceof RedisBridgeError) throw error;
+        lastError = error;
+      } finally {
+        if (client?.isOpen) await client.close();
+      }
+    }
+    if (lastError !== undefined) throw new RedisBridgeError("INTERNAL", "Redis build bridge connection failed", { cause: lastError });
+    throw new RedisBridgeError("TIMEOUT", "Timed out waiting for Paper build response");
   }
 
   private async withDeadline<T>(operation: Promise<T>, client: RedisCommandClient, deadline: number): Promise<T> {
@@ -183,6 +256,23 @@ export class InMemoryBridgeAdapter {
     const response = BridgeResponseSchema.parse(await this.options.handler(request));
     if (response.requestId !== request.requestId) {
       throw new RedisBridgeError("INTERNAL", "Bridge reply request ID does not match");
+    }
+    return response;
+  }
+}
+
+export interface InMemoryBuildBridgeOptions {
+  handler: (request: BuildRequest) => Promise<BuildResult> | BuildResult;
+}
+
+export class InMemoryBuildBridgeAdapter {
+  constructor(private readonly options: InMemoryBuildBridgeOptions) {}
+
+  async request(input: unknown): Promise<BuildResult> {
+    const request = BuildRequestSchema.parse(input);
+    const response = BuildResultSchema.parse(await this.options.handler(request));
+    if (response.requestId !== request.requestId || response.jobId !== request.jobId) {
+      throw new RedisBridgeError("INTERNAL", "Build reply request IDs do not match");
     }
     return response;
   }

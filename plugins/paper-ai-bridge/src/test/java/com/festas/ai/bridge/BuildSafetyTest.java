@@ -1,0 +1,148 @@
+package com.festas.ai.bridge;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
+
+import static com.festas.ai.bridge.ClaimProtectionAdapter.Status;
+
+public final class BuildSafetyTest {
+    public static void main(String[] args) throws Exception {
+        rotationsAndBoundsIncludeNegativeEdges();
+        buildVolumeAndAllowlistFailClosed();
+        claimsRequireExplicitAllow();
+        undoJournalPersistsBeforeAndAfterStatesAndPause();
+    }
+
+    private static void rotationsAndBoundsIncludeNegativeEdges() {
+        check(java.util.Arrays.equals(BuildRules.rotate(2, 1, 90), new long[]{-1, 2}),
+                "90-degree rotation is deterministic");
+        check(java.util.Arrays.equals(BuildRules.rotate(-2, -1, 270), new long[]{-1, 2}),
+                "negative coordinates rotate without truncation");
+
+        BridgeConfig config = config();
+        check(BuildRules.withinZone(config, "survival", -16, 0, -16), "inclusive minimum is allowed");
+        check(BuildRules.withinZone(config, "survival", 31, 127, 31), "inclusive maximum is allowed");
+        check(!BuildRules.withinZone(config, "survival", -17, 0, -16), "outside minimum is rejected");
+        check(!BuildRules.withinZone(config, "lobby", 0, 64, 0), "other worlds are rejected");
+    }
+
+    private static void buildVolumeAndAllowlistFailClosed() {
+        check(BuildRules.volume(List.of(new int[]{-1, 60, -1}, new int[]{0, 60, 0})) == 4,
+                "inclusive bounding volume includes negative coordinates");
+        Set<String> allowed = Set.of("minecraft:stone", "minecraft:oak_planks");
+        check(BuildRules.isAllowedState("minecraft:stone", allowed), "configured safe block is allowed");
+        check(!BuildRules.isAllowedState("minecraft:command_block", Set.of("minecraft:command_block")),
+                "command blocks cannot be allowlisted");
+        check(!BuildRules.isAllowedState("minecraft:tnt", Set.of("minecraft:tnt")), "TNT cannot be allowlisted");
+        check(!BuildRules.isAllowedState("minecraft:chest", Set.of("minecraft:chest")),
+                "containers cannot be allowlisted");
+        check(!BuildRules.isAllowedState("minecraft:water", Set.of("minecraft:water")),
+                "water sources are denied");
+        check(!BuildRules.isAllowedState("minecraft:oak_slab[waterlogged=true]", Set.of("minecraft:oak_slab")),
+                "waterlogged states are denied");
+        Set<String> replaceable = BuildRules.normalizeReplaceableMaterials(
+                List.of("minecraft:grass_block", "minecraft:short_grass"));
+        check(BuildRules.isReplaceable("minecraft:grass_block[snowy=false]", replaceable),
+                "configured natural terrain is replaceable regardless of block state");
+        check(!BuildRules.isReplaceable("minecraft:oak_planks", replaceable),
+                "player-style blocks are not replaceable");
+        check(BuildRules.isAir("minecraft:cave_air"), "cave air counts as air");
+        expectFailure(() -> BuildRules.normalizeReplaceableMaterials(List.of("minecraft:chest")),
+                "containers can never be replaceable");
+        expectFailure(() -> BuildRules.normalizeAllowedMaterials(List.of("minecraft:lava")),
+                "dangerous configured materials must fail plugin startup");
+    }
+
+    private static void claimsRequireExplicitAllow() {
+        check(BuildRules.claimAllowed(Status.ALLOWED), "allowed claims pass");
+        check(!BuildRules.claimAllowed(Status.UNKNOWN), "unknown claims fail closed");
+        check(!BuildRules.claimAllowed(Status.PROTECTED), "protected claims fail closed");
+        check(!BuildRules.allClaimsAllowed(List.of(Status.ALLOWED, Status.UNKNOWN)),
+                "one unknown claim rejects the whole batch before placement");
+        check(!BuildRules.allClaimsAllowed(List.of(Status.ALLOWED, Status.PROTECTED)),
+                "one protected claim rejects the whole batch");
+        check(BuildRules.undoDecision("minecraft:air", "minecraft:air", "minecraft:stone")
+                        == BuildRules.UndoDecision.SKIP,
+                "restarting undo skips a block already restored to its exact pre-build state");
+        check(BuildRules.undoDecision("minecraft:stone", "minecraft:air", "minecraft:stone")
+                        == BuildRules.UndoDecision.RESTORE,
+                "undo restores only the exact recorded pre-build state");
+        check(BuildRules.undoDecision("minecraft:dirt", "minecraft:air", "minecraft:stone")
+                        == BuildRules.UndoDecision.CONFLICT,
+                "undo stops on a conflicting world state");
+    }
+
+    private static void undoJournalPersistsBeforeAndAfterStatesAndPause() throws Exception {
+        Path folder = Files.createTempDirectory("festas-build-journal-");
+        try {
+            BuildJournal journal = new BuildJournal(folder);
+            check(!journal.readPaused(), "missing pause state defaults to unpaused");
+            journal.writePaused(true);
+            check(journal.readPaused(), "pause state persists");
+            journal.writePaused(false);
+            check(!journal.readPaused(), "resume state persists");
+
+            String jobId = "123e4567-e89b-42d3-a456-426614174000";
+            String planHash = "a".repeat(64);
+            journal.createJob(jobId, planHash, "survival");
+            JsonArray batch = new JsonArray();
+            JsonObject block = new JsonObject();
+            block.addProperty("x", -1);
+            block.addProperty("y", 64);
+            block.addProperty("z", 2);
+            block.addProperty("before", "minecraft:air");
+            block.addProperty("after", "minecraft:stone");
+            batch.add(block);
+            journal.appendBatch(jobId, planHash, batch);
+
+            JsonObject recorded = journal.readJob(jobId);
+            JsonObject stored = recorded.getAsJsonArray("batches").get(0).getAsJsonArray().get(0).getAsJsonObject();
+            check("minecraft:air".equals(stored.get("before").getAsString()),
+                    "the exact pre-build state is durable before placement");
+            check("minecraft:stone".equals(stored.get("after").getAsString()),
+                    "the intended state is durable for restart reconciliation");
+            journal.completeJob(jobId, planHash, 1, 0, "claims-v2-test");
+            check("completed".equals(journal.readJob(jobId).get("status").getAsString()),
+                    "completion is durable");
+            journal.markUndone(jobId, planHash);
+            check("undone".equals(journal.readJob(jobId).get("status").getAsString()),
+                    "undo completion is durable");
+        } finally {
+            try (var paths = Files.walk(folder)) {
+                paths.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                    try {
+                        Files.deleteIfExists(path);
+                    } catch (java.io.IOException exception) {
+                        throw new java.io.UncheckedIOException(exception);
+                    }
+                });
+            }
+        }
+    }
+
+    private static BridgeConfig config() {
+        return new BridgeConfig("127.0.0.1", 6379, "", "", false, 0, "festas:ai", "test",
+                "survival", -16, 31, 0, 127, -16, 31, 16, 2, 65_536, 1, 5_000, 30, 18.0,
+                false, null, false, 262_144, 64, 300_000, List.of("minecraft:stone"),
+                List.of("minecraft:grass_block", "minecraft:short_grass"), true,
+                new BridgeZone("survival", -16, 31, 0, 127, -16, 31));
+    }
+
+    private static void expectFailure(Runnable action, String message) {
+        try {
+            action.run();
+        } catch (IllegalArgumentException expected) {
+            return;
+        }
+        throw new AssertionError(message);
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+}

@@ -67,8 +67,14 @@ val claimProtectionProviderTest = tasks.register<JavaExec>("claimProtectionProvi
     mainClass.set("com.festas.ai.bridge.ClaimProtectionProviderTest")
 }
 
+val buildSafetyTest = tasks.register<JavaExec>("buildSafetyTest") {
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath + sourceSets["main"].compileClasspath
+    mainClass.set("com.festas.ai.bridge.BuildSafetyTest")
+}
+
 tasks.named("check") {
-    dependsOn(claimProtectionTest, claimProtectionProviderTest)
+    dependsOn(claimProtectionTest, claimProtectionProviderTest, buildSafetyTest)
 }
 
 // Claim tests run through claimProtectionTest; the JUnit test task has nothing to discover.
