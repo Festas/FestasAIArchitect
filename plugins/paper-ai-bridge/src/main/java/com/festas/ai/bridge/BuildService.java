@@ -394,6 +394,9 @@ final class BuildService {
         return material.endsWith("_sign") || material.endsWith("_wall_sign")
                 || material.endsWith("_banner") || material.endsWith("_wall_banner")
                 || material.endsWith("_torch") || material.endsWith("_lantern")
+                || material.endsWith("_door") || material.endsWith("_trapdoor")
+                || material.endsWith("_fence_gate") || material.equals("minecraft:flower_pot")
+                || material.equals("minecraft:torch") || material.equals("minecraft:lantern")
                 || Set.of("minecraft:glowstone", "minecraft:sea_lantern", "minecraft:redstone_lamp",
                         "minecraft:shroomlight").contains(material);
     }

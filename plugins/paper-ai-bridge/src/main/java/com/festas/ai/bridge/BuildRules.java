@@ -21,7 +21,7 @@ final class BuildRules {
             "tnt", "spawner", "trial_spawner", "command_block", "chain_command_block",
             "repeating_command_block", "structure_block", "structure_void", "jigsaw",
             "bedrock", "barrier", "end_portal", "end_gateway", "nether_portal",
-            "fire", "soul_fire", "end_crystal"
+            "fire", "soul_fire", "end_crystal", "iron_door", "iron_trapdoor"
     );
     private static final Set<String> CONTAINERS = Set.of(
             "chest", "trapped_chest", "ender_chest", "barrel", "hopper", "furnace",
