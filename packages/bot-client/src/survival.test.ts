@@ -299,6 +299,27 @@ test("the bootstrap retries another workbench site on forest ground after a deni
   assert.deepEqual(actions, ["table"]);
 });
 
+test("stone supply replaces a missing saved workbench even after a depot chest was registered", async () => {
+  const { db, queue, bot, blocks } = setup();
+  const missing = [12, 65, 0];
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [], quarries: [], stored: {}, crafting_table: missing, chest: [10,65,0]
+  }));
+  const table = { name: "crafting_table", count: 1 };
+  Object.assign(bot, {
+    registry: minecraftData("1.21.4"),
+    inventory: { items: () => [table, { name: "oak_planks", count: 3 }, { name: "stick", count: 2 }] },
+    heldItem: table,
+    placeBlock: async () => { blocks.set(65, "crafting_table"); }
+  });
+  const project = { ...job, mode: "AUTONOMOUS_SURVIVAL" as const, blocks: [
+    { position: [0,65,0] as Position, state: "minecraft:cobblestone" }
+  ] };
+  assert.equal(await queue().tick(project), "pending");
+  assert.notDeepEqual(JSON.parse(db.getArchitectMeta("survival:v1")!).crafting_table, missing);
+  assert.equal(blocks.get(65), "crafting_table");
+});
+
 test("a crafted chest does not block the depot floor while its placement is still unsupported", async () => {
   const { db, queue, bot, actions } = setup();
   const blockAt = bot.blockAt;

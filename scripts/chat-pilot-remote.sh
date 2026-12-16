@@ -87,6 +87,21 @@ for (const r of db.prepare(`SELECT state, COUNT(*) n,
   console.log(`llm_today_${r.state}=calls:${r.n} tokens:${r.t} microusd:${r.c}`);
 console.log(`llm_limit=tokens:${process.env.MAX_DAILY_LLM_TOKENS} usd:${process.env.MAX_DAILY_LLM_BUDGET_USD}`);
 JS
+  # Report only counts and presence flags; never print stored coordinates or JSON.
+  docker exec -i "$container" node --no-warnings - <<'JS' 2>/dev/null || echo "architect_resource_state=unavailable"
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.env.SQLITE_PATH, { readOnly: true });
+const row = db.prepare("SELECT value FROM architect_meta WHERE key = 'survival:v1'").get();
+if (row) {
+  const state = JSON.parse(row.value);
+  console.log(`architect_grove_registered=${state.grove.length}`);
+  console.log(`architect_pending_replants=${state.pending_replants?.length ?? 0}`);
+  console.log(`architect_quarries_registered=${state.quarries.length}`);
+  console.log(`architect_quarry_steps=${state.quarries.reduce((n, q) => n + (Number.isSafeInteger(q.cursor) && q.cursor >= 0 ? q.cursor : 0), 0)}`);
+  console.log(`architect_workbench_saved=${Number(Array.isArray(state.crafting_table))}`);
+  console.log(`architect_depot_chest_saved=${Number(Array.isArray(state.chest))}`);
+}
+JS
   if ! logs="$(bot_logs)"; then
     echo "Could not read the pilot container logs" >&2
     return 1
@@ -111,7 +126,7 @@ JS
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     match($0, /Architect schema issue [A-Za-z0-9_.]+ [a-z_]+$/) { aschema[substr($0, RSTART + 23, RLENGTH - 23)]++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ [a-z_]+$/) { aprog = substr($0, RSTART + 19, RLENGTH - 19) }
-    match($0, /Architect survival (prepare|bootstrap|occupied|unloaded|reserve|tend|clear|support|supply|place|grove|grove-access|craft|station|depot-chest|quarry-tool|quarry-survey|quarry-cut)-(unreachable|sight|claim|dig|precondition)$/) {
+    match($0, /Architect survival (prepare|bootstrap|occupied|unloaded|reserve|tend|clear|support|supply|place|grove|grove-access|craft(-access|-recipe|-interaction|-result)?|station|depot-chest|quarry-tool|quarry-survey|quarry-cut)-(unreachable|sight|claim|dig|precondition)$/) {
       physical[substr($0, RSTART + 19, RLENGTH - 19)]++
     }
     match($0, /Architect grove search (no-logs|reserved|cooldown|shape)$/) {
