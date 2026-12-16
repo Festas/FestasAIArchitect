@@ -143,7 +143,8 @@ export class SurvivalQueue extends SurvivalActions {
   }
 
   private report(error: unknown) {
-    const reason = error instanceof Unreachable ? "unreachable" : error instanceof ClaimUnavailable ? "claim" : "precondition";
+    const reason = error instanceof SightUnavailable ? "sight" : error instanceof Unreachable ? "unreachable" :
+      error instanceof ClaimUnavailable ? "claim" : error instanceof DigFailure ? "dig" : "precondition";
     console.warn(`Architect survival ${this.phase}-${reason}`);
   }
 
@@ -528,9 +529,11 @@ export class SurvivalQueue extends SurvivalActions {
 
   private async mine() {
     const pick = this.tool("pickaxe");
+    this.phase = "quarry-tool";
     if (!pick) return this.supply(this.inventory().cobblestone >= 3 ? "stone_pickaxe" : "wooden_pickaxe");
     const quarries = this.state.quarries;
     let quarry = quarries.at(-1);
+    this.phase = "quarry-survey";
     if (!quarry || quarry.cursor === planQuarryTerraces(quarry.parcel, this.bounds).length) {
       check(quarries.length < 8);
       let surveyed = 0;
@@ -550,6 +553,7 @@ export class SurvivalQueue extends SurvivalActions {
       }
     }
     check(quarry);
+    this.phase = "quarry-cut";
     const path = planQuarryTerraces(quarry.parcel, this.bounds);
     const { min, max } = quarry.parcel;
     check(this.available([(min[0] + max[0]) / 2, max[1], (min[2] + max[2]) / 2], 7, true));
@@ -655,17 +659,24 @@ export class SurvivalQueue extends SurvivalActions {
     const names = ["oak", "birch", "spruce", "cherry", "acacia", "jungle"].filter(match);
     const matching = names.flatMap(n => this.bot.registry.blocksByName[`${n}_log`]?.id ?? []);
     check(matching.length);
-    for (const point of this.bot.findBlocks({ matching, maxDistance: 40, count: 1024 })) {
+    const points = this.bot.findBlocks({ matching, maxDistance: 40, count: 1024 });
+    const rejected = new Set<"reserved" | "cooldown" | "shape">();
+    for (const point of points) {
       if (attempts >= 4 || grove.length >= 64) break;
       const root = coords(point);
-      if (!this.available(root, 3, false, true) || this.coolingGrove(root)) continue;
+      if (this.coolingGrove(root)) { rejected.add("cooldown"); continue; }
+      if (!this.available(root, 3, false, true)) { rejected.add("reserved"); continue; }
       const species = this.name(root)?.replace(/_log$/, "");
       if (!species || !names.includes(species)) continue;
       const height = this.naturalTree(root, species);
-      if (!height) continue;
+      if (!height) { rejected.add("shape"); continue; }
       if (await tryTree({ root, species, height, planted: false }, true)) return;
     }
     if (attempts) this.phase = "grove-access";
+    else {
+      if (!points.length) console.warn("Architect grove search no-logs");
+      for (const reason of rejected) console.warn(`Architect grove search ${reason}`);
+    }
     for (const reason of failures) console.warn(`Architect harvest failure (${reason})`);
     throw new Error("No available grove");
   }
