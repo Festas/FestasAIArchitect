@@ -4,6 +4,7 @@ import { planQuarryTerraces } from "@festas/verifier";
 import { SnapshotBoundsSchema, type Position, type SnapshotBounds } from "@festas/shared";
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
 import type { BotDatabase } from "./database.js";
+import { CLEARABLE } from "./project-site.js";
 import { add, check, coords, inside, sides, SurvivalActions, Unreachable, up } from "./survival-actions.js";
 
 type Job = {
@@ -33,8 +34,7 @@ const rock = new Set(["cobblestone", "stone", "stone_bricks", "cobbled_deepslate
   "diorite", "andesite", "sandstone", "red_sandstone", "tuff", "calcite"]);
 const mineable = new Set(["grass_block", "dirt", "stone", "granite", "diorite", "andesite", "tuff", "coal_ore"]);
 const ground = new Set(["grass_block", "dirt", "coarse_dirt", "podzol", "stone", "andesite", "granite", "diorite", "sand", "gravel"]);
-const plants = new Set(["short_grass", "fern", "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet",
-  "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy", "cornflower", "lily_of_the_valley"]);
+const plants: ReadonlySet<string> = CLEARABLE;
 const cube = (name: string) => wood.test(name) || rock.has(name) || name === "dirt";
 const material = (name: string) => cube(name) || name === "torch" || name === "lantern";
 const near = (p: Position, x: number, z: number, r: number) => Math.abs(p[0] - x) <= r && Math.abs(p[2] - z) <= r;
