@@ -811,7 +811,7 @@ final class BuildService {
         private final String snapshotRevision;
         private final String worldState;
 
-        private BuildException(String code, String message) {
+        BuildException(String code, String message) {
             this(code, message, 0, 0, null, "unchanged");
         }
 
