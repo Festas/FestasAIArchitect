@@ -88,6 +88,7 @@ status_report() {
     /Architect step (failed|partial)$/ { afail++ }
     /Architect step bridge-unavailable$/ { abridge++ }
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
+    match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
     /Architect snapshot unavailable \([A-Z_]+\)$/ { asnap[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Architect bridge unavailable \([a-z-]+\)$/ { abcat[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
@@ -108,6 +109,7 @@ status_report() {
       printf "architect_built=%d\narchitect_idle=%d\narchitect_deferred=%d\narchitect_failed=%d\narchitect_bridge_unavailable=%d\n", abuilt, aidle, adefer, afail, abridge
       for (c in acode) printf "architect_code_%s=%d\n", c, acode[c]
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
+      if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
       for (c in asnap) printf "architect_snapshot_%s=%d\n", c, asnap[c]
       for (c in abcat) printf "architect_bridge_%s=%d\n", c, abcat[c]
