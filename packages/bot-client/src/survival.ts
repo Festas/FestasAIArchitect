@@ -629,11 +629,28 @@ export class SurvivalQueue extends SurvivalActions {
     for (let i = 0; i < height; i++) {
       const p = up(root, i);
       if (this.name(p) === "air") continue;
-      await this.dig(p, `${species}_log`, this.tool("axe"), () => this.treeSafe(p, species) &&
-        ["air", `${species}_log`, `${species}_leaves`].includes(this.name(up(p)) ?? ""));
+      try {
+        await this.dig(p, `${species}_log`, this.tool("axe"), () => this.treeSafe(p, species) &&
+          ["air", `${species}_log`, `${species}_leaves`].includes(this.name(up(p)) ?? ""));
+      } catch (error) {
+        if (!(error instanceof SightUnavailable) || !await this.clearGroveSight(tree, p)) throw error;
+        return;
+      }
       if (i === height - 1) this.deferReplant(tree);
       return;
     }
+  }
+
+  private async clearGroveSight({root, species, height}: Tree, trunk: Position) {
+    const eye = this.bot.entity.position.offset(0, 1.6, 0);
+    const leaf = this.firstBlockOnRay(eye, this.vector(trunk).offset(.5, .5, .5));
+    if (!leaf || !near(root, leaf[0], leaf[2], 3) || leaf[1] < root[1] || leaf[1] > root[1] + height ||
+      String(leaf) === String(up(root, height))) return false;
+    const expected = `${species}_leaves`;
+    const natural = () => this.name(leaf) === expected && this.at(leaf)?.getProperties().persistent === false;
+    if (!natural()) return false;
+    await this.dig(leaf, expected, undefined, natural);
+    return true;
   }
 
   private deferReplant({ root, species }: Tree) {

@@ -159,18 +159,24 @@ export class SurvivalActions {
     if (String(coords(this.bot.entity.position)) !== String(p)) throw new Unreachable();
   }
 
+  protected firstBlockOnRay(eye: Bot["entity"]["position"], target: Bot["entity"]["position"]): Position | undefined {
+    const toward = target.minus(eye);
+    const hit = this.bot.world?.raycast(eye, toward.clone().normalize(), toward.norm());
+    // The synchronous implementation returns a Block, not the iterator result in its typings.
+    const point = hit && typeof hit === "object" && "position" in hit ? hit.position : undefined;
+    if (point && typeof point === "object" && "x" in point && "y" in point && "z" in point &&
+      typeof point.x === "number" && typeof point.y === "number" && typeof point.z === "number")
+      return coords({x: point.x, y: point.y, z: point.z});
+  }
+
   private digFace(p: Position, eye: Bot["entity"]["position"]) {
     const position = this.vector(p);
     const center = position.offset(.5, .5, .5);
     const offset = eye.minus(center);
     for (const [x,y,z] of faces) {
       if (offset.x*x + offset.y*y + offset.z*z <= .5) continue;
-      const toward = center.offset(x*.49,y*.49,z*.49).minus(eye);
-      const hit = this.bot.world?.raycast(eye, toward.clone().normalize(), toward.norm());
-      // The synchronous implementation returns a Block, not the iterator result in its typings.
-      const point = hit && typeof hit === "object" && "position" in hit ? hit.position : undefined;
-      if (point && typeof point === "object" && "x" in point && "y" in point && "z" in point &&
-        point.x === position.x && point.y === position.y && point.z === position.z) return this.vector([x,y,z]);
+      const point = this.firstBlockOnRay(eye, center.offset(x*.49,y*.49,z*.49));
+      if (point && point.every((coordinate, axis) => coordinate === p[axis])) return this.vector([x,y,z]);
     }
   }
 
