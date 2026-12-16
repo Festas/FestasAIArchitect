@@ -16,7 +16,7 @@ cp .env.example .env
 docker compose --profile scaffold config
 ```
 
-`.env` enthält nur Beispielwerte; insbesondere müssen Bounds, Redis-Zugriff und Modellnamen vor einer späteren Inbetriebnahme geprüft werden. Der Compose-Dienst im Profil `scaffold` gibt nur eine Meldung aus und beendet sich; es werden keine Ports veröffentlicht. Das externe Docker-Netzwerk muss bei tatsächlichem Start bereits existieren. Das Paper-Plugin ist Read-Only; Redis muss ausschließlich im privaten Netz erreichbar sein. Ohne registrierten Claim-Service prüft die Bridge nur die Settlement-Bounds; bekannte Claim-Plugins ohne passenden Adapter ergeben `unknown`. Der Deploy-Job ist deaktiviert.
+`.env` enthält nur Beispielwerte; insbesondere müssen Bounds, Redis-Zugriff und Modellnamen vor einer späteren Inbetriebnahme geprüft werden. Der Compose-Dienst im Profil `scaffold` gibt nur eine Meldung aus und beendet sich; es werden keine Ports veröffentlicht. Das externe Docker-Netzwerk muss bei tatsächlichem Start bereits existieren. Paper-Snapshot-/Claim-RPCs bleiben Read-Only; der neue Paper-API-Schreibpfad ist mit `build.enabled: false` standardmäßig deaktiviert und muss vor einer Freigabe isoliert gegen den echten Server- und Claim-Stack getestet werden. Redis muss ausschließlich im privaten Netz erreichbar sein. Ohne registrierten Claim-Service prüft die Bridge nur die Settlement-Bounds; bekannte Claim-Plugins ohne passenden Adapter ergeben `unknown`. Der Deploy-Job ist deaktiviert.
 
 ## Erster Microsoft-Login (Meilenstein 1)
 

@@ -2,8 +2,17 @@ name: FestasAIBridge
 version: '${version}'
 main: com.festas.ai.bridge.FestasAIBridge
 api-version: '26.2'
-description: Read-only, bounded terrain and claim snapshots over the private Redis bridge.
+description: Bounded terrain snapshots and fail-closed verifier-gated building over the private Redis bridge.
 folia-supported: false
+commands:
+  architect:
+    description: Pause, resume, inspect, or undo verified architect builds
+    usage: /architect pause|resume|status|undo <jobId>
+    permission: festas.architect.admin
+permissions:
+  festas.architect.admin:
+    description: Manage the guarded architect build bridge
+    default: op
 dependencies:
   server:
     Lands:

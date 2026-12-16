@@ -25,6 +25,7 @@ export interface RedisBridgeOptions {
   timeoutMs?: number;
   pollIntervalMs?: number;
   reconnectAttempts?: number;
+  buildTimeoutMs?: number;
   now?: () => number;
   sleep?: (milliseconds: number) => Promise<void>;
 }
@@ -38,6 +39,7 @@ export class RedisBridgeClient {
   private readonly timeoutMs: number;
   private readonly pollIntervalMs: number;
   private readonly reconnectAttempts: number;
+  private readonly buildTimeoutMs: number;
   private readonly now: () => number;
   private readonly sleep: (milliseconds: number) => Promise<void>;
 
@@ -49,12 +51,16 @@ export class RedisBridgeClient {
     this.timeoutMs = options.timeoutMs ?? 5_000;
     this.pollIntervalMs = options.pollIntervalMs ?? 50;
     this.reconnectAttempts = options.reconnectAttempts ?? 3;
+    this.buildTimeoutMs = options.buildTimeoutMs ?? 300_000;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
     if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs < 1 || this.timeoutMs > 5_000
       || !Number.isSafeInteger(this.pollIntervalMs) || this.pollIntervalMs < 1 || this.pollIntervalMs > 1_000
       || !Number.isSafeInteger(this.reconnectAttempts) || this.reconnectAttempts < 1 || this.reconnectAttempts > 5) {
       throw new Error("Redis bridge timeout, poll interval, or reconnect attempts exceed safe limits");
+    }
+    if (!Number.isSafeInteger(this.buildTimeoutMs) || this.buildTimeoutMs < 1_000 || this.buildTimeoutMs > 300_000) {
+      throw new Error("Redis build bridge timeout exceeds safe limits");
     }
   }
 
@@ -158,11 +164,14 @@ export class RedisBridgeClient {
   }
 
   private async requestBuild(request: BuildRequest): Promise<BuildResult> {
-    const deadline = Math.min(Date.parse(request.deadline), this.now() + this.timeoutMs);
+    const deadline = Math.min(Date.parse(request.deadline), this.now() + this.buildTimeoutMs);
     if (deadline <= this.now()) throw new RedisBridgeError("TIMEOUT", "Bridge request deadline has expired");
     const requestKey = `${this.prefix}:rpc:requests`;
     const replyKey = `${this.prefix}:rpc:reply:${request.requestId}`;
     const payload = JSON.stringify(request);
+    if (new TextEncoder().encode(payload).byteLength > 20 * 1024 * 1024) {
+      throw new RedisBridgeError("INTERNAL", "Paper build request exceeds the byte limit");
+    }
     let published = false;
     let lastError: unknown;
 

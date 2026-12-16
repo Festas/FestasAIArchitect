@@ -13,6 +13,7 @@ public final class FestasAIBridge extends JavaPlugin {
     );
 
     private BridgeWorker worker;
+    private BuildService builds;
 
     @Override
     public void onEnable() {
@@ -28,14 +29,23 @@ public final class FestasAIBridge extends JavaPlugin {
 
         registerClaimProtectionAdapters();
         ClaimProtectionService claimProtection = new ClaimProtectionService(this, config);
-        worker = new BridgeWorker(this, config, new SnapshotService(this, config, claimProtection));
+        builds = new BuildService(this, config, claimProtection);
+        worker = new BridgeWorker(this, config, new SnapshotService(this, config, claimProtection), builds);
+        if (getCommand("architect") == null) {
+            getLogger().severe("Paper AI Bridge disabled: /architect command is not registered.");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        getCommand("architect").setExecutor(new BuildAdminCommand(this, builds));
         worker.start();
-        getLogger().info("Read-only Paper snapshot bridge enabled for world '" + config.world() + "'.");
+        getLogger().info("Bounded Paper bridge enabled for world '" + config.world() + "'; build.apply="
+                + config.buildEnabled() + ".");
     }
 
     @Override
     public void onDisable() {
         if (worker != null) worker.stop();
+        if (builds != null) builds.stop();
     }
 
     private void registerClaimProtectionAdapters() {

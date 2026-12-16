@@ -15,6 +15,15 @@ settlementBounds:
   maxZ: 255
   minY: -64
   maxY: 319
+architect:
+  zone:
+    world: survival
+    minX: -256
+    maxX: 255
+    minY: -64
+    maxY: 319
+    minZ: -256
+    maxZ: 255
 performance:
   max-chunks-per-request: 16
   max-chunks-per-tick: 2
@@ -23,6 +32,20 @@ performance:
   request-timeout-ms: 5000
   requests-per-minute: 30
   minimum-tps: 18.0
+build:
+  enabled: false
+  max-volume: 262144
+  max-blocks-per-tick: 64
+  timeout-ms: 300000
+  allowed-materials:
+    - minecraft:stone
+    - minecraft:cobblestone
+    - minecraft:dirt
+    - minecraft:oak_planks
+    - minecraft:spruce_planks
+    - minecraft:glass
+    - minecraft:torch
+    - minecraft:lantern
 claimProtection:
   required: false
   bot-uuid: ""

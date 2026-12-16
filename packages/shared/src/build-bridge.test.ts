@@ -47,6 +47,17 @@ test("build apply schema and bounded rotated volume reject malformed or oversize
     blocks: [{ position: [0, 0, 0], state: "minecraft:command_block" }]
   }).success, true);
   assert.equal(BuildResultSchema.safeParse({ ...result, snapshotRevision: null }).success, false);
+  assert.equal(BuildResultSchema.safeParse({
+    schemaVersion: 2,
+    requestId: request.requestId,
+    jobId: request.jobId,
+    status: "error",
+    appliedBlocks: 1,
+    skippedBlocks: 0,
+    snapshotRevision: "claims-v2-test",
+    worldState: "partial",
+    error: { code: "JOURNAL", message: "Completion could not be persisted" }
+  }).success, true);
 });
 
 test("in-memory build bridge validates requests and binds the result to job and request IDs", async () => {

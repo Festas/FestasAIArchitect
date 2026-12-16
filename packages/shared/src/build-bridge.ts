@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const uuid = z.uuid();
+const uuid = z.uuid().refine((value) => value === value.toLowerCase());
 const timestamp = z.iso.datetime({ offset: true });
 const vector = z.tuple([z.int(), z.int(), z.int()]);
 
@@ -60,9 +60,10 @@ export const BuildResultSchema = z.discriminatedUnion("status", [
     requestId: uuid,
     jobId: uuid,
     status: z.literal("error"),
-    appliedBlocks: z.literal(0),
-    skippedBlocks: z.literal(0),
-    snapshotRevision: z.null(),
+    appliedBlocks: z.int().min(0).max(65_536),
+    skippedBlocks: z.int().min(0).max(65_536),
+    snapshotRevision: z.string().min(1).max(128).nullable(),
+    worldState: z.enum(["unchanged", "partial", "unknown"]),
     error: z.object({
       code: z.enum([
         "BOUNDS", "CLAIMS_UNKNOWN", "DENIED", "UNLOADED", "LIMIT", "TPS",

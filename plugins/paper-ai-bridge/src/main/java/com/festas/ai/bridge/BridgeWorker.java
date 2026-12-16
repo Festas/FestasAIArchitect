@@ -19,9 +19,11 @@ final class BridgeWorker {
     private static final String GROUP = "bridge";
     private static final String STREAM = "festas:ai:rpc:requests";
     private static final int MAX_REQUEST_BYTES = 1_048_576;
+    private static final int MAX_BUILD_REQUEST_BYTES = 20 * 1_048_576;
     private final JavaPlugin plugin;
     private final BridgeConfig config;
     private final SnapshotService snapshots;
+    private final BuildService builds;
     private final RedisRespClient redis;
     private final ThreadPoolExecutor jobs;
     private final ArrayDeque<Long> requestTimes = new ArrayDeque<>();
@@ -29,10 +31,11 @@ final class BridgeWorker {
     private volatile boolean running;
     private Thread poller;
 
-    BridgeWorker(JavaPlugin plugin, BridgeConfig config, SnapshotService snapshots) {
+    BridgeWorker(JavaPlugin plugin, BridgeConfig config, SnapshotService snapshots, BuildService builds) {
         this.plugin = plugin;
         this.config = config;
         this.snapshots = snapshots;
+        this.builds = builds;
         this.redis = new RedisRespClient(config);
         this.jobs = new ThreadPoolExecutor(
                 config.maxConcurrentJobs(),
@@ -75,7 +78,8 @@ final class BridgeWorker {
                     acknowledge(entryId);
                     continue;
                 }
-                if (payload.getBytes(StandardCharsets.UTF_8).length > MAX_REQUEST_BYTES) {
+                int maxBytes = isBuildRequest(payload) ? MAX_BUILD_REQUEST_BYTES : MAX_REQUEST_BYTES;
+                if (payload.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
                     rejectWhenAvailable(entryId, payload, "Request payload exceeds the byte limit");
                     continue;
                 }
@@ -112,7 +116,12 @@ final class BridgeWorker {
         if (!(response instanceof List<?> values) || values.size() < 2
                 || !(values.get(1) instanceof List<?> entries) || entries.isEmpty()
                 || !(entries.get(0) instanceof List<?> entry)) return null;
-        return (List<Object>) entry;
+        List<Object> message = (List<Object>) entry;
+        String payload = message.size() > 1 ? extractPayload(message.get(1)) : null;
+        String requestId = payload == null ? null : requestIdFrom(payload);
+        if (validRequestId(requestId)
+                && redis.command("GET", "festas:ai:rpc:lock:" + requestId) != null) return null;
+        return message;
     }
 
     @SuppressWarnings("unchecked")
@@ -131,6 +140,8 @@ final class BridgeWorker {
 
     private void process(String entryId, String payload) {
         String requestId = requestIdFrom(payload);
+        JsonObject request = null;
+        boolean buildRequest = isBuildRequest(payload);
         try {
             if (!validRequestId(requestId)) {
                 acknowledge(entryId);
@@ -142,16 +153,29 @@ final class BridgeWorker {
                 return;
             }
             String lockKey = "festas:ai:rpc:lock:" + requestId;
-            Object lock = redis.command("SET", lockKey, entryId, "NX", "PX", "10000");
+            String lockTtl = buildRequest ? Integer.toString(config.buildTimeoutMs() + 30_000) : "10000";
+            Object lock = redis.command("SET", lockKey, entryId, "NX", "PX", lockTtl);
             if (!"OK".equals(lock)) return;
 
-            JsonObject request = JsonParser.parseString(payload).getAsJsonObject();
+            request = JsonParser.parseString(payload).getAsJsonObject();
             Instant deadline = Instant.parse(request.get("deadline").getAsString());
             if (!Instant.now().isBefore(deadline)) {
                 throw new SnapshotService.SnapshotException("TIMEOUT", "Request deadline has expired");
             }
             if (!takeRateLimit()) {
                 throw new SnapshotService.SnapshotException("LIMIT", "Bridge request rate limit exceeded");
+            }
+
+            if (buildRequest) {
+                JsonObject result = builds.handle(request);
+                String resultJson = result.toString();
+                if (resultJson.getBytes(StandardCharsets.UTF_8).length > 4_096) {
+                    throw new BuildService.BuildException("LIMIT", "Build result exceeds the byte limit");
+                }
+                redis.command("SET", replyKey, resultJson, "EX", "600");
+                releaseLock(lockKey);
+                acknowledge(entryId);
+                return;
             }
 
             JsonObject snapshot = snapshots.handle(request);
@@ -167,9 +191,22 @@ final class BridgeWorker {
             releaseLock(lockKey);
             acknowledge(entryId);
         } catch (SnapshotService.SnapshotException exception) {
-            publishError(entryId, requestId, exception.code(), exception.getMessage());
+            if (buildRequest) {
+                publishBuildError(entryId, requestId, jobIdFrom(request, payload),
+                        exception.code(), exception.getMessage());
+            } else {
+                publishError(entryId, requestId, exception.code(), exception.getMessage());
+            }
+        } catch (BuildService.BuildException exception) {
+            publishBuildError(entryId, requestId, jobIdFrom(request, payload), exception.code(), exception.getMessage(),
+                    exception.appliedBlocks(), exception.skippedBlocks(), exception.snapshotRevision(),
+                    exception.worldState());
         } catch (Exception exception) {
-            publishError(entryId, requestId, "INTERNAL", "Snapshot request failed");
+            if (buildRequest) {
+                publishBuildError(entryId, requestId, jobIdFrom(request, payload), "INTERNAL", "Build request failed");
+            } else {
+                publishError(entryId, requestId, "INTERNAL", "Snapshot request failed");
+            }
         }
     }
 
@@ -194,8 +231,13 @@ final class BridgeWorker {
                 return;
             }
             String lockKey = "festas:ai:rpc:lock:" + requestId;
-            Object lock = redis.command("SET", lockKey, entryId, "NX", "PX", "10000");
-            if ("OK".equals(lock)) publishError(entryId, requestId, "LIMIT", message);
+            boolean build = isBuildRequest(payload);
+            String ttl = build ? Integer.toString(config.buildTimeoutMs() + 30_000) : "10000";
+            Object lock = redis.command("SET", lockKey, entryId, "NX", "PX", ttl);
+            if ("OK".equals(lock)) {
+                if (build) publishBuildError(entryId, requestId, jobIdFrom(null, payload), "LIMIT", message);
+                else publishError(entryId, requestId, "LIMIT", message);
+            }
         } catch (IOException exception) {
             plugin.getLogger().warning("Unable to reject an overloaded bridge request; it remains pending.");
         }
@@ -218,6 +260,42 @@ final class BridgeWorker {
             acknowledge(entryId);
         } catch (IOException exception) {
             plugin.getLogger().warning("Unable to publish a bridge error response; request remains pending.");
+        }
+    }
+
+    private void publishBuildError(String entryId, String requestId, String jobId, String code, String message) {
+        publishBuildError(entryId, requestId, jobId, code, message, 0, 0, null, "unchanged");
+    }
+
+    private void publishBuildError(String entryId, String requestId, String jobId, String code, String message,
+                                   int appliedBlocks, int skippedBlocks, String snapshotRevision, String worldState) {
+        if (!validRequestId(requestId) || !validRequestId(jobId)) {
+            acknowledge(entryId);
+            return;
+        }
+        String safeCode = List.of("BOUNDS", "CLAIMS_UNKNOWN", "DENIED", "UNLOADED", "LIMIT", "TPS",
+                "PLAYER_PRESENT", "PAUSED", "JOURNAL", "NOT_FOUND", "CONFLICT", "TIMEOUT", "INTERNAL")
+                .contains(code) ? code : "INTERNAL";
+        JsonObject error = new JsonObject();
+        error.addProperty("code", safeCode);
+        error.addProperty("message", message.length() > 512 ? message.substring(0, 512) : message);
+        JsonObject response = new JsonObject();
+        response.addProperty("schemaVersion", 2);
+        response.addProperty("requestId", requestId);
+        response.addProperty("jobId", jobId);
+        response.addProperty("status", "error");
+        response.addProperty("appliedBlocks", appliedBlocks);
+        response.addProperty("skippedBlocks", skippedBlocks);
+        if (snapshotRevision == null) response.add("snapshotRevision", null);
+        else response.addProperty("snapshotRevision", snapshotRevision);
+        response.addProperty("worldState", worldState);
+        response.add("error", error);
+        try {
+            redis.command("SET", "festas:ai:rpc:reply:" + requestId, response.toString(), "EX", "600");
+            releaseLock("festas:ai:rpc:lock:" + requestId);
+            acknowledge(entryId);
+        } catch (IOException exception) {
+            plugin.getLogger().warning("Unable to publish a build error response; request remains pending.");
         }
     }
 
@@ -282,6 +360,25 @@ final class BridgeWorker {
         try {
             JsonObject request = JsonParser.parseString(payload).getAsJsonObject();
             return request.has("requestId") ? request.get("requestId").getAsString() : null;
+        } catch (RuntimeException exception) {
+            return null;
+        }
+    }
+
+    private static boolean isBuildRequest(String payload) {
+        try {
+            JsonObject request = JsonParser.parseString(payload).getAsJsonObject();
+            return request.has("operation") && request.get("operation").getAsString().startsWith("build.");
+        } catch (RuntimeException exception) {
+            return false;
+        }
+    }
+
+    private static String jobIdFrom(JsonObject request, String payload) {
+        try {
+            JsonObject parsed = request == null ? JsonParser.parseString(payload).getAsJsonObject() : request;
+            String jobId = parsed.get("jobId").getAsString();
+            return validRequestId(jobId) ? jobId.toLowerCase(Locale.ROOT) : null;
         } catch (RuntimeException exception) {
             return null;
         }
