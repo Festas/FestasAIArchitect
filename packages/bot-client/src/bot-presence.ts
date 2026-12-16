@@ -32,6 +32,8 @@ export interface BotPresenceControllerOptions {
   getActiveJob: () => TestExecutorJob | undefined;
   navigation: BotPresenceNavigation;
   sendStatus: (message: string) => void;
+  /** Fixed, non-privileged player command used once per connection when no shore is reachable. */
+  sendRescueCommand?: () => void;
   now?: () => number;
 }
 
@@ -46,6 +48,7 @@ export function createBotPresenceController(options: BotPresenceControllerOption
   let stopped = false;
   let busy = false;
   let lastStatusAt = Number.NEGATIVE_INFINITY;
+  let rescueSent = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
 
   const schedulePoll = (): void => {
@@ -64,6 +67,11 @@ export function createBotPresenceController(options: BotPresenceControllerOption
         const reached = await options.navigation.findSafeDryBlock(MAX_SHORE_RADIUS);
         if (options.navigation.isInWater()) {
           console.info("Pilot shore not found");
+          if (!rescueSent && options.sendRescueCommand) {
+            rescueSent = true;
+            options.sendRescueCommand();
+            console.info("Pilot sent spawn rescue");
+          }
           return;
         }
         if (reached) console.info("Pilot reached shore");

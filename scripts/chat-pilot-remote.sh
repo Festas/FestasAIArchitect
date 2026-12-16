@@ -78,6 +78,7 @@ status_report() {
     /Pilot stopped after death$/ { deaths++ }
     /Pilot reached shore$/ { shore++ }
     /Pilot shore not found$/ { noshore++ }
+    /Pilot sent spawn rescue$/ { rescue++ }
     /Error: (Failed to obtain profile data for |Your account currently does not have an Xbox profile)/ { profile++ }
     /Error: (Xbox Live authentication failed|Authentication failed, timed out|Failed to acquire authorization code|Failed to request live[.]com device code)/ { auth++ }
     /Error: (getaddrinfo (ENOTFOUND|EAI_AGAIN)|connect (ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH))/ { network++ }
@@ -90,7 +91,7 @@ status_report() {
       printf "minecraft_reconnects=%d\nminecraft_profile_errors=%d\nmicrosoft_auth_errors=%d\n", reconnects, profile, auth
       printf "network_connection_errors=%d\ngemini_keyfile_errors=%d\n", network, keyfile
       printf "pilot_swims=%d\npilot_deaths=%d\n", swims, deaths
-      printf "pilot_shore_reached=%d\npilot_shore_not_found=%d\n", shore, noshore
+      printf "pilot_shore_reached=%d\npilot_shore_not_found=%d\npilot_spawn_rescues=%d\n", shore, noshore, rescue
       for (c in oauth) printf "microsoft_oauth_error_%s=%d\n", c, oauth[c]
       for (c in xerr) printf "xbox_xerr_%s=%d\n", c, xerr[c]
     }
