@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import {
+  materialForState,
   TestExecutorJobSchema,
   type ExecutorOperation,
   type TestExecutionApproval,
@@ -35,6 +36,10 @@ class FakeWorld {
     this.blocks.set(pointKey(position), state);
   }
 
+  state(position: readonly number[]): string {
+    return this.blocks.get(pointKey(position)) ?? "minecraft:air";
+  }
+
   async inspect(job: TestExecutorJob, position: readonly [number, number, number]): Promise<ExecutorWorldObservation> {
     return {
       world: job.world,
@@ -46,6 +51,15 @@ class FakeWorld {
       solid: isFakeSolid(this.blocks.get(pointKey(position)) ?? "minecraft:air")
     };
   }
+
+  async checkPath(job: TestExecutorJob, positions: readonly (readonly [number, number, number])[]): Promise<void> {
+    for (const position of positions) {
+      const observation = await this.inspect(job, position);
+      if (!observation.withinServerBounds || observation.claim !== "allowed") {
+        throw new Error("Unsafe fake navigation path");
+      }
+    }
+  }
 }
 
 class FakeActions implements PhysicalExecutorActions {
@@ -56,6 +70,7 @@ class FakeActions implements PhysicalExecutorActions {
   reachableDepot = true;
   mode: "survival" | "creative" = "survival";
   onNavigate?: () => void;
+  validatePath?: (positions: readonly (readonly [number, number, number])[]) => Promise<void>;
   failPlace: "before" | "after" | undefined;
 
   constructor(private readonly world: FakeWorld) {}
@@ -64,12 +79,20 @@ class FakeActions implements PhysicalExecutorActions {
     if (this.mode !== "survival") throw new Error("Not Survival");
   }
 
+  configure(
+    _job: TestExecutorJob,
+    validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void>
+  ): void {
+    this.validatePath = validatePath;
+  }
+
   async inventory(): Promise<Record<string, number>> {
     return { ...this.inventoryItems };
   }
 
-  async navigate(): Promise<void> {
+  async navigate(position: readonly [number, number, number]): Promise<void> {
     this.onNavigate?.();
+    await this.validatePath?.([position]);
   }
 
   async withdraw(_depot: readonly [number, number, number], materials: Record<string, number>): Promise<void> {
@@ -131,6 +154,12 @@ function baseOperations(): TestExecutorJob["operations"] {
 }
 
 function createJob(operations = baseOperations()): TestExecutorJob {
+  const materials: Record<string, number> = {};
+  for (const operation of operations) {
+    if (operation.purpose === "scaffold_removal") continue;
+    const material = materialForState(operation.desiredAfter);
+    materials[material.item] = (materials[material.item] ?? 0) + material.count;
+  }
   const base: Omit<TestExecutorJob, "planHash"> = {
     schemaVersion: 1,
     jobId: randomUUID(),
@@ -143,8 +172,7 @@ function createJob(operations = baseOperations()): TestExecutorJob {
     bounds: { world: "isolated-executor-test", min: [0, 60, 0], max: [10, 70, 10] },
     anchor: [3, 60, 3],
     depotPositions: [[1, 60, 1]],
-    materials: { "minecraft:oak_planks": operations.filter(operation => operation.purpose !== "scaffold_removal")
-      .filter(operation => operation.desiredAfter === "minecraft:oak_planks").length },
+    materials,
     operations
   };
   const hashed = { ...base, planHash: hashExecutorJob(base) };
@@ -245,7 +273,7 @@ test("unreachable depot and missing materials stop before any build operation", 
       try {
         await assert.rejects(createExecutor(database, world, actions, job).execute(job, approvalFor(job)));
         assert.deepEqual(actions.placed, []);
-        assert.equal(world.blocks.get("3,61,3"), "minecraft:air");
+        assert.equal(world.state([3, 61, 3]), "minecraft:air");
       } finally {
         database.close();
       }
@@ -309,7 +337,7 @@ test("temporary scaffolds are removed in the approved plan", async () => {
     })),
     {
       sequence: 5,
-      position: [4, 66, 3],
+      position: [3, 66, 3],
       support: [...positions[4]!],
       expectedBefore: "minecraft:air",
       desiredAfter: "minecraft:oak_planks",
@@ -325,14 +353,12 @@ test("temporary scaffolds are removed in the approved plan", async () => {
     }))
   ];
   const job = createJob(operations);
-  job.materials["minecraft:scaffolding"] = positions.length;
-  job.planHash = hashExecutorJob(job);
   const parsedJob = TestExecutorJobSchema.parse(job);
   try {
     await createExecutor(database, world, actions, parsedJob).execute(parsedJob, approvalFor(parsedJob));
     assert.equal(actions.removed.length, positions.length);
-    for (const position of positions) assert.equal(world.blocks.get(pointKey(position)), "minecraft:air");
-    assert.equal(world.blocks.get("4,66,3"), "minecraft:oak_planks");
+    for (const position of positions) assert.equal(world.state(position), "minecraft:air");
+    assert.equal(world.state([3, 66, 3]), "minecraft:oak_planks");
   } finally {
     database.close();
   }
@@ -370,7 +396,7 @@ test("restart observes a server-confirmed action and does not repeat it", async 
   try {
     const first = new BotDatabase(databasePath);
     await assert.rejects(createExecutor(first, world, actions, job).execute(job, approvalFor(job)));
-    assert.equal(world.blocks.get("3,61,3"), "minecraft:oak_planks");
+    assert.equal(world.state([3, 61, 3]), "minecraft:oak_planks");
     assert.equal(first.getExecutorOperation(job.jobId, 0)?.state, "intent");
     first.close();
     const reopened = new BotDatabase(databasePath);

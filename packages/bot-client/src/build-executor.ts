@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { goals, Movements, pathfinder } from "mineflayer-pathfinder";
+import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import {
   SettlementBoundsSchema,
@@ -24,6 +24,8 @@ const ACTION_CONFIRM_TIMEOUT_MS = 5_000;
 const ACTION_CONFIRM_POLL_MS = 100;
 const ACTION_DELAY_MS = 250;
 type Block = NonNullable<ReturnType<Bot["blockAt"]>>;
+const pathfinderModule = createRequire(import.meta.url)("mineflayer-pathfinder") as typeof import("mineflayer-pathfinder");
+const { goals, Movements, pathfinder } = pathfinderModule;
 
 export interface ExecutorWorldObservation {
   world: string;
@@ -37,9 +39,14 @@ export interface ExecutorWorldObservation {
 
 export interface ExecutorWorldReader {
   inspect(job: TestExecutorJob, position: readonly [number, number, number]): Promise<ExecutorWorldObservation>;
+  checkPath(job: TestExecutorJob, positions: readonly (readonly [number, number, number])[]): Promise<void>;
 }
 
 export interface PhysicalExecutorActions {
+  configure(
+    job: TestExecutorJob,
+    validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void>
+  ): void;
   inventory(): Promise<Record<string, number>>;
   assertSurvival(): void;
   navigate(position: readonly [number, number, number]): Promise<void>;
@@ -104,6 +111,18 @@ export class BuildExecutor {
 
     try {
       this.options.actions.assertSurvival();
+      this.options.actions.configure(job, async positions => {
+        this.assertLease(lease!, leaseLost);
+        const [minX, minY, minZ] = job.bounds.min;
+        const [maxX, maxY, maxZ] = job.bounds.max;
+        const checked = positions.flatMap(([x, y, z]) => [[x, y, z] as const, [x, y + 1, z] as const]);
+        if (checked.length > 512 || checked.some(([x, y, z]) =>
+          x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ)) {
+          throw new Error("Navigation route exceeds approved job bounds");
+        }
+        await this.options.world.checkPath(job, checked);
+        this.assertLease(lease!, leaseLost);
+      });
       await this.reconcileBeforeResume(job, lease, () => leaseLost);
       await this.ensureMaterials(job, lease, () => leaseLost);
       for (const operation of job.operations) {
@@ -386,6 +405,7 @@ export class PaperBridgeWorldReader implements ExecutorWorldReader {
     const state = index === undefined ? undefined : volume.palette[index];
     if (!state || claims.bounds.world !== job.world || volume.bounds.world !== job.world ||
         claims.claimRevision !== job.claimRevision || volume.claimRevision !== job.claimRevision ||
+        !samePosition(claims.bounds.min, claimBounds.min) || !samePosition(claims.bounds.max, claimBounds.max) ||
         claims.bounds.min[0] !== position[0] || claims.bounds.max[0] !== position[0] ||
         claims.bounds.min[2] !== position[2] || claims.bounds.max[2] !== position[2] ||
         !samePosition(volume.bounds.min, position) || !samePosition(volume.bounds.max, position)) {
@@ -403,6 +423,42 @@ export class PaperBridgeWorldReader implements ExecutorWorldReader {
       withinServerBounds: true,
       solid: isSafeSupport(state)
     };
+  }
+
+  async checkPath(job: TestExecutorJob, positions: readonly (readonly [number, number, number])[]): Promise<void> {
+    if (positions.length < 1 || positions.length > 512) throw new Error("Navigation path exceeds the safe node limit");
+    const minX = Math.min(...positions.map(([x]) => x));
+    const maxX = Math.max(...positions.map(([x]) => x));
+    const minZ = Math.min(...positions.map(([, , z]) => z));
+    const maxZ = Math.max(...positions.map(([, , z]) => z));
+    const claimBounds = {
+      world: job.world,
+      min: [minX, this.settlement.minY, minZ] as [number, number, number],
+      max: [maxX, this.settlement.maxY, maxZ] as [number, number, number]
+    };
+    if (!isWithinSettlementBounds(claimBounds, this.settlement)) {
+      throw new Error("Navigation path is outside server settlement bounds");
+    }
+    const response = await this.bridge.request({
+      schemaVersion: 1,
+      requestId: randomUUID(),
+      deadline: new Date(this.now() + 5_000).toISOString(),
+      operation: "claims",
+      bounds: claimBounds
+    });
+    if (response.status !== "ok") throw new Error("Server navigation claim check did not succeed");
+    const claims = await this.bridge.getSnapshot(response.snapshotKey, TerrainSnapshotSchema);
+    if (claims.claimRevision !== job.claimRevision || claims.bounds.world !== job.world ||
+        !samePosition(claims.bounds.min, claimBounds.min) || !samePosition(claims.bounds.max, claimBounds.max) ||
+        this.now() - Date.parse(claims.capturedAt) > 5_000) {
+      throw new Error("Navigation claim snapshot is stale or does not match the approved job");
+    }
+    for (const [x, , z] of positions) {
+      const column = claims.columns.find(entry => entry.x === x && entry.z === z);
+      if (!column || column.claim !== "allowed") {
+        throw new Error("Navigation crosses an unknown or protected claim");
+      }
+    }
   }
 }
 
@@ -424,7 +480,10 @@ function isSafeSupport(state: string): boolean {
 }
 
 export class MineflayerPhysicalActions implements PhysicalExecutorActions {
-  private readonly movements: Movements;
+  private readonly movements: InstanceType<typeof pathfinderModule.Movements>;
+  private validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void> = async () => {
+    throw new Error("Navigation is not configured for an approved test job");
+  };
 
   constructor(private readonly bot: Bot) {
     pathfinder(bot);
@@ -436,6 +495,19 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
     this.movements.placeCost = Number.POSITIVE_INFINITY;
     this.movements.scafoldingBlocks = [];
     bot.pathfinder.setMovements(this.movements);
+  }
+
+  configure(
+    job: TestExecutorJob,
+    validatePath: (positions: readonly (readonly [number, number, number])[]) => Promise<void>
+  ): void {
+    this.validatePath = validatePath;
+    const [minX, minY, minZ] = job.bounds.min;
+    const [maxX, maxY, maxZ] = job.bounds.max;
+    this.movements.exclusionAreasStep = [block => {
+      const { x, y, z } = block.position;
+      return x < minX || x > maxX || y < minY || y > maxY || z < minZ || z > maxZ ? 101 : 0;
+    }];
   }
 
   assertSurvival(): void {
@@ -457,6 +529,15 @@ export class MineflayerPhysicalActions implements PhysicalExecutorActions {
     this.assertSurvival();
     this.bot.pathfinder.setMovements(this.movements);
     const goal = new goals.GoalNear(position[0], position[1], position[2], 3);
+    const route = this.bot.pathfinder.getPathTo(this.movements, goal);
+    if (route.status !== "success" || route.path.length < 1 || route.path.length > 256 ||
+        route.path.some(point => point.toBreak.length > 0 || point.toPlace.length > 0)) {
+      throw new Error("No safe, bounded physical route is available");
+    }
+    const pathPositions = route.path.map(point =>
+      [Math.floor(point.x), Math.floor(point.y), Math.floor(point.z)] as const
+    );
+    await this.validatePath(pathPositions);
     let last = this.bot.entity?.position.clone();
     let lastProgressAt = Date.now();
     const startedAt = Date.now();

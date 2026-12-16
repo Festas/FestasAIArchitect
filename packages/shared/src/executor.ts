@@ -128,6 +128,11 @@ export const TestExecutorJobSchema = z.strictObject({
     if (!inside(operation.position) || (operation.support && !inside(operation.support))) {
       context.addIssue({ code: "custom", message: "Operation or support is outside job bounds", path: ["operations", index] });
     }
+    if (operation.support && operation.position.reduce(
+      (distance, value, axis) => distance + Math.abs(value - operation.support![axis]!), 0
+    ) !== 1) {
+      context.addIssue({ code: "custom", message: "Placement support must share a face with its target", path: ["operations", index, "support"] });
+    }
     if (operation.sequence !== index || seenSequences.has(operation.sequence)) {
       context.addIssue({ code: "custom", message: "Operation sequence must be contiguous and ordered", path: ["operations", index, "sequence"] });
     }
@@ -142,7 +147,12 @@ export const TestExecutorJobSchema = z.strictObject({
       requiredMaterials.set(item, (requiredMaterials.get(item) ?? 0) + count);
     }
     if (operation.purpose === "scaffold") scaffoldPlacements.set(key, operation.sequence);
-    if (operation.purpose === "scaffold_removal") scaffoldRemovals.set(key, operation.sequence);
+    if (operation.purpose === "scaffold_removal") {
+      if (scaffoldRemovals.has(key)) {
+        context.addIssue({ code: "custom", message: `Duplicate scaffold removal at ${key}`, path: ["operations", index] });
+      }
+      scaffoldRemovals.set(key, operation.sequence);
+    }
     if (operation.purpose !== "scaffold_removal") placementSequences.push(operation.sequence);
   });
   const firstRemoval = Math.min(...scaffoldRemovals.values());
@@ -158,6 +168,26 @@ export const TestExecutorJobSchema = z.strictObject({
   for (const [position, sequence] of scaffoldRemovals) {
     if (!scaffoldPlacements.has(position)) {
       context.addIssue({ code: "custom", message: `Untracked scaffold removal at ${position}`, path: ["operations", sequence] });
+    }
+    const placementOrder = [...scaffoldPlacements.entries()].sort((left, right) => left[1] - right[1]).map(([position]) => position);
+    const removalOrder = [...scaffoldRemovals.entries()].sort((left, right) => left[1] - right[1]).map(([position]) => position);
+    if (removalOrder.length > 0 &&
+        removalOrder.some((position, index) => position !== placementOrder[placementOrder.length - index - 1])) {
+      context.addIssue({ code: "custom", message: "Scaffolds must be removed in reverse placement order", path: ["operations"] });
+    }
+    for (const operation of job.operations) {
+      if (operation.purpose === "scaffold" && operation.support) {
+        const supportingScaffold = scaffoldPlacements.get(operation.support.join(","));
+        if (supportingScaffold !== undefined && supportingScaffold >= operation.sequence) {
+          context.addIssue({ code: "custom", message: "Scaffold must be supported by an earlier placed block", path: ["operations", operation.sequence] });
+        }
+      }
+      if (operation.purpose !== "scaffold_removal" && operation.position[1] - job.anchor[1] > 4) {
+        const scaffoldSequence = operation.support ? scaffoldPlacements.get(operation.support.join(",")) : undefined;
+        if (scaffoldSequence === undefined || scaffoldSequence >= operation.sequence) {
+          context.addIssue({ code: "custom", message: "High placements must use an earlier planned temporary scaffold", path: ["operations", operation.sequence] });
+        }
+      }
     }
   }
   const tallest = Math.max(...job.operations.filter(operation => operation.purpose !== "scaffold_removal")
