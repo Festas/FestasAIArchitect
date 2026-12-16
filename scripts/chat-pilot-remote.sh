@@ -8,6 +8,7 @@ action="${1:-}"
 base="$HOME/festas-ai-architect"
 cfg="$HOME/.config/festas-ai/chat-pilot"
 project="festas-chat-pilot"
+runtime_secret="$cfg/runtime/gemini_api_key"
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 if [ -z "${DOCKER_HOST:-}" ] && [ -S "$XDG_RUNTIME_DIR/docker.sock" ]; then
@@ -15,9 +16,21 @@ if [ -z "${DOCKER_HOST:-}" ] && [ -S "$XDG_RUNTIME_DIR/docker.sock" ]; then
 fi
 
 compose() {
-  GEMINI_API_KEY_SOURCE="$cfg/secrets/gemini_api_key" docker compose \
+  GEMINI_API_KEY_SOURCE="$runtime_secret" docker compose \
     --env-file "$cfg/pilot.env" -p "$project" \
     -f "$base/current/docker-compose.chat-pilot.yml" "$@"
+}
+
+# The container runs as `node`, which under rootless Docker maps to a subordinate
+# host UID that cannot read the deploy user's 0600 key. Hand a 0400 runtime copy
+# to that UID from a throwaway, network-less container of the freshly built image.
+prepare_runtime_secret() {
+  mkdir -p "$cfg/runtime"
+  chmod 700 "$cfg/runtime"
+  rm -f "$runtime_secret"
+  install -m 0400 "$cfg/secrets/gemini_api_key" "$runtime_secret"
+  docker run --rm --network none --user 0:0 --cap-drop ALL --cap-add CHOWN \
+    --entrypoint chown -v "$cfg/runtime:/secret" "${project}-bot" node:node /secret/gemini_api_key
 }
 
 require_docker() {
@@ -92,12 +105,16 @@ case "$action" in
     require_docker
     test -s "$cfg/secrets/gemini_api_key" || { echo "gemini key file missing"; exit 2; }
     test -s "$cfg/pilot.env" || { echo "pilot.env missing"; exit 2; }
+    # compose config needs the secret source to exist before the image is built.
+    mkdir -p "$cfg/runtime"
+    [ -e "$runtime_secret" ] || install -m 0400 "$cfg/secrets/gemini_api_key" "$runtime_secret"
     compose config --quiet
     if ! compose build bot >"$cfg/last-build.log" 2>&1; then
       echo "build failed; last lines:"
       tail -n 40 "$cfg/last-build.log"
       exit 1
     fi
+    prepare_runtime_secret
     compose up -d --force-recreate bot
     sleep 25
     status_report
