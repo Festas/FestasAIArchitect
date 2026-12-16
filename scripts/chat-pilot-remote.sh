@@ -8,6 +8,8 @@ action="${1:-}"
 base="$HOME/festas-ai-architect"
 cfg="$HOME/.config/festas-ai/chat-pilot"
 project="festas-chat-pilot"
+release="$base/current"
+env_file="$cfg/pilot.env"
 runtime_secret="$cfg/runtime/gemini_api_key"
 runtime_redis_secret="$cfg/runtime/redis_bot_password"
 
@@ -18,8 +20,8 @@ fi
 
 compose() {
   GEMINI_API_KEY_SOURCE="$runtime_secret" REDIS_BOT_PASSWORD_SOURCE="$runtime_redis_secret" docker compose \
-    --env-file "$cfg/pilot.env" -p "$project" \
-    -f "$base/current/docker-compose.chat-pilot.yml" "$@"
+    --env-file "$env_file" -p "$project" \
+    -f "$release/docker-compose.chat-pilot.yml" "$@"
 }
 
 # The container runs as `node`, which under rootless Docker maps to a subordinate
@@ -154,20 +156,38 @@ case "$action" in
     ;;
   deploy)
     require_docker
+    [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] || exit 64
+    release="$base/releases/$2"
     test -s "$cfg/secrets/gemini_api_key" || { echo "gemini key file missing"; exit 2; }
     test -s "$cfg/secrets/redis_bot_password" || { echo "redis bot password file missing"; exit 2; }
-    test -s "$cfg/pilot.env" || { echo "pilot.env missing"; exit 2; }
+    # Keep operator overrides, auth and storage paths. Seed only missing options.
+    env_file="$cfg/pilot.env.next"
+    trap 'rm -f "$cfg/pilot.env.next"' EXIT
+    if [[ -e "$cfg/pilot.env" ]]; then
+      test -s "$cfg/pilot.env" || { echo "Existing pilot.env is empty"; exit 2; }
+      awk -F= 'NR==FNR { key=$1; sub(/^[ \t]*(export[ \t]+)?/, "", key); sub(/[ \t]+$/, "", key); seen[key]=1; print; next }
+        /^[A-Z0-9_]+=/ && !($1 in seen) { print }' \
+        "$cfg/pilot.env" "$release/deploy/chat-pilot.env" > "$env_file"
+    else
+      cp "$release/deploy/chat-pilot.env" "$env_file"
+    fi
+    test -s "$env_file"
     # compose config needs the secret source to exist before the image is built.
     mkdir -p "$cfg/runtime"
     [ -e "$runtime_secret" ] || install -m 0400 "$cfg/secrets/gemini_api_key" "$runtime_secret"
     [ -e "$runtime_redis_secret" ] || install -m 0400 "$cfg/secrets/redis_bot_password" "$runtime_redis_secret"
     compose config --quiet
     if ! compose build bot >"$cfg/last-build.log" 2>&1; then
-      echo "build failed; last lines:"
-      tail -n 40 "$cfg/last-build.log"
+      echo "build failed; inspect the private host build log"
       exit 1
     fi
     prepare_runtime_secret
+    # Same Compose project and data volume; never overlap two Microsoft sessions.
+    compose stop bot
+    mv "$env_file" "$cfg/pilot.env"
+    env_file="$cfg/pilot.env"
+    ln -sfn "$release" "$base/current.tmp"
+    mv -T "$base/current.tmp" "$base/current"
     compose up -d --force-recreate bot
     # Unused rootless bridges keep their gateway IP inside the user namespace and would shadow the
     # host Redis at 172.18.0.1. Remove the legacy default network and report any remaining overlap.
@@ -179,6 +199,7 @@ case "$action" in
     done
     sleep 25
     status_report
+    test "$(docker inspect -f '{{.State.Status}}' "$(compose ps -q bot)")" = running
     ;;
   status)
     require_docker
@@ -201,7 +222,7 @@ case "$action" in
     bot_logs | grep -i 'microsoft.com/link' | tail -n 1
     ;;
   *)
-    echo "usage: $0 preflight|deploy|status|stop|login-code"
+    echo "usage: $0 preflight|deploy <sha>|status|stop|login-code"
     exit 64
     ;;
 esac

@@ -6,8 +6,9 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.List;
 
-public final class FestasAIBridge extends JavaPlugin {
+public final class FestasAIBridge extends JavaPlugin implements org.bukkit.event.Listener {
     private static final List<OptionalAdapter> OPTIONAL_ADAPTERS = List.of(
+            new OptionalAdapter("PlotSquared", "com.festas.ai.bridge.PlotWorldProtection", false),
             new OptionalAdapter("Lands", "com.festas.ai.bridge.LandsClaimProtectionAdapter", true),
             new OptionalAdapter("WorldGuard", "com.festas.ai.bridge.WorldGuardClaimProtectionAdapter", false)
     );
@@ -28,18 +29,19 @@ public final class FestasAIBridge extends JavaPlugin {
         }
 
         registerClaimProtectionAdapters();
+        getServer().getPluginManager().registerEvents(this, this);
         ClaimProtectionService claimProtection = new ClaimProtectionService(this, config);
         builds = new BuildService(this, config, claimProtection);
         worker = new BridgeWorker(this, config, new SnapshotService(this, config, claimProtection), builds);
-        if (getCommand("architect") == null) {
-            getLogger().severe("Paper AI Bridge disabled: /architect command is not registered.");
-            getServer().getPluginManager().disablePlugin(this);
-            return;
-        }
-        getCommand("architect").setExecutor(new BuildAdminCommand(this, builds));
+        registerCommand("architect", "Manage guarded architect builds", new BuildAdminCommand(this, builds));
         worker.start();
         getLogger().info("Bounded Paper bridge enabled for world '" + config.world() + "'; build.apply="
                 + config.buildEnabled() + ".");
+    }
+
+    @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR, ignoreCancelled = true)
+    public void markDepot(org.bukkit.event.block.BlockPlaceEvent event) {
+        LiveProtection.markDepot(event);
     }
 
     @Override

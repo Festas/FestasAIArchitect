@@ -18,13 +18,16 @@ export function inside(p: Position, bounds: SnapshotBounds) {
   return p.length === 3 && p.every((v, i) => Number.isSafeInteger(v) && v >= bounds.min[i] && v <= bounds.max[i]);
 }
 
+export class Unreachable extends Error {}
+
 /** The pathfinder can only walk. All mutations go through an explicit live check. */
 export class SurvivalActions {
+  protected deadline = Infinity;
   constructor(protected readonly bot: Bot, protected readonly bounds: SnapshotBounds,
     private readonly allowed: (p: Position) => Promise<boolean>, private readonly active: () => boolean) {}
 
   protected live() {
-    check(this.active() && this.bot.game.gameMode === "survival" && this.bot.health > 0 &&
+    check(Date.now() < this.deadline && this.active() && this.bot.game.gameMode === "survival" && this.bot.health > 0 &&
       inside(coords(this.bot.entity.position), this.bounds));
   }
 
@@ -42,7 +45,12 @@ export class SurvivalActions {
   protected async permit(p: Position) {
     this.live();
     const start = Date.now();
-    check(this.at(p) && await this.allowed(p) === true && Date.now() - start < 5000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      check(this.at(p) && await Promise.race([this.allowed(p), new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(false), Math.min(5000, this.deadline - start));
+      })]) === true && Date.now() - start < 5000);
+    } finally { clearTimeout(timer); }
     this.live();
     check(this.at(p) && !Object.values(this.bot.entities).some(e =>
       e.type === "player" && e !== this.bot.entity && e.position.distanceTo(this.vector(p).offset(.5, .5, .5)) < 2));
@@ -77,13 +85,16 @@ export class SurvivalActions {
     m.placeCost = Infinity;
     m.exclusionAreasStep.push(b => inside(coords(b.position), this.bounds) && !["water", "lava", "powder_snow"].includes(b.name) ? 0 : 100);
     const path = bot.pathfinder.getPathTo(m, goal, 1000);
-    check(path.status === "success" && path.path.length <= 96 &&
-      path.path.every(n => inside(coords(n), this.bounds) && !n.toBreak.length && !n.toPlace.length));
+    if (path.status !== "success" || path.path.length > 96) throw new Unreachable();
+    check(path.path.every(n => inside(coords(n), this.bounds) && !n.toBreak.length && !n.toPlace.length));
     bot.pathfinder.setMovements(m);
     const start = Date.now();
     let watchdog: ReturnType<typeof setInterval> | undefined;
     try {
-      await Promise.race([bot.pathfinder.goto(goal), new Promise<never>((_, reject) => {
+      await Promise.race([bot.pathfinder.goto(goal).catch(() => {
+        this.live();
+        throw new Unreachable();
+      }), new Promise<never>((_, reject) => {
         watchdog = setInterval(() => {
           try { this.live(); check(Date.now() - start < 30_000); } catch (error) { reject(error); }
         }, 250);
@@ -99,6 +110,16 @@ export class SurvivalActions {
     await this.permit(p);
     check(this.name(p) === "air" && this.at(up(p, -1))?.boundingBox === "block");
     await this.walk(new goals.GoalBlock(...p));
+  }
+
+  async travel(p: Position) { await this.stand(p); }
+
+  protected async stand(p: Position) {
+    await this.permit(p);
+    check(this.name(p) === "air" && this.name(up(p)) === "air" &&
+      this.at(up(p, -1))?.boundingBox === "block");
+    await this.walk(new goals.GoalBlock(...p));
+    check(String(coords(this.bot.entity.position)) === String(p));
   }
 
   protected async reach(p: Position, target = p) {
@@ -123,11 +144,11 @@ export class SurvivalActions {
           candidates.push(new goals.GoalBlock(...feet));
         }
       }
-      check(candidates.length);
+      if (!candidates.length) throw new Unreachable();
       await this.walk(new goals.GoalCompositeAny(candidates));
     }
     await this.permit(p);
-    check(visible());
+    if (!visible()) throw new Unreachable();
     return this.at(p)!;
   }
 
@@ -154,7 +175,7 @@ export class SurvivalActions {
     const guard = setInterval(() => {
       try { this.live(); check(Date.now() - started < 10_000); } catch { this.bot.stopDigging(); }
     }, 200);
-    try { await this.bot.dig(b); } finally { clearInterval(guard); }
+    try { await this.interaction(() => this.bot.dig(b)); } finally { clearInterval(guard); }
     this.live();
     check(this.name(p) === "air");
   }
@@ -170,7 +191,7 @@ export class SurvivalActions {
     check(Date.now() - start < 5000 && block && block.name === before && block.boundingBox === "block" && this.name(p) === "air" &&
       this.bot.heldItem?.name === item && this.bot.canSeeBlock(block));
     if (item === "chest") check(sides.every(s => this.at(add(p, s)) && this.name(add(p, s)) !== "chest"));
-    await this.bot.placeBlock(block, this.vector([p[0] - support[0], p[1] - support[1], p[2] - support[2]]));
+    await this.interaction(() => this.bot.placeBlock(block, this.vector([p[0] - support[0], p[1] - support[1], p[2] - support[2]])));
     this.live();
     check(this.name(p) === item);
   }

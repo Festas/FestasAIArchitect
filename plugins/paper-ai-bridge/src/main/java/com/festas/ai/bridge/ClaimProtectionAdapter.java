@@ -11,7 +11,13 @@ public interface ClaimProtectionAdapter {
         LANDS("Lands"),
         WORLD_GUARD("WorldGuard"),
         GRIEF_PREVENTION("GriefPrevention"),
-        HUSK_CLAIMS("HuskClaims");
+        HUSK_CLAIMS("HuskClaims"),
+        TOWNY("Towny"),
+        RESIDENCE("Residence"),
+        GRIEF_DEFENDER("GriefDefender"),
+        FACTIONS("Factions"),
+        PLOT_SQUARED("PlotSquared"),
+        PROTECTION_STONES("ProtectionStones");
 
         private final String pluginName;
 

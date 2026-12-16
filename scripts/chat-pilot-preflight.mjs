@@ -25,13 +25,13 @@ function run(command, args, options = {}) {
   return result;
 }
 
-function validateCompose(temporarySecret) {
+function validateCompose(temporarySecret, envFile) {
   const configResult = run(
     "docker",
     [
       "compose",
       "--env-file",
-      exampleEnv,
+      envFile,
       "-p",
       "festas-chat-pilot-preflight",
       "-f",
@@ -65,10 +65,13 @@ function validateCompose(temporarySecret) {
   assert.equal(Object.hasOwn(bot.environment, "PAPER_BRIDGE_URL"), false);
   assert.equal(bot.read_only, true);
   assert.notEqual(bot.privileged, true);
-  assert.equal(bot.restart, "no");
+  assert.equal(bot.restart, "unless-stopped");
+  assert.equal(bot.environment.AUTH_CACHE_DIR, "/data/auth-cache");
+  assert.equal(bot.environment.SQLITE_PATH, "/data/architect.sqlite");
+  assert.equal(bot.environment.ARCHITECT_FRONTIER, envFile === exampleEnv ? "false" : "true");
   assert.deepEqual(bot.cap_drop, ["ALL"]);
   assert.equal(bot.ports, undefined);
-  assert.ok(bot.volumes.some(({ target }) => target === "/data"));
+  assert.ok(bot.volumes.some(({ target, source }) => target === "/data" && source === "chat-pilot-data"));
   assert.deepEqual(bot.secrets, [{
     source: "gemini_api_key",
     target: "/run/secrets/gemini_api_key"
@@ -125,6 +128,41 @@ esac
   assert.doesNotMatch(stdout, /FIXTURE-|fixture[.]invalid|microsoft[.]com/);
 }
 
+function validateRemoteDeploy(home) {
+  const bin = join(home, "bin");
+  const sha = "a".repeat(40);
+  const release = join(home, "festas-ai-architect", "releases", sha);
+  const cfg = join(home, ".config", "festas-ai", "chat-pilot");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(release, "deploy"), { recursive: true });
+  mkdirSync(join(cfg, "secrets"), { recursive: true });
+  writeFileSync(join(release, "deploy/chat-pilot.env"), "MC_HOST=default\nARCHITECT_FRONTIER=true\n");
+  writeFileSync(join(cfg, "pilot.env"), "MC_HOST=override\n");
+  for (const key of ["gemini_api_key", "redis_bot_password"]) {
+    writeFileSync(join(cfg, "secrets", key), "fixture");
+  }
+  writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  writeFileSync(join(bin, "docker"), `#!/bin/sh
+echo "$*" >> "$HOME/commands"
+case " $* " in
+  *" build bot ") test "$FAIL_BUILD" != yes ;;
+  *" ps -q bot ") echo pilot-container ;;
+  " inspect "*) echo running ;;
+esac
+`, { mode: 0o700 });
+  const deploy = (fail) => run("bash", ["scripts/chat-pilot-remote.sh", "deploy", sha], {
+    env: { ...safeEnv, HOME: home, PATH: `${bin}:${safeEnv.PATH}`, FAIL_BUILD: fail }
+  });
+  assert.throws(() => deploy("yes"));
+  assert.doesNotMatch(readFileSync(join(home, "commands"), "utf8"), / stop bot/);
+  assert.equal(readFileSync(join(cfg, "pilot.env"), "utf8"), "MC_HOST=override\n");
+  deploy("no");
+  assert.equal(readFileSync(join(cfg, "pilot.env"), "utf8"), "MC_HOST=override\nARCHITECT_FRONTIER=true\n");
+  const commands = readFileSync(join(home, "commands"), "utf8");
+  assert.match(commands, /-p festas-chat-pilot .* stop bot\ncompose .* -p festas-chat-pilot .* up -d --force-recreate bot/);
+  assert.doesNotMatch(commands, / down|volume rm/);
+}
+
 function main() {
   if (Number(process.versions.node.split(".")[0]) < 22) {
     throw new Error("Node.js 22 or newer is required");
@@ -137,8 +175,10 @@ function main() {
   try {
     const temporarySecret = join(temporaryDirectory, "test-key");
     writeFileSync(temporarySecret, "offline-only-not-a-real-key\n", { mode: 0o600 });
-    validateCompose(temporarySecret);
+    validateCompose(temporarySecret, exampleEnv);
+    validateCompose(temporarySecret, join(root, "deploy/chat-pilot.env"));
     validateRemoteStatus(temporaryDirectory);
+    validateRemoteDeploy(join(temporaryDirectory, "deployment"));
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }

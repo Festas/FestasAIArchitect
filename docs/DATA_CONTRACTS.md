@@ -14,6 +14,16 @@ Vor jeder Weltänderung wird der Vorher-/Nachher-Zustand des gesamten Batches as
 
 Der Hash ist ein Bindungsfeld, keine Signatur: dieser Bridge-Vertrag allein beweist nicht, dass `planHash` den Payload oder eine Approval kryptografisch bindet. Redis-Publisher-Zugriff ist daher eine Vertrauensgrenze und muss auf den deterministischen Verifier/Freigabedienst beschränkt bleiben; Chat, LLM und Planner erhalten keinerlei Schreib-Tools oder Redis-Schreibberechtigung. Der reale Redis-/Paper-/Claim-/Crash-/Pause-/Undo-Integrationstest ist vor Produktivaktivierung zwingend. Bestehende Read-RPCs und deren v1-Verhalten bleiben unverändert.
 
+## Frontier v1
+
+`frontier` bestätigt den eingeloggten Survival-Spieler in der erwarteten Welt innerhalb von vier
+Blöcken. `assist` und `inscribe` sind **Schreiboperationen** mit Punkt-Bounds, `material` und
+bei Schildern vier Klartextzeilen `lines` (je 15 Zeichen). Sie laufen auf dem Paper-Hauptthread
+bei höchstens sechs Blöcken Distanz auf freier, gestützter Position. Ein vorhandenes Standard-Item
+wird abgezogen. Diese Aktionen sind wie Spieleraktionen nicht im Batch-Undo-Journal.
+`settlement_lore` speichert Ereignisse, keine Chatnachrichten. `ai_bot` schreibt den öffentlichen
+Status mit 180 Sekunden TTL. `repair` im Auftrag begrenzt Nacharbeiten auf zwei erneute Durchläufe.
+
 ## Siedlung und Bauaufträge v1
 
 `ArchitecturalCharterSchema` v1 enthält die frei benannte Siedlung, Identität, Standortbegründung,
@@ -111,7 +121,7 @@ Die Präsenz liest ausschließlich lokal aus SQLite: `getActiveExecutorJob` lief
 | `festas:ai:rpc:reply:<requestId>` | String, Bridge schreibt, Anfrager liest; TTL 60 s | eine Antwort je Anfrage |
 | `festas:ai:snapshot:<snapshotId>` | String, Bridge schreibt, interne Leser; TTL 60 s | Terrain- oder Volumen-Snapshot |
 | `festas:ai:lease:executor` | String, für spätere verteilte Koordination reserviert | Meilenstein 3 nutzt SQLite als alleinige Executor-Lease-Quelle; Redis-Lease wird hier nicht aktiviert |
-| `festas:ai:public_status` | String, Status-Publisher schreibt, Website-Adapter liest; TTL 120 s | ausschließlich öffentliche Projektion |
+| `festas:ai:public_status` | String, Status-Publisher schreibt, Website-Adapter liest; TTL 180 s | ausschließlich öffentliche Projektion |
 
 Es gibt keinen öffentlichen Redis-Port und keine Redis-basierte, allein dauerhafte Bau-Queue: SQLite ist Source of Truth. Redis-Streams dienen nur RPC; Nachrichten enthalten JSON im Feld `payload`. XACK erst nach vollständiger Bearbeitung/Antwort; verwaiste Einträge mit XAUTOCLAIM zurückholen, begrenzt trimmen und IDs deduplizieren. Consumer dürfen bei fehlender Antwort/Timeout nicht von Erfolg ausgehen. RPC ist at-least-once, nicht exactly-once. Snapshot-/Antwort-TTL ist kein Sicherheitsbeweis; vor Ausführung Claim- und Blockzustand erneut prüfen.
 

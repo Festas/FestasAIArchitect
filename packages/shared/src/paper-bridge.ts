@@ -32,13 +32,22 @@ export const SettlementBoundsSchema = z.object({
   }
 });
 
-export const BridgeRequestSchema = z.object({
+const snapshotRequest = z.object({
   schemaVersion: z.literal(1),
   requestId: uuid,
   deadline: timestamp,
-  operation: z.enum(["terrain", "volume", "claims", "action_claim"]),
+  operation: z.enum(["terrain", "volume", "claims", "action_claim", "frontier"]),
   bounds: SnapshotBoundsSchema
 }).strict();
+
+export const BridgeRequestSchema = z.discriminatedUnion("operation", [
+  snapshotRequest,
+  snapshotRequest.extend({ operation: z.literal("assist"),
+    material: z.string().regex(/^minecraft:([a-z_]+_(log|planks)|cobblestone|torch|lantern)$/) }),
+  snapshotRequest.extend({ operation: z.literal("inscribe"), material: z.literal("minecraft:oak_sign"),
+    lines: z.array(z.string().regex(/^[A-Za-z0-9ÄÖÜäöüß .,:!?'()_-]{0,15}$/)).length(4) })
+]).refine(r => ["terrain","volume","claims"].includes(r.operation) ||
+  r.bounds.min.every((v,i) => v === r.bounds.max[i]), "Expected a single position");
 
 export const BridgeErrorSchema = z.object({
   code: z.enum(["BOUNDS", "CLAIMS_UNKNOWN", "UNLOADED", "LIMIT", "TIMEOUT", "INTERNAL"]),

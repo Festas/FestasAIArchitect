@@ -69,7 +69,7 @@ const MAX_SURVEYS_PER_STEP = 2;
 const MAX_BUILD_VOLUME = 262_144;
 const RETRYABLE = new Set(["TPS", "PLAYER_PRESENT", "UNLOADED", "TIMEOUT", "LIMIT", "CLAIMS_UNKNOWN"]);
 
-class SnapshotUnavailable extends Error {
+export class SnapshotUnavailable extends Error {
   constructor(readonly code: string) { super(`Snapshot unavailable: ${code}`); }
 }
 
@@ -331,16 +331,18 @@ export class CityArchitect {
   }
 
   async snapshot<T>(
-    operation: "terrain" | "volume" | "action_claim",
+    operation: "terrain" | "volume" | "action_claim" | "frontier" | "assist" | "inscribe",
     min: [number, number, number],
     max: [number, number, number],
-    schema: { parse(input: unknown): T }
+    schema: { parse(input: unknown): T },
+    action?: { material: string; lines?: string[] }
   ): Promise<T> {
     const response = await this.options.bridge.request({
       schemaVersion: 1,
       requestId: randomUUID(),
       deadline: new Date(this.now() + 5_000).toISOString(),
       operation,
+      ...action,
       bounds: { world: this.options.world, min, max }
     });
     if (response.status === "error") throw new SnapshotUnavailable(response.error.code);

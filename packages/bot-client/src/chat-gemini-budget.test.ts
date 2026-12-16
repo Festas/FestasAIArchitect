@@ -15,7 +15,8 @@ const config: BotConfig = {
   dailyBudgetMicrousd: 10000, dailyTokenBudget: 10000, inputUsdPerMillion: 1, outputUsdPerMillion: 2
 };
 
-test("runtime chat disables thinking for the supported default Gemini model", { timeout: 2000 }, async () => {
+test("runtime chat disables thinking for the supported default Gemini model", { timeout: 2000 }, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const original = globalThis.fetch;
   const bot = new EventEmitter() as EventEmitter & Record<string, unknown>;
   bot.username = "bot";
@@ -35,6 +36,9 @@ test("runtime chat disables thinking for the supported default Gemini model", { 
   };
   const stop = startBotClient(config, { createBot: () => bot as unknown as Bot });
   try {
+    bot.emit("spawn");
+    t.mock.timers.tick(config.switchDelayMs);
+    bot.emit("messagestr", "Connected to survival", "system");
     bot.emit("whisper", "player", "Hallo");
     assert.equal(await reply, "Hallo!");
   } finally { await stop(); globalThis.fetch = original; }

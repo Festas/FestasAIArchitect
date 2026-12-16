@@ -13,9 +13,53 @@ import static com.festas.ai.bridge.ClaimProtectionAdapter.Status;
 public final class BuildSafetyTest {
     public static void main(String[] args) throws Exception {
         rotationsAndBoundsIncludeNegativeEdges();
+        dynamicBoundsAndPointActions();
         buildVolumeAndAllowlistFailClosed();
         claimsRequireExplicitAllow();
         undoJournalPersistsBeforeAndAfterStatesAndPause();
+    }
+
+    private static void dynamicBoundsAndPointActions() {
+        BridgeConfig dynamic = config(true);
+        check(dynamic.contains("survival", -700, 64, 900), "live border mode replaces static X/Z");
+        check(!dynamic.containsBuildZone("lobby", -700, 64, 900), "live border never changes world");
+        check(!dynamic.contains("survival", -700, 128, 900), "configured Y limits remain in force");
+        LiveProtection.Bounds bounds = new LiveProtection.Bounds(-1000, 1000, -1000, 1000, -20, 30, 256);
+        check(bounds.permits(-1000, 999, -257, -227), "whole edge blocks fit inside the border");
+        check(!bounds.permits(-1000, 1000, -257, -227), "partial/outside blocks fail closed");
+        check(!bounds.permits(-500, 500, 286, 286), "spawn touching interior of request is protected");
+        check(!bounds.permits(-276, -276, -226, -226), "negative spawn edge is protected");
+        check(PointAction.safeLine("Markt 12"), "plain sign text allowed");
+        for (String line : List.of("/op Bot", "a\nb", "§k", "<red>", "{\"text\":1}", "x".repeat(24))) {
+            check(!PointAction.safeLine(line), "unsafe sign text rejected");
+        }
+        JsonObject request = new JsonObject();
+        request.addProperty("material", "minecraft:oak_sign");
+        JsonArray lines = new JsonArray();
+        for (String line : List.of("Markt", "Haus 1", "Süd", "")) lines.add(line);
+        request.add("lines", lines);
+        PointAction.parse("inscribe", request, dynamic);
+        expectDenied(() -> PointAction.parse("assist", request, dynamic), "assist cannot bypass sign validation");
+        lines.remove(3);
+        expectDenied(() -> PointAction.parse("inscribe", request, dynamic), "missing fourth line");
+        lines.add(123);
+        expectDenied(() -> PointAction.parse("inscribe", request, dynamic), "numbers cannot be coerced to sign text");
+        request.remove("lines");
+        request.addProperty("material", "minecraft:stone");
+        PointAction.parse("assist", request, dynamic);
+        request.addProperty("material", "minecraft:stone[foo=bar]");
+        expectDenied(() -> PointAction.parse("assist", request, dynamic), "assist takes no block state or data");
+        request.addProperty("material", "minecraft:dirt");
+        expectDenied(() -> PointAction.parse("assist", request, dynamic), "unlisted material");
+    }
+
+    private static void expectDenied(Runnable action, String message) {
+        try {
+            action.run();
+        } catch (SnapshotService.SnapshotException expected) {
+            return;
+        }
+        throw new AssertionError(message);
     }
 
     private static void rotationsAndBoundsIncludeNegativeEdges() {
@@ -130,9 +174,13 @@ public final class BuildSafetyTest {
     }
 
     private static BridgeConfig config() {
+        return config(false);
+    }
+
+    private static BridgeConfig config(boolean live) {
         return new BridgeConfig("127.0.0.1", 6379, "", "", false, 0, "festas:ai", "test",
-                "survival", -16, 31, 0, 127, -16, 31, 16, 2, 65_536, 1, 5_000, 30, 18.0,
-                false, null, false, 262_144, 64, 300_000, List.of("minecraft:stone"),
+                "survival", live, 256, -16, 31, 0, 127, -16, 31, 16, 2, 65_536, 1, 5_000, 30, 18.0,
+                false, null, false, 262_144, 64, 300_000, List.of("minecraft:stone", "minecraft:oak_sign"),
                 List.of("minecraft:grass_block", "minecraft:short_grass"), true,
                 new BridgeZone("survival", -16, 31, 0, 127, -16, 31));
     }

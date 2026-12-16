@@ -299,8 +299,11 @@ final class BuildService {
         return new BuildPlan(world, targets, rotation);
     }
 
-    private void validateBatch(BuildRun run, List<Target> batch, World world) throws BuildException {
-        if (Bukkit.getTPS()[0] < config.minimumTps()) throw new BuildException("TPS", "Server TPS is below the build threshold");
+    private Player validateBatch(BuildRun run, List<Target> batch, World world) throws BuildException {
+        if (!(Bukkit.getTPS()[0] >= config.minimumTps())) throw new BuildException("TPS", "Server TPS is below the build threshold");
+        Player bot = LiveProtection.bot(world, config);
+        if (!config.buildEnabled() || bot == null) throw new BuildException("DENIED", "Build actor unavailable");
+        LiveProtection.Bounds bounds = LiveProtection.bounds(world, config);
         for (Player player : world.getPlayers()) {
             if (run.intersects(player.getBoundingBox())) {
                 throw new BuildException("PLAYER_PRESENT", "A player is inside the build volume");
@@ -318,7 +321,9 @@ final class BuildService {
         Set<String> replaceable = BuildRules.normalizeReplaceableMaterials(config.replaceableBuildMaterials());
         List<ClaimProtectionAdapter.Status> batchClaims = new ArrayList<>(batch.size());
         for (Target target : batch) {
-            if (!config.containsBuildZone(world.getName(), target.x(), target.y(), target.z())) {
+            if (!config.containsBuildZone(world.getName(), target.x(), target.y(), target.z())
+                    || !bounds.permits(target.x(), target.x(), target.z(), target.z())
+                    || !LiveProtection.withinReach(bot, target.x(), target.y(), target.z(), 6)) {
                 throw new BuildException("BOUNDS", "A build block is outside architect.zone");
             }
             if (!world.isChunkLoaded(Math.floorDiv(target.x(), 16), Math.floorDiv(target.z(), 16))) {
@@ -327,7 +332,7 @@ final class BuildService {
             if (target.y() < world.getMinHeight() || target.y() >= world.getMaxHeight()) {
                 throw new BuildException("BOUNDS", "A target block is outside world height");
             }
-            ClaimProtectionAdapter.Status status = claimSnapshot.check(world, target.x(), target.y(), target.z());
+            ClaimProtectionAdapter.Status status = LiveProtection.check(claimSnapshot, world, target.x(), target.y(), target.z());
             batchClaims.add(status);
         }
         if (BuildRules.hasUnknownClaim(batchClaims)) {
@@ -347,6 +352,9 @@ final class BuildService {
                 validateRestoredState(target.state(), replaceable);
                 continue;
             } else if (!current.equals(target.state()) && !block.getType().isAir()) {
+                if (config.worldBorderMode()) {
+                    throw new BuildException("CONFLICT", "World border builds require air");
+                }
                 BlockState state = block.getState();
                 if (state instanceof Container container && !container.getInventory().isEmpty()) {
                     throw new BuildException("DENIED", "Build cannot replace a non-empty container");
@@ -363,6 +371,7 @@ final class BuildService {
             }
             validateDesiredState(target.state());
         }
+        return bot;
     }
 
     private void validateDesiredState(String state) throws BuildException {
@@ -722,13 +731,17 @@ final class BuildService {
                 return;
             }
             try {
-                validateBatch(this, batch, world);
+                Player bot = validateBatch(this, batch, world);
+                ClaimProtectionService.Snapshot live = claims.snapshot();
+                if (!live.revision().equals(snapshotRevision())) {
+                    throw new BuildException("CLAIMS_UNKNOWN", "Claim revision changed before placement");
+                }
                 for (Target target : changed) {
                     String current = world.getBlockAt(target.x(), target.y(), target.z()).getBlockData().getAsString();
                     boolean expected = undo
                             ? BuildRules.undoDecision(current, target.state(), target.beforeState())
                                     == BuildRules.UndoDecision.RESTORE
-                            : current.equals(target.beforeState()) || current.equals(target.state());
+                            : current.equals(target.beforeState());
                     if (!expected) {
                         throw new BuildException("CONFLICT", "A target changed while the undo journal was being persisted");
                     }
@@ -736,7 +749,14 @@ final class BuildService {
                 for (Target target : changed) {
                     BlockData data = Bukkit.createBlockData(target.state());
                     try {
-                        world.getBlockAt(target.x(), target.y(), target.z()).setBlockData(data, false);
+                        Block block = world.getBlockAt(target.x(), target.y(), target.z());
+                        if (!undo && !data.getMaterial().isAir() && (!block.canPlace(data)
+                                || config.worldBorderMode() && !LiveProtection.supported(config, live, world,
+                                        target.x(), target.y(), target.z()))) {
+                            throw new BuildException("DENIED", "Unsupported placement");
+                        }
+                        block.setBlockData(data, false);
+                        if (!undo && data.getMaterial().isItem()) PointAction.debit(bot, data.getMaterial());
                     } catch (RuntimeException exception) {
                         fail(new BuildException("INTERNAL", "A block update may have partially applied", "unknown"));
                         return;

@@ -1,13 +1,13 @@
 package com.festas.ai.bridge;
 
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandExecutor;
+import io.papermc.paper.command.brigadier.BasicCommand;
+import io.papermc.paper.command.brigadier.CommandSourceStack;
 import org.bukkit.command.CommandSender;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.UUID;
 
-final class BuildAdminCommand implements CommandExecutor {
+final class BuildAdminCommand implements BasicCommand {
     private final JavaPlugin plugin;
     private final BuildService builds;
 
@@ -17,22 +17,23 @@ final class BuildAdminCommand implements CommandExecutor {
     }
 
     @Override
-    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+    public void execute(CommandSourceStack source, String[] args) {
+        CommandSender sender = source.getSender();
         if (!sender.hasPermission("festas.architect.admin")) {
             sender.sendMessage("You do not have permission to manage architect builds.");
-            return true;
+            return;
         }
         if (args.length == 1 && "pause".equalsIgnoreCase(args[0])) {
             setPause(sender, true);
-            return true;
+            return;
         }
         if (args.length == 1 && "resume".equalsIgnoreCase(args[0])) {
             setPause(sender, false);
-            return true;
+            return;
         }
         if (args.length == 1 && "status".equalsIgnoreCase(args[0])) {
             sender.sendMessage(builds.status());
-            return true;
+            return;
         }
         if (args.length == 2 && "undo".equalsIgnoreCase(args[0])) {
             String jobId;
@@ -40,7 +41,7 @@ final class BuildAdminCommand implements CommandExecutor {
                 jobId = UUID.fromString(args[1]).toString();
             } catch (IllegalArgumentException exception) {
                 sender.sendMessage("Usage: /architect undo <jobId>");
-                return true;
+                return;
             }
             sender.sendMessage("Undo started for build job " + jobId + ".");
             builds.undoFromCommand(jobId).whenComplete((result, error) ->
@@ -51,10 +52,9 @@ final class BuildAdminCommand implements CommandExecutor {
                             sender.sendMessage("Build undo completed for job " + jobId + ".");
                         }
                     }));
-            return true;
+            return;
         }
         sender.sendMessage("Usage: /architect pause|resume|status|undo <jobId>");
-        return true;
     }
 
     private void setPause(CommandSender sender, boolean paused) {

@@ -87,7 +87,7 @@ public final class LandsClaimProtectionAdapter implements ClaimProtectionAdapter
         if (placeFlag == null) return null;
 
         Area area = landWorld.getArea(x, y, z);
-        if (area != null) return area.hasRoleFlag(botId, placeFlag);
+        if (area != null) return false;
 
         LandPlayer landPlayer = lands.getLandPlayer(botId);
         if (landPlayer == null) return null;

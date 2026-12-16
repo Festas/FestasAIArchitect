@@ -25,6 +25,7 @@ export interface BotConfig {
 }
 
 export interface ArchitectConfig {
+  frontier?: boolean;
   redisHost: string;
   redisPort: number;
   redisUsername: string;
@@ -93,6 +94,7 @@ export function loadArchitectConfig(env: NodeJS.ProcessEnv): ArchitectConfig | u
       "ARCHITECT_REDIS_PASSWORD_FILE"),
     world,
     zone: { minX: limits.minX, maxX: limits.maxX, minZ: limits.minZ, maxZ: limits.maxZ },
+    frontier: env.ARCHITECT_FRONTIER === "true" && !env.AI_SETTLEMENT_BOUNDS,
     intervalMs,
     maxRadiusCells,
     minY: limits.minY, maxY: limits.maxY, resourceMode,

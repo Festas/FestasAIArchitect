@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: preflight = Host prüfen, deploy = bauen und starten, status, stop
+        description: Production operation on main
         type: choice
         options: [preflight, deploy, status, stop]
         default: preflight
@@ -12,111 +12,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: chat-pilot
-  cancel-in-progress: false
-
 jobs:
   pilot:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    environment: production
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4.2.2
-
-      - name: Prepare SSH
-        shell: bash
-        env:
-          SSH_HOST: ${{ vars.SSH_HOST }}
-          SSH_USER: ${{ vars.SSH_USER }}
-          SSH_PORT: ${{ vars.SSH_PORT || '22' }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] ||
-            [[ ! "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] ||
-            [[ -z "$SSH_PRIVATE_KEY" || -z "$SSH_KNOWN_HOSTS" ]] ||
-            [[ ! "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$SSH_PORT < 1 || 10#$SSH_PORT > 65535 )); then
-            echo 'SSH configuration is invalid.' >&2
-            exit 1
-          fi
-          dir="$RUNNER_TEMP/ssh"
-          install -d -m 700 "$dir"
-          printf '%s\n' "$SSH_PRIVATE_KEY" > "$dir/id"
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$dir/known_hosts"
-          chmod 600 "$dir/id" "$dir/known_hosts"
-          cat > "$dir/config" <<EOF
-          Host pilot
-            HostName $SSH_HOST
-            Port $((10#$SSH_PORT))
-            User $SSH_USER
-            IdentityFile $dir/id
-            IdentitiesOnly yes
-            IdentityAgent none
-            BatchMode yes
-            StrictHostKeyChecking yes
-            UserKnownHostsFile $dir/known_hosts
-            GlobalKnownHostsFile /dev/null
-            UpdateHostKeys no
-            PasswordAuthentication no
-            KbdInteractiveAuthentication no
-            PreferredAuthentications publickey
-            ClearAllForwardings yes
-            RequestTTY no
-            ConnectTimeout 15
-            ServerAliveInterval 15
-          EOF
-          chmod 600 "$dir/config"
-          echo "SSH_CFG=$dir/config" >> "$GITHUB_ENV"
-
-      - name: Upload release and runtime files
-        if: inputs.action == 'deploy'
-        shell: bash
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          AI_BOT_REDIS_PASSWORD: ${{ secrets.AI_BOT_REDIS_PASSWORD }}
-          RELEASE: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]]
-          if [[ -z "$GEMINI_API_KEY" ]]; then
-            echo 'Repository secret GEMINI_API_KEY is missing.' >&2
-            exit 1
-          fi
-          if [[ -z "$AI_BOT_REDIS_PASSWORD" ]]; then
-            echo 'Repository secret AI_BOT_REDIS_PASSWORD is missing.' >&2
-            exit 1
-          fi
-          git archive --format=tar.gz HEAD | ssh -F "$SSH_CFG" pilot "set -eu; umask 077
-            base=\$HOME/festas-ai-architect; rel=\$base/releases/$RELEASE
-            mkdir -p \$base/releases; rm -rf \$rel.tmp; mkdir \$rel.tmp
-            tar -xzf - -C \$rel.tmp; rm -rf \$rel; mv \$rel.tmp \$rel
-            ln -sfn \$rel \$base/current.tmp; mv -T \$base/current.tmp \$base/current"
-          ssh -F "$SSH_CFG" pilot 'set -eu; umask 077; d=$HOME/.config/festas-ai/chat-pilot
-            mkdir -p "$d/secrets"; chmod 700 "$d" "$d/secrets"
-            cat > "$d/pilot.env.tmp"; mv "$d/pilot.env.tmp" "$d/pilot.env"' < deploy/chat-pilot.env
-          printf '%s' "$GEMINI_API_KEY" | ssh -F "$SSH_CFG" pilot 'set -eu; umask 077
-            f=$HOME/.config/festas-ai/chat-pilot/secrets/gemini_api_key
-            cat > "$f.tmp"; test -s "$f.tmp"; mv "$f.tmp" "$f"'
-          unset GEMINI_API_KEY
-          printf '%s' "$AI_BOT_REDIS_PASSWORD" | ssh -F "$SSH_CFG" pilot 'set -eu; umask 077
-            f=$HOME/.config/festas-ai/chat-pilot/secrets/redis_bot_password
-            cat > "$f.tmp"; test -s "$f.tmp"; mv "$f.tmp" "$f"'
-          unset AI_BOT_REDIS_PASSWORD
-          echo "Release $RELEASE uploaded."
-
-      - name: Run ${{ inputs.action }}
-        shell: bash
-        env:
-          ACTION: ${{ inputs.action }}
-        run: |
-          set -euo pipefail
-          case "$ACTION" in preflight|deploy|status|stop) ;; *) exit 64 ;; esac
-          ssh -F "$SSH_CFG" pilot bash -s -- "$ACTION" < scripts/chat-pilot-remote.sh
-
-      - name: Remove SSH material
-        if: always()
-        shell: bash
-        run: rm -rf -- "$RUNNER_TEMP/ssh"
+    uses: ./.github/workflows/ci-deploy.yml
+    with:
+      action: ${{ inputs.action }}
+    secrets: inherit
