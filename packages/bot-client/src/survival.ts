@@ -24,6 +24,7 @@ type Resources = {
   tendRetryAt?: number;
   scaffold?: { p: Position; exit: Position; retryAt: number };
   quarries: Quarry[];
+  quarryCandidate?: number;
   crafting_table?: Position;
   workbenchFailures?: number;
   furnace?: Position;
@@ -59,6 +60,7 @@ function read(db: BotDatabase, raw = db.getArchitectMeta(KEY)): Resources | unde
   s.pending_replants ??= [];
   check(s.tendRetryAt === undefined || Number.isSafeInteger(s.tendRetryAt) && s.tendRetryAt >= 0);
   check(s.workbenchFailures === undefined || s.crafting_table && s.workbenchFailures === 1);
+  check(s.quarryCandidate === undefined || Number.isSafeInteger(s.quarryCandidate) && s.quarryCandidate >= 0);
   check(s.groveCooldowns === undefined || s.groveCooldowns.length <= 64 && s.groveCooldowns.every(({root, until}) =>
     inside(root, bounds) && Number.isSafeInteger(until) && until >= 0));
   check(s.pending_replants.length <= 64 && s.pending_replants.every(r =>
@@ -558,7 +560,7 @@ export class SurvivalQueue extends SurvivalActions {
     return this.bot.inventory.items().find(i => new RegExp(`^(wooden|stone|iron|diamond|netherite)_${kind}$`).test(i.name))?.name;
   }
 
-  private quarrySite(): SnapshotBounds | undefined {
+  private *quarrySites(): Iterable<SnapshotBounds> {
     for (const [radius, layers] of [[7,6], [3,3], [2,2]]) {
       let surveyed = 0;
       for (const [x, y, z] of this.sites(radius, radius === 7 ? quarrySurface : mineable)) {
@@ -574,7 +576,7 @@ export class SurvivalQueue extends SurvivalActions {
             top && (top.name === "air" || plants.has(top.name) &&
               (!top.name.endsWith("_leaves") || top.getProperties().persistent === false));
         });
-        if (valid && sides.every(s => mineable.has(this.name(add(surface[0], s)) ?? ""))) return parcel;
+        if (valid && sides.every(s => mineable.has(this.name(add(surface[0], s)) ?? ""))) yield parcel;
       }
     }
   }
@@ -588,15 +590,26 @@ export class SurvivalQueue extends SurvivalActions {
     this.phase = "quarry-survey";
     if (!quarry || quarry.cursor === planQuarryTerraces(quarry.parcel, this.bounds).length) {
       check(quarries.length < 8);
-      const parcel = this.quarrySite();
-      check(parcel);
-      await this.permit(planQuarryTerraces(parcel, this.bounds)[0]);
+      const candidates: SnapshotBounds[] = [];
+      for (const parcel of this.quarrySites()) {
+        candidates.push(parcel);
+        if (candidates.length === 8) break;
+      }
+      check(candidates.length);
+      const candidate = this.state.quarryCandidate ?? 0;
+      const parcel = candidates[candidate % candidates.length];
+      this.state.quarryCandidate = (candidate + 1) % candidates.length;
+      this.save();
+      this.phase = "quarry-access";
+      const first = planQuarryTerraces(parcel, this.bounds)[0];
+      const block = await this.reach(first, first, "dig");
+      check(mineable.has(block.name));
       quarry = { parcel, cursor: 0 };
       quarries.push(quarry);
       this.save();
     }
     check(quarry);
-    this.phase = "quarry-cut";
+    this.phase = "quarry-parcel";
     const path = planQuarryTerraces(quarry.parcel, this.bounds);
     const { min, max } = quarry.parcel;
     const radius = Math.max(max[0] - min[0], max[2] - min[2]) / 2;
@@ -605,16 +618,21 @@ export class SurvivalQueue extends SurvivalActions {
     check(p && this.available(p, 0, true));
     const name = this.name(p);
     if (name === "air" && quarry.digging) {
+      this.phase = "quarry-drop";
       quarry.cursor++;
       delete quarry.digging;
       this.save();
       await this.collect(p);
       return;
     }
+    this.phase = "quarry-guard";
     check(name && mineable.has(name));
     check(!quarry.digging || quarry.digging === name);
     const above = this.name(up(p));
-    if (above && plants.has(above)) return this.dig(up(p), above);
+    if (above && plants.has(above)) {
+      this.phase = "quarry-clear";
+      return this.dig(up(p), above);
+    }
     const safe = () => this.name(up(p)) === "air" && mineable.has(this.name(up(p, -1)) ?? "") &&
       sides.every(s => {
         const q = add(p, s);
@@ -625,11 +643,15 @@ export class SurvivalQueue extends SurvivalActions {
     quarry.digging = name;
     this.save();
     const soil = name === "dirt" || name === "grass_block";
+    this.phase = "quarry-dig";
     await this.dig(p, name, soil ? undefined : pick, safe);
     quarry.cursor++;
     delete quarry.digging;
     this.save();
-    if (!soil) await this.collect(p);
+    if (!soil) {
+      this.phase = "quarry-drop";
+      await this.collect(p);
+    }
   }
 
   private naturalTree(root: Position, species: string) {
