@@ -277,7 +277,8 @@ final class BuildService {
             requireKeys(block, "position", "state");
             int[] local = vector(array(block, "position"));
             String state = string(block, "state");
-            if (!BuildRules.isAllowedState(state, allowed)) {
+            boolean clearing = config.allowClearing() && state.equals("minecraft:air");
+            if (!clearing && !BuildRules.isAllowedState(state, allowed)) {
                 throw new BuildException("DENIED", "A requested block is not in the configured safe allowlist");
             }
             long[] rotated = BuildRules.rotate(local[0], local[2], rotation);
@@ -314,6 +315,7 @@ final class BuildService {
             throw new BuildException("CLAIMS_UNKNOWN", "Claim revision changed during the build");
         }
         run.snapshotRevision(revision);
+        Set<String> replaceable = BuildRules.normalizeReplaceableMaterials(config.replaceableBuildMaterials());
         List<ClaimProtectionAdapter.Status> batchClaims = new ArrayList<>(batch.size());
         for (Target target : batch) {
             if (!config.containsBuildZone(world.getName(), target.x(), target.y(), target.z())) {
@@ -342,6 +344,8 @@ final class BuildService {
                         == BuildRules.UndoDecision.CONFLICT) {
                     throw new BuildException("CONFLICT", "Current block does not match the journaled build state");
                 }
+                validateRestoredState(target.state(), replaceable);
+                continue;
             } else if (!current.equals(target.state()) && !block.getType().isAir()) {
                 BlockState state = block.getState();
                 if (state instanceof Container container && !container.getInventory().isEmpty()) {
@@ -350,7 +354,12 @@ final class BuildService {
                 if (state instanceof TileState) {
                     throw new BuildException("DENIED", "Build cannot replace block-entity data");
                 }
-                throw new BuildException("CONFLICT", "Build may only place into air or an identical block");
+                if (!BuildRules.isReplaceable(current, replaceable)) {
+                    throw new BuildException("CONFLICT",
+                            "Build may only place into air, an identical block or replaceable terrain");
+                }
+            } else if (BuildRules.isAir(target.state())) {
+                continue;
             }
             validateDesiredState(target.state());
         }
@@ -374,6 +383,11 @@ final class BuildService {
         } catch (IllegalArgumentException exception) {
             throw new BuildException("DENIED", "Build block state is invalid");
         }
+    }
+
+    private void validateRestoredState(String state, Set<String> replaceable) throws BuildException {
+        if (isJournalAir(state) || BuildRules.isReplaceable(state, replaceable)) return;
+        validateDesiredState(state);
     }
 
     private static boolean isSafeSimpleTile(String material) {

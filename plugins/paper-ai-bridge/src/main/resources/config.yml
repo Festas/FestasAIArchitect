@@ -46,6 +46,23 @@ build:
     - minecraft:glass
     - minecraft:torch
     - minecraft:lantern
+  # Natural terrain/vegetation the architect may overwrite (journaled, claim-checked). Never containers.
+  replaceable-materials:
+    - minecraft:short_grass
+    - minecraft:tall_grass
+    - minecraft:fern
+    - minecraft:large_fern
+    - minecraft:dandelion
+    - minecraft:poppy
+    - minecraft:dead_bush
+    - minecraft:snow
+    - minecraft:grass_block
+    - minecraft:dirt
+    - minecraft:coarse_dirt
+    - minecraft:sand
+    - minecraft:gravel
+  # Allows minecraft:air targets, but only over replaceable terrain.
+  allow-clearing: false
 claimProtection:
   required: false
   bot-uuid: ""

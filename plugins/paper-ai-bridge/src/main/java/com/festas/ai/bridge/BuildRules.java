@@ -97,6 +97,38 @@ final class BuildRules {
         return allowedMaterials.contains(material);
     }
 
+    static String materialOf(String state) {
+        String normalized = state.toLowerCase(Locale.ROOT);
+        int bracket = normalized.indexOf('[');
+        return bracket < 0 ? normalized : normalized.substring(0, bracket);
+    }
+
+    static boolean isAir(String state) {
+        String material = materialOf(state);
+        return material.equals("minecraft:air") || material.equals("minecraft:cave_air")
+                || material.equals("minecraft:void_air");
+    }
+
+    /** Natural terrain or vegetation that a build may overwrite; never containers or forbidden blocks. */
+    static boolean isReplaceable(String currentState, Set<String> replaceable) {
+        return currentState != null && replaceable.contains(materialOf(currentState));
+    }
+
+    static Set<String> normalizeReplaceableMaterials(List<String> configured) {
+        Set<String> result = new HashSet<>();
+        for (String material : configured) {
+            if (material == null || !material.matches("minecraft:[a-z0-9_]+")) {
+                throw new IllegalArgumentException("Invalid configured replaceable material");
+            }
+            String name = material.substring("minecraft:".length());
+            if (FORBIDDEN.contains(name) || CONTAINERS.contains(name) || name.endsWith("_shulker_box")) {
+                throw new IllegalArgumentException("Unsafe material in replaceable list");
+            }
+            result.add(material);
+        }
+        return Set.copyOf(result);
+    }
+
     static Set<String> normalizeAllowedMaterials(List<String> configured) {
         Set<String> result = new HashSet<>();
         for (String material : configured) {

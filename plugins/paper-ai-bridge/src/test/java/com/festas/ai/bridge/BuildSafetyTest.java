@@ -45,6 +45,15 @@ public final class BuildSafetyTest {
                 "water sources are denied");
         check(!BuildRules.isAllowedState("minecraft:oak_slab[waterlogged=true]", Set.of("minecraft:oak_slab")),
                 "waterlogged states are denied");
+        Set<String> replaceable = BuildRules.normalizeReplaceableMaterials(
+                List.of("minecraft:grass_block", "minecraft:short_grass"));
+        check(BuildRules.isReplaceable("minecraft:grass_block[snowy=false]", replaceable),
+                "configured natural terrain is replaceable regardless of block state");
+        check(!BuildRules.isReplaceable("minecraft:oak_planks", replaceable),
+                "player-style blocks are not replaceable");
+        check(BuildRules.isAir("minecraft:cave_air"), "cave air counts as air");
+        expectFailure(() -> BuildRules.normalizeReplaceableMaterials(List.of("minecraft:chest")),
+                "containers can never be replaceable");
         expectFailure(() -> BuildRules.normalizeAllowedMaterials(List.of("minecraft:lava")),
                 "dangerous configured materials must fail plugin startup");
     }
@@ -120,6 +129,7 @@ public final class BuildSafetyTest {
         return new BridgeConfig("127.0.0.1", 6379, "", "", false, 0, "festas:ai", "test",
                 "survival", -16, 31, 0, 127, -16, 31, 16, 2, 65_536, 1, 5_000, 30, 18.0,
                 false, null, false, 262_144, 64, 300_000, List.of("minecraft:stone"),
+                List.of("minecraft:grass_block", "minecraft:short_grass"), true,
                 new BridgeZone("survival", -16, 31, 0, 127, -16, 31));
     }
 

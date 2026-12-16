@@ -35,6 +35,8 @@ record BridgeConfig(
         int maxBuildBlocksPerTick,
         int buildTimeoutMs,
         List<String> allowedBuildMaterials,
+        List<String> replaceableBuildMaterials,
+        boolean allowClearing,
         BridgeZone architectZone
 ) {
     static BridgeConfig load(FileConfiguration config) {
@@ -84,6 +86,8 @@ record BridgeConfig(
                 config.getInt("build.max-blocks-per-tick", 64),
                 config.getInt("build.timeout-ms", 300_000),
                 List.copyOf(config.getStringList("build.allowed-materials")),
+                List.copyOf(config.getStringList("build.replaceable-materials")),
+                config.getBoolean("build.allow-clearing", false),
                 new BridgeZone(
                         config.getString("architect.zone.world", config.getString("settlementBounds.world", "")),
                         config.getInt("architect.zone.minX", config.getInt("settlementBounds.minX", 1)),
@@ -126,7 +130,13 @@ record BridgeConfig(
             throw new IllegalArgumentException("Invalid or unsafe Paper bridge build limits");
         }
         architectZone.validate();
-        if (buildEnabled) BuildRules.normalizeAllowedMaterials(allowedBuildMaterials);
+        if (buildEnabled) {
+            BuildRules.normalizeAllowedMaterials(allowedBuildMaterials);
+            BuildRules.normalizeReplaceableMaterials(replaceableBuildMaterials);
+        }
+        if (allowClearing && replaceableBuildMaterials.isEmpty()) {
+            throw new IllegalArgumentException("Clearing requires replaceable build materials");
+        }
     }
 
     boolean contains(String requestedWorld, int x, int y, int z) {
