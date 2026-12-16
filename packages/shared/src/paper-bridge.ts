@@ -36,7 +36,7 @@ export const BridgeRequestSchema = z.object({
   schemaVersion: z.literal(1),
   requestId: uuid,
   deadline: timestamp,
-  operation: z.enum(["terrain", "volume", "claims"]),
+  operation: z.enum(["terrain", "volume", "claims", "action_claim"]),
   bounds: SnapshotBoundsSchema
 }).strict();
 

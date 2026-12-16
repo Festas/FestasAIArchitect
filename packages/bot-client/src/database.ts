@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { Evolution } from "@festas/city-planner";
 import { TestExecutorJobSchema, type TestExecutorJob } from "@festas/shared";
 
 export interface PlayerMemory {
@@ -132,6 +133,10 @@ export class BotDatabase {
       CREATE TABLE IF NOT EXISTS architect_meta (
         key TEXT PRIMARY KEY CHECK(length(key) <= 64),
         value TEXT NOT NULL CHECK(length(value) <= 65536)
+      );
+      CREATE TABLE IF NOT EXISTS settlement_work (
+        scope TEXT PRIMARY KEY,
+        project TEXT NOT NULL CHECK(length(project) <= 1048576)
       );
       CREATE TABLE IF NOT EXISTS architect_cells (
         i INTEGER NOT NULL,
@@ -495,6 +500,41 @@ export class BotDatabase {
   getArchitectMeta(key: string): string | undefined {
     const row = this.db.prepare("SELECT value FROM architect_meta WHERE key = ?").get(key) as { value: string } | undefined;
     return row?.value;
+  }
+
+  reserveCharterSurvey(key: string, now: number, next: number): boolean {
+    const result = this.db.prepare(`
+      INSERT INTO architect_meta (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      WHERE CAST(architect_meta.value AS INTEGER) <= ?
+    `).run(key, String(next), now);
+    return result.changes === 1;
+  }
+
+  evolution(scope: string): Evolution {
+    return new Evolution(this.db, scope);
+  }
+
+  settlementWork(scope: string): string | undefined {
+    const row = this.db.prepare("SELECT project FROM settlement_work WHERE scope=?").get(scope);
+    return row && String(row.project);
+  }
+
+  setSettlementWork(scope: string, project?: string): void {
+    if (project) this.db.prepare("INSERT INTO settlement_work VALUES (?, ?)").run(scope, project);
+    else this.db.prepare("DELETE FROM settlement_work WHERE scope=?").run(scope);
+  }
+
+  transaction<T>(write: () => T): T {
+    this.db.exec("SAVEPOINT settlement_job");
+    try {
+      const result = write();
+      this.db.exec("RELEASE settlement_job");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK TO settlement_job; RELEASE settlement_job");
+      throw error;
+    }
   }
 
   setArchitectMeta(key: string, value: string): void {

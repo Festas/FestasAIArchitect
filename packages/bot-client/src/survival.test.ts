@@ -1,0 +1,288 @@
+import test from "node:test";
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { SettlementEraSchema } from "@festas/shared";
+import { quotaLimited } from "./architect-provider.js";
+import type { CityArchitect } from "./architect-loop.js";
+import { ProviderQuotaError } from "./llm-http.js";
+import { SettlementLoop } from "./settlement-loop.js";
+import { actionAllowed } from "./project-site.js";
+import assert from "node:assert/strict";
+import type { Bot } from "mineflayer";
+import type { Position } from "@festas/shared";
+import { BotDatabase } from "./database.js";
+import { SurvivalQueue, reserved } from "./survival.js";
+
+const bounds = { world: "world", min: [-50, 50, -50] as Position, max: [50, 100, 50] as Position };
+const job = {
+  id: "one", purpose: "residence", mode: "HYBRID_DEPOT" as const,
+  blocks: [66, 65].map(y => ({ position: [0, y, 0] as Position, state: "minecraft:oak_planks" }))
+};
+
+function setup() {
+  const meta = new Map<string, string>();
+  const db = {
+    getArchitectMeta: (k: string) => meta.get(k),
+    setArchitectMeta: (k: string, v: string) => meta.set(k, v),
+    listArchitectCells: () => []
+  } as unknown as BotDatabase;
+  const blocks = new Map<number, string>([[64, "grass_block"]]);
+  const actions: string[] = [];
+  const pos = (x: number, y: number, z: number) => ({
+    x, y, z, offset: (a: number, b: number, c: number) => pos(x + a, y + b, z + c),
+    floored: () => pos(Math.floor(x), Math.floor(y), Math.floor(z)),
+    distanceTo: (p: PositionVector) => Math.hypot(x - p.x, y - p.y, z - p.z)
+  });
+  type PositionVector = { x: number; y: number; z: number };
+  const item = { name: "oak_planks", count: 2 };
+  const bot = {
+    entity: { position: pos(2, 65, 0) }, entities: {}, game: { gameMode: "survival" }, health: 20,
+    inventory: { items: () => [item] }, heldItem: item,
+    blockAt: (p: PositionVector) => ({
+      position: p, name: blocks.get(p.y) ?? "air", boundingBox: "block", diggable: true
+    }),
+    canSeeBlock: () => true, canDigBlock: () => true, equip: async () => {},
+    dig: async ({ position }: { position: PositionVector }) => { actions.push("dig"); blocks.delete(position.y); },
+    placeBlock: async ({ position }: { position: PositionVector }) => {
+      actions.push("place"); blocks.set(position.y + 1, item.name); item.count--;
+    }
+  } as unknown as Bot;
+  const queue = (allowed = true) => new SurvivalQueue(bot, db, bounds, async () => allowed, () => true);
+  return { db, blocks, actions, queue, bot, pos };
+}
+
+test("founding and starter depot survive restart; a daily 429 does not suspend physical work", async t => {
+  const directory = `.town-test-${crypto.randomUUID()}`;
+  mkdirSync(directory);
+  const path = join(directory, "town.sqlite");
+  let db = new BotDatabase(path);
+  t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
+  const { bot } = setup();
+  let stale = false, protectedPoint = true;
+  const reader: Pick<CityArchitect, "surveyFoundingSite" | "snapshot"> = {
+    async surveyFoundingSite() {
+      return { biomes: [{ name: "minecraft:forest", columns: 144 }], elevation: { min: 64, median: 64, max: 64 },
+        waterPercent: 0, woods: ["minecraft:oak_log"], stones: ["minecraft:stone"] };
+    },
+    async snapshot(op, min, max, schema) {
+      const columns = [], indices = [];
+      for (let x = min[0]; x <= max[0]; x++) for (let z = min[2]; z <= max[2]; z++) {
+        columns.push({ x, z, biome: "minecraft:forest", surfaceY: op === "action_claim" ? min[1] : 64,
+          waterY: null, slope: 0, claim: op === "action_claim" && protectedPoint ? "protected" : "allowed" });
+        for (let y = min[1]; y <= max[1]; y++) indices.push(y > 64 ? 0 : 1);
+      }
+      return schema.parse({ schemaVersion: 1, snapshotId: crypto.randomUUID(), claimRevision: "a",
+        bounds: { world: "world", min, max }, capturedAt: new Date(stale ? 0 : Date.now()).toISOString(),
+        ...(op === "volume" ? { indices, palette: ["minecraft:air", "minecraft:grass_block"] } : { columns }) });
+    }
+  };
+  assert.equal(await actionAllowed(reader, bounds, [0, 65, 0]), false);
+  protectedPoint = false;
+  stale = true;
+  await assert.rejects(actionAllowed(reader, bounds, [0, 65, 0]), /Stale/);
+  stale = false;
+  const wall = "minecraft:oak_planks", accent = "minecraft:cobblestone";
+  const responses = [{
+    schemaVersion: 1, name: "River", identity: "Raised roofs", siteRationale: "Rain",
+    form: { roof: "gable", roofRise: 3, overhang: 1, facadeRhythm: 3, windows: "paired" },
+    eraPalettes: Object.fromEntries(SettlementEraSchema.options.map(era => [era, {
+      primary: [wall], accent: [accent], road: accent, light: "minecraft:torch"
+    }]))
+  }, { schemaVersion: 1, width: 9, depth: 9, wallHeight: 3, footprint: "hall", ridge: "north-south",
+    wall, floor: accent, accent, roof: wall }];
+  let calls = 0;
+  const restart = () => new SettlementLoop(db, reader, {
+    world: "world", zone: { minX: -50, maxX: 50, minZ: -50, maxZ: 50 }, minY: 50, maxY: 100,
+    maxRadiusCells: 2, intervalMs: 0, plannerIntervalMs: 1200000, resourceMode: "AUTONOMOUS_SURVIVAL",
+    redisHost: "", redisPort: 0, redisUsername: "", redisPassword: ""
+  }, path, "model", {
+    ready: () => !db.getArchitectMeta("gemini-quota-until"),
+    async call() { return { text: JSON.stringify(responses[calls++]) }; }
+  });
+  const loop = restart();
+  assert.equal(await loop.step(bot, () => true), "founded");
+  assert.equal(await loop.step(bot, () => true), "queued");
+  db.close();
+  db = new BotDatabase(path);
+  const resumed = restart();
+  assert.match(resumed.summary()!, /starter_depot/);
+  const provider = quotaLimited(db, { async generateText() { throw new ProviderQuotaError("daily", 0); } });
+  const now = Date.now();
+  await assert.rejects(provider.generateText({ model: "model", systemPrompt: "", userMessage: "", maxOutputTokens: 1,
+    timeoutMs: 1000 }), ProviderQuotaError);
+  assert.ok(Number(db.getArchitectMeta("gemini-quota-until")) >= now + 86_400_000);
+  const placed = new Map<string, string>();
+  assert.equal(await resumed.step(bot, () => true, {
+    stock: 0, async tick(project) {
+      assert.equal(project.purpose, "starter_depot");
+      const block = project.blocks[0];
+      placed.set(String(block.position), block.state);
+      return "pending";
+    }
+  }), "pending");
+  assert.equal(placed.size, 1);
+  assert.equal(calls, 2);
+  assert.ok(resumed.hasJob());
+});
+
+test("survival clears only small plants, builds bottom-up and resumes from observed blocks", async () => {
+  const { blocks, actions, queue } = setup();
+  blocks.set(65, "fern");
+  for (let i = 0; i < 3; i++) assert.equal(await queue().tick(job), "pending");
+  assert.equal(await queue().tick(job), "completed");
+  assert.deepEqual(actions, ["dig", "place", "place"]);
+});
+
+test("no writes on a denied claim, occupied footprint, forbidden block, or bad reservation", async () => {
+  const { db, blocks, actions, queue } = setup();
+  assert.equal(await queue(false).tick(job), "blocked");
+  blocks.set(66, "chest");
+  assert.equal(await queue().tick(job), "blocked");
+  blocks.delete(66);
+  assert.equal(await queue().tick({ ...job, blocks: [{ ...job.blocks[1], state: "minecraft:tnt" }] }), "blocked");
+  db.setArchitectMeta("survival:v1", "bad");
+  assert.ok(reserved(db, 0, 0));
+  assert.equal(await queue().tick(job), "blocked");
+  assert.deepEqual(actions, []);
+});
+
+test("autonomous grove excludes architect cells, persists interrupted trunks and replants matching saplings", async () => {
+  const { db, actions, queue, bot, pos } = setup();
+  const world = new Map<string, string>([
+    ["4,64,0", "dirt"], ["4,65,0", "oak_log"], ["4,66,0", "oak_log"], ["4,67,0", "oak_log"],
+    ["4,68,0", "oak_leaves"], ["0,64,0", "grass_block"]
+  ]);
+  const items: { name: string; count: number }[] = [];
+  const key = ({ x, y, z }: { x: number; y: number; z: number }) => [x, y, z].join();
+  Object.assign(bot, {
+    inventory: { items: () => items }, registry: { blocksByName: { oak_log: { id: 1 } } },
+    findBlocks: () => [pos(4, 65, 0)],
+    blockAt: (position: ReturnType<typeof pos>) => ({
+      name: world.get(key(position)) ?? "air", position, diggable: true, boundingBox: "block",
+      getProperties: () => ({ axis: "y", persistent: false })
+    }),
+    dig: async (block: { position: ReturnType<typeof pos> }) => {
+      actions.push("cut");
+      world.delete(key(block.position));
+    },
+    equip: async (item: unknown) => Object.assign(bot, { heldItem: item }),
+    placeBlock: async () => { actions.push("plant"); world.set("4,65,0", "oak_sapling"); }
+  });
+  const autonomous = { ...job, mode: "AUTONOMOUS_SURVIVAL" as const };
+  const occupied = db.listArchitectCells;
+  Object.assign(db, { listArchitectCells: () => [{ i: 0, j: 0, state: "pending" }] });
+  assert.equal(await queue().tick(autonomous), "blocked");
+  assert.equal(reserved(db, 4, 0), false);
+  db.listArchitectCells = occupied;
+  assert.equal(await queue().tick(autonomous), "pending");
+  assert.ok(reserved(db, 7, 0));
+  assert.equal(reserved(db, 8, 0), false);
+  assert.equal(await queue(false).tick(autonomous), "blocked");
+  for (let n = 0; n < 2; n++) assert.equal(await queue().tick(autonomous), "pending");
+  items.push({ name: "oak_sapling", count: 1 });
+  assert.equal(await queue().tick(autonomous), "pending");
+  assert.deepEqual(actions, ["cut", "cut", "cut", "plant"]);
+  assert.ok(reserved(db, 4, 0));
+});
+
+test("hybrid withdraws only from the registered single chest and refreshes its stock", async () => {
+  const { db, queue, bot, pos, actions } = setup();
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [], quarries: [], chest: [4, 65, 0], stored: { oak_planks: 40 }
+  }));
+  const items: { name: string; count: number }[] = [];
+  const original = bot.blockAt;
+  let single = false;
+  Object.assign(bot, {
+    inventory: { items: () => items },
+    blockAt: (point: Parameters<Bot["blockAt"]>[0]) => point.x === 4 && point.y === 65
+      ? { name: "chest", position: pos(4, 65, 0), getProperties: () => ({ type: single ? "single" : "left" }) }
+      : original(point),
+    openChest: async () => ({
+      containerItems: () => items.length ? [] : [{ type: 1, name: "oak_planks", count: 30 }],
+      withdraw: async () => { items.push({ name: "oak_planks", count: 30 }); actions.push("withdraw"); },
+      close: async () => { actions.push("close"); }
+    })
+  });
+  assert.equal(await queue().tick(job), "blocked");
+  single = true;
+  assert.equal(await queue(false).tick(job), "blocked");
+  assert.equal(await queue().tick(job), "pending");
+  assert.deepEqual(actions, ["withdraw", "close"]);
+  assert.equal(queue().stock, 30);
+});
+
+test("starter depot registers its own chest on the finished, covered floor", async () => {
+  const { db, queue, bot, actions } = setup();
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [], quarries: [], crafting_table: [12, 65, 0], stored: {}
+  }));
+  const floor: typeof job.blocks = [];
+  for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+    floor.push({ position: [x, 64, z] as Position, state: "minecraft:oak_planks" });
+  }
+  floor.push({ position: [0, 68, 0], state: "minecraft:oak_planks" });
+  const items = ["wooden_axe", "wooden_pickaxe", "chest"].map(name => ({ name, count: 1 }));
+  let chest = false;
+  Object.assign(bot, {
+    inventory: { items: () => items },
+    blockAt: (position: Parameters<Bot["blockAt"]>[0]) => ({
+      position, boundingBox: "block",
+      name: position.y === 64 || position.y === 68 ? "oak_planks" :
+        chest && position.x === 0 && position.z === 0 && position.y === 65 ? "chest" : "air"
+    }),
+    equip: async (item: unknown) => Object.assign(bot, { heldItem: item }),
+    placeBlock: async () => { chest = true; actions.push("place"); }
+  });
+  const starter = { ...job, purpose: "starter_depot", blocks: floor };
+  assert.equal(await queue(false).tick(starter), "blocked");
+  assert.equal(await queue().tick(starter), "pending");
+  assert.deepEqual(actions, ["place"]);
+  assert.deepEqual(JSON.parse(db.getArchitectMeta("survival:v1")!).chest, [0, 65, 0]);
+});
+
+test("road lighting uses the planned torch recipe and real observed input", async () => {
+  const { bot, queue, actions } = setup();
+  const items = [{ name: "charcoal", count: 1 }, { name: "stick", count: 1 }];
+  Object.assign(bot, {
+    inventory: { items: () => items },
+    registry: { itemsByName: { torch: { id: 1 } }, items: { 2: { name: "charcoal" }, 3: { name: "stick" } } },
+    recipesFor: () => [{ requiresTable: false, result: { count: 4 }, delta: [{ id: 2, count: -1 }, { id: 3, count: -1 }] }],
+    craft: async () => { actions.push("craft"); items.splice(0, 2, { name: "torch", count: 4 }); }
+  });
+  const lamp = { ...job, blocks: [{ position: job.blocks[1].position, state: "minecraft:torch" }] };
+  assert.equal(await queue(false).tick(lamp), "blocked");
+  assert.equal(await queue().tick(lamp), "pending");
+  assert.deepEqual(actions, ["craft"]);
+  assert.equal(queue().stock, 4);
+});
+
+test("quarry checks the floor and neighbours before disturbing a terrace and persists its cursor", async () => {
+  const { bot, db, queue, actions } = setup();
+  const parcel = { world: "world", min: [3, 58, -1], max: [17, 64, 13] };
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [], quarries: [{ parcel, cursor: 0 }], stored: {}
+  }));
+  let adjacent = "lava";
+  let dug = false;
+  Object.assign(bot, {
+    inventory: { items: () => [{ name: "wooden_pickaxe", count: 1 }] },
+    blockAt: (position: Parameters<Bot["blockAt"]>[0]) => {
+      const { x, y, z } = position;
+      const name = y > 64 || (dug && x === 4 && y === 64 && z === 0) ? "air" :
+        x === 5 && y === 64 ? adjacent : y === 64 ? "grass_block" : "dirt";
+      return { name, position, diggable: true, boundingBox: "block" };
+    },
+    dig: async () => { actions.push("dig"); dug = true; }
+  });
+  const project = { ...job, mode: "AUTONOMOUS_SURVIVAL" as const,
+    blocks: [{ position: job.blocks[1].position, state: "minecraft:cobblestone" }] };
+  assert.ok(reserved(db, 3, -1));
+  assert.equal(reserved(db, 2, -1), false);
+  assert.equal(await queue().tick(project), "blocked");
+  adjacent = "grass_block";
+  assert.equal(await queue(false).tick(project), "blocked");
+  assert.equal(await queue().tick(project), "pending");
+  assert.deepEqual(actions, ["dig"]);
+  assert.equal(JSON.parse(db.getArchitectMeta("survival:v1")!).quarries[0].cursor, 1);
+});

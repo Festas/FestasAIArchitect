@@ -1,4 +1,6 @@
 export { importSchematic } from "./schematic.js";
+export { BuildingRecipeSchema, synthesizeRecipe, saveRecipe, readRecipe } from "./recipe.js";
+export type { BuildingRecipe, RecipeContext, GeneratedPlan } from "./recipe.js";
 export { importLicensedSchematic } from "./licensed-schematic.js";
 export type { LicensedSchematicPolicy, SchematicProvenance } from "./licensed-schematic.js";
 export { generateTemplate } from "./generator.js";
@@ -7,6 +9,10 @@ export { TemplateRegistry } from "./template-registry.js";
 export type { RegisteredTemplate } from "./template-registry.js";
 export { BlockStateRotator, PaletteSwapper } from "./blueprint-transforms.js";
 export { BuildOrderPlanner } from "./build-order.js";
+export { surveySite, inventCharter, nextSettlementEra, chooseCatalogueEntry } from "./settlement.js";
+export type { SiteSurvey } from "./settlement.js";
+export { planCrafting } from "./crafting.js";
+export { Evolution, type Selection } from "./evolution.js";
 export { CityPlanner } from "./planner.js";
 export type { PlannerOptions, PlannerStore, PlannerTickInput, PlannerTickResult } from "./planner.js";
 export { PlannerStore as PlannerSqliteStore } from "./planner-store.js";

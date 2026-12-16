@@ -17,6 +17,8 @@ import {
   type VolumeSnapshot,
 } from "@festas/shared";
 
+export { checkRecipe, visionScore } from "./recipe.js";
+
 const uuid = z.uuid();
 const timestamp = z.iso.datetime({ offset: true });
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -1172,3 +1174,4 @@ export function assertActionAllowed(
     throw new Error("Live multi-block side effect is not current, loaded, allowed, and at its expected state");
   }
 }
+export { planQuarryTerraces } from "./quarry.js";

@@ -31,6 +31,28 @@ export function tokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+export class ProviderQuotaError extends Error {
+  constructor(readonly scope: "daily" | "short", readonly retryAfterMs: number) {
+    super("Provider quota exceeded");
+  }
+}
+
+function quotaError(response: Response, body: unknown): ProviderQuotaError {
+  const details = object(object(body)?.error)?.details;
+  const daily = Array.isArray(details) && details.some(detail => {
+    const record = object(detail);
+    return record?.["@type"] === "type.googleapis.com/google.rpc.QuotaFailure" &&
+      Array.isArray(record.violations) && record.violations.some(violation => {
+        const quotaId = object(violation)?.quotaId;
+        return typeof quotaId === "string" && /PerDay/i.test(quotaId);
+      });
+  });
+  const header = response.headers.get("retry-after");
+  const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : header ? Date.parse(header) - Date.now() : 0;
+  return new ProviderQuotaError(daily ? "daily" : "short",
+    Number.isFinite(delay) ? Math.min(86_400_000, Math.max(0, delay)) : 0);
+}
+
 export async function postJson(
   url: string, headers: Record<string, string>, body: unknown, timeoutMs: number,
   options: { fetch: typeof fetch; maxResponseBytes: number }
@@ -44,9 +66,13 @@ export async function postJson(
           method: "POST", headers: { "content-type": "application/json", ...headers },
           body: JSON.stringify(body), signal: controller.signal, redirect: "error"
         });
-        if (!response.ok || !response.body) throw new Error("Provider response failed");
+        const rateLimited = response.status === 429;
+        if (rateLimited && !response.body) throw quotaError(response, undefined);
+        if ((!rateLimited && !response.ok) || !response.body) throw new Error("Provider response failed");
+        const byteLimit = rateLimited ? Math.min(options.maxResponseBytes, 16_384) : options.maxResponseBytes;
         const length = response.headers.get("content-length");
-        if (length !== null && (!/^\d+$/.test(length) || Number(length) > options.maxResponseBytes)) {
+        if (length !== null && (!/^\d+$/.test(length) || Number(length) > byteLimit)) {
+          if (rateLimited) throw quotaError(response, undefined);
           throw new Error("Provider response too large");
         }
         const reader = response.body.getReader();
@@ -57,21 +83,31 @@ export async function postJson(
             const chunk = await reader.read();
             if (chunk.done) break;
             size += chunk.value.byteLength;
-            if (size > options.maxResponseBytes) throw new Error("Provider response too large");
+            if (size > byteLimit) throw new Error("Provider response too large");
             chunks.push(chunk.value);
           }
         } catch (error) {
           void reader.cancel().catch(() => {});
+          if (rateLimited) throw quotaError(response, undefined);
           throw error;
         }
-        return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size))) as unknown;
+        let payload: unknown;
+        try {
+          payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size)));
+        } catch (error) {
+          if (rateLimited) throw quotaError(response, undefined);
+          throw error;
+        }
+        if (rateLimited) throw quotaError(response, payload);
+        return payload;
       })(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => { controller.abort(); reject(new Error("Provider timeout")); }, timeoutMs);
       })
     ]);
-  } catch {
+  } catch (error) {
     controller.abort();
+    if (error instanceof ProviderQuotaError) throw error;
     throw new Error("Provider request failed");
   } finally {
     if (timer !== undefined) clearTimeout(timer);

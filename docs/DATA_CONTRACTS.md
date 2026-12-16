@@ -14,6 +14,20 @@ Vor jeder Weltänderung wird der Vorher-/Nachher-Zustand des gesamten Batches as
 
 Der Hash ist ein Bindungsfeld, keine Signatur: dieser Bridge-Vertrag allein beweist nicht, dass `planHash` den Payload oder eine Approval kryptografisch bindet. Redis-Publisher-Zugriff ist daher eine Vertrauensgrenze und muss auf den deterministischen Verifier/Freigabedienst beschränkt bleiben; Chat, LLM und Planner erhalten keinerlei Schreib-Tools oder Redis-Schreibberechtigung. Der reale Redis-/Paper-/Claim-/Crash-/Pause-/Undo-Integrationstest ist vor Produktivaktivierung zwingend. Bestehende Read-RPCs und deren v1-Verhalten bleiben unverändert.
 
+## Siedlung und Bauaufträge v1
+
+`ArchitecturalCharterSchema` v1 enthält die frei benannte Siedlung, Identität, Standortbegründung,
+begrenzte Formparameter und `eraPalettes` mit Primärmaterial, Akzent, Straße und Licht für vier
+Epochen. Die Gründung bindet das Schema an beobachtete Rohstoffe und `minecraft-data("1.21.4")`.
+`settlement_state`, `districts`, `city_chronicle` und `blueprint_metrics` verwenden einen Scope aus
+Welt und Grenzen. `settlement_work` hält je Scope einen `PhysicalProjectSchema`-Auftrag mit bis zu
+4096 absoluten Positionen. Auftrag, aktives Projekt und Zellenstatus werden gemeinsam geschrieben.
+Der Katalog enthält `.schem` und JSON-Manifest mit gemeinsamer SHA-256-Kennung.
+
+`action_claim` ist ein lesender Bridge-v1-Aufruf mit identischem `min` und `max`. Die eine
+Terrain-Spalte bewertet exakt diese Höhe, auch bei Luft. Nur eine frische, passende Antwort mit
+`allowed` erlaubt die physische Aktion. Fehlende Baufreigabe oder Pause sperren den Aufruf.
+
 ## Isolierter Planner v1
 
 `CityPlanner.tick` erhält betreiberseitig registrierte Templates mit Originalbytes und erlaubten Rotationen, benannte Anker und Paletten, vollständige aktuelle Terrain-/Volumen-Snapshots sowie eine Budget-Gateway- und eine persistente Store-Schnittstelle. Das Modell liefert ausschließlich ein striktes JSON-Objekt `{schemaVersion:1,templateId,anchorId,rotation,paletteId}`; unbekannte Felder, doppelte Schlüssel, unbekannte IDs und nicht registrierte Rotationen werden abgelehnt. Die semantische Karte enthält maximal 8×8 aggregierte Zellen ohne absolute Koordinaten, Weltname oder einzelne Claims. Vorschlagstext und Chroniktext werden nicht übertragen; nur exakt erkannte Kategorien (`park`, `house`, `road`, `garden`) und die Anzahl letzter Chronikeinträge. Sämtliche Vorschläge bleiben unverbindlich.

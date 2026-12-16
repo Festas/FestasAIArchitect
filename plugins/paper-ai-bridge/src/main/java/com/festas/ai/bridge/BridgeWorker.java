@@ -178,7 +178,14 @@ final class BridgeWorker {
                 return;
             }
 
+            boolean actionClaim = "action_claim".equals(request.get("operation").getAsString());
+            if (actionClaim && (!config.buildEnabled() || builds.paused())) {
+                throw new SnapshotService.SnapshotException("CLAIMS_UNKNOWN", "Physical actions disabled");
+            }
             JsonObject snapshot = snapshots.handle(request);
+            if (actionClaim && builds.paused()) {
+                throw new SnapshotService.SnapshotException("CLAIMS_UNKNOWN", "Physical actions paused");
+            }
             String snapshotId = snapshot.get("snapshotId").getAsString();
             String snapshotKey = "festas:ai:snapshot:" + snapshotId;
             String snapshotJson = snapshot.toString();

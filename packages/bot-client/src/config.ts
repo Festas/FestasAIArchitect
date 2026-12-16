@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { SettlementBoundsSchema } from "@festas/shared";
 
 export interface BotConfig {
   host: string;
@@ -32,6 +33,10 @@ export interface ArchitectConfig {
   zone: { minX: number; maxX: number; minZ: number; maxZ: number };
   intervalMs: number;
   maxRadiusCells: number;
+  plannerIntervalMs: number;
+  resourceMode: "HYBRID_DEPOT" | "AUTONOMOUS_SURVIVAL";
+  minY: number;
+  maxY: number;
 }
 
 function integer(value: string | undefined, name: string, fallback: number): number {
@@ -68,6 +73,18 @@ export function loadArchitectConfig(env: NodeJS.ProcessEnv): ArchitectConfig | u
   if (intervalMs < 15_000) throw new Error("ARCHITECT_INTERVAL_MS must be at least 15000");
   const maxRadiusCells = positiveInteger(env.ARCHITECT_MAX_RADIUS_CELLS, "ARCHITECT_MAX_RADIUS_CELLS", 5);
   if (maxRadiusCells > 12) throw new Error("ARCHITECT_MAX_RADIUS_CELLS must be at most 12");
+  const resourceMode = env.RESOURCE_AUTONOMY_MODE ?? "HYBRID_DEPOT";
+  if (resourceMode !== "HYBRID_DEPOT" && resourceMode !== "AUTONOMOUS_SURVIVAL") {
+    throw new Error("Unsupported RESOURCE_AUTONOMY_MODE");
+  }
+  const limits = env.AI_SETTLEMENT_BOUNDS
+    ? SettlementBoundsSchema.parse(JSON.parse(env.AI_SETTLEMENT_BOUNDS))
+    : { world, ...zone, minY: -64, maxY: 319 };
+  if (limits.world !== world || limits.minY < -64 || limits.maxY > 319 ||
+      limits.minX < zone.minX || limits.maxX > zone.maxX || limits.minZ < zone.minZ || limits.maxZ > zone.maxZ)
+    throw new Error("AI_SETTLEMENT_BOUNDS must be inside the architect zone");
+  const plannerMinutes = positiveInteger(env.PLANNER_INTERVAL_MINUTES, "PLANNER_INTERVAL_MINUTES", 20);
+  if (plannerMinutes < 20 || plannerMinutes > 1_440) throw new Error("PLANNER_INTERVAL_MINUTES must be between 20 and 1440");
   return {
     redisHost: required(env.ARCHITECT_REDIS_HOST, "ARCHITECT_REDIS_HOST"),
     redisPort: positiveInteger(env.ARCHITECT_REDIS_PORT, "ARCHITECT_REDIS_PORT", 6380),
@@ -75,9 +92,11 @@ export function loadArchitectConfig(env: NodeJS.ProcessEnv): ArchitectConfig | u
     redisPassword: readSecretFile(required(env.ARCHITECT_REDIS_PASSWORD_FILE, "ARCHITECT_REDIS_PASSWORD_FILE"),
       "ARCHITECT_REDIS_PASSWORD_FILE"),
     world,
-    zone,
+    zone: { minX: limits.minX, maxX: limits.maxX, minZ: limits.minZ, maxZ: limits.maxZ },
     intervalMs,
-    maxRadiusCells
+    maxRadiusCells,
+    minY: limits.minY, maxY: limits.maxY, resourceMode,
+    plannerIntervalMs: plannerMinutes * 60_000
   };
 }
 
