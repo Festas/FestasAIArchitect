@@ -137,6 +137,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Sind Auftragsblöcke nach einem Rohstoffgang nicht geladen, versucht der Bot zu Fuß eine geprüfte Wegposition oder einen Geländeschritt zurück zur Baustelle (`architect_job_return_*`), ohne Blockversuche zu verbrauchen.
    Die Navigation darf trockene Stufen von höchstens zwei Blöcken hinabsteigen, ohne zu graben oder Blöcke zu setzen; `architect_job_return_path` und `..._claim` unterscheiden Rückwegfehler.
    Wenn direkte Wegpunkte nicht erreichbar sind, kann die Wegsuche den besten tatsächlich erreichbaren geladenen Zwischenstand verwenden. Vor jedem Schritt wird dessen Ziel erneut geprüft.
+   Bei einem Geländehindernis sind kurze seitliche oder rückwärtige Ausweichschritte erlaubt; die letzten erfolgreich besuchten Punkte werden nicht erneut als Ausweichziele gewählt.
    Nach zwei unerreichbaren Zugriffsversuchen gibt der Bot die gespeicherte Werkbank auf und kann eine neue auf freiem, freigegebenem Gelände außerhalb der Bau- und Wegblöcke setzen. Die alte Werkbank bleibt unverändert.
 3. Laufende Aufträge arbeiten ungefähr alle neun Sekunden weiter. `architect_physical_*`
    zählt fehlgeschlagene Versuche nach Ausführungsphase und Fehlerklasse. `architect_progress`

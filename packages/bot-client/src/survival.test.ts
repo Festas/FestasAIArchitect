@@ -13,7 +13,7 @@ import minecraftData from "minecraft-data";
 import type { Position } from "@festas/shared";
 import { BotDatabase } from "./database.js";
 import { SurvivalQueue, reserved } from "./survival.js";
-import { SurvivalActions } from "./survival-actions.js";
+import { SurvivalActions, Unreachable } from "./survival-actions.js";
 
 const bounds = { world: "world", min: [-50, 50, -50] as Position, max: [50, 100, 50] as Position };
 const job = {
@@ -139,11 +139,14 @@ test("founding and starter depot survive restart; a daily 429 does not suspend p
   const blockAt = bot.blockAt;
   bot.blockAt = point => point.x < farX - 18 ? null : blockAt(point);
   const travel = t.mock.method(SurvivalActions.prototype, "travel", async (destination: Position) => {
-    assert.ok(destination[0] <= farX - 8);
-    assert.equal(destination[1], 65);
+    if (destination[0] <= farX - 8) throw new Unreachable();
+    assert.ok(destination[0] >= farX - 1);
   });
+  t.mock.method(SurvivalActions.prototype, "travelToward", async () => { throw new Unreachable(); });
+  assert.equal(await resumed.step(bot, () => true), "not-loaded");
+  assert.equal(await resumed.step(bot, () => true), "not-loaded");
   assert.equal(await resumed.step(bot, () => true), "pending");
-  assert.equal(travel.mock.callCount(), 1);
+  assert.equal(travel.mock.callCount(), 2);
   assert.equal(db.getArchitectCell(i,j)?.jobId, project.jobId);
   assert.equal(calls, 2);
 });

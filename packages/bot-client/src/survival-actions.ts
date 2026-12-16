@@ -196,6 +196,21 @@ export class SurvivalActions {
     return candidates;
   }
 
+  detourStances(target: Position): Position[] {
+    const here = coords(this.bot.entity.position);
+    const distance = ([x,,z]: Position) => Math.hypot(x-target[0], z-target[2]);
+    const initial = distance(here);
+    const candidates: Position[] = [];
+    for (const step of [2, 4]) {
+      for (const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]]) {
+        const point = [0, -1, 1, -2, 2].map(dy => add(here, [dx*step,dy,dz*step]))
+          .find(p => this.canStand(p));
+        if (point && distance(point) >= initial - 1) candidates.push(point);
+      }
+    }
+    return candidates.sort((a,b) => distance(a) - distance(b));
+  }
+
   protected async stand(p: Position) {
     await this.permit(p);
     if (!this.canStand(p)) throw new Unreachable();

@@ -142,6 +142,7 @@ JS
     /Architect depot approach unavailable$/ { depot_unavailable++ }
     /Architect job return arrived$/ { job_return_arrived++ }
     /Architect job return unavailable$/ { job_return_unavailable++ }
+    /Architect job return detour$/ { job_return_detour++ }
     match($0, /Architect job return failure (claim|path|no-stance)$/) {
       job_return_failure[substr($0, RSTART + 29, RLENGTH - 29)]++
     }
@@ -175,6 +176,7 @@ JS
       for (c in shortage) printf "architect_material_retry_%s=%d\n", c, shortage[c]
       if (depot_arrived || depot_unavailable) printf "architect_depot_approach_arrived=%d\narchitect_depot_approach_unavailable=%d\n", depot_arrived, depot_unavailable
       if (job_return_arrived || job_return_unavailable) printf "architect_job_return_arrived=%d\narchitect_job_return_unavailable=%d\n", job_return_arrived, job_return_unavailable
+      if (job_return_detour) printf "architect_job_return_detour=%d\n", job_return_detour
       for (c in job_return_failure) printf "architect_job_return_%s=%d\n", c, job_return_failure[c]
       if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
