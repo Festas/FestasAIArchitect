@@ -143,7 +143,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Beim Holzabbau prüft der Bot erreichbare Blockflächen, statt allein auf freie Sicht zum Mittelpunkt zu vertrauen.
    Versperrt natürliches Laub derselben Baumart in der Forstparzelle die Sicht, darf er pro Schritt genau dieses Hindernis entfernen.
    Nach gescheitertem oder unterbrochenem Zugang versucht er andere Stämme; der betreffende Stamm bleibt fünf Minuten zurückgestellt.
-   Gestützte Baupositionen mit verfügbarem Material haben Vorrang vor neuer Beschaffung.
+   Freie, gestützte Baupositionen haben Vorrang vor blockierten Stellen; vorhandenes Material vor neuer Beschaffung.
    Sind alle offenen Blöcke ungestützt, startet sofort die Ist-Welt-Nachkontrolle für begrenzte Reparaturen.
    Die Werkbank darf auf geeignetem Waldboden stehen; die Lagerkiste wartet auf einen tatsächlich gebauten Depotboden.
    Nach einer unterbrochenen Forstpflege setzt der Bot den Bau fort und versucht die Pflege später erneut.

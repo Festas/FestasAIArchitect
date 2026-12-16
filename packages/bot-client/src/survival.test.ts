@@ -157,6 +157,21 @@ test("unsupported targets hand control back for a world rescan rather than consu
   assert.deepEqual(actions, []);
 });
 
+test("a supported clear target can be built before a closer target needs clearing", async () => {
+  const { bot, queue, actions } = setup();
+  const blockAt = bot.blockAt;
+  bot.blockAt = (p) => {
+    const block = blockAt(p);
+    if (block && p.x === 2 && p.y === 65) block.name = "fern";
+    return block;
+  };
+  const project = { ...job, blocks: [
+    { position: [2,65,0] as Position, state: "minecraft:oak_planks" }, job.blocks[1]
+  ] };
+  assert.equal(await queue().tick(project), "pending");
+  assert.deepEqual(actions, ["place"]);
+});
+
 test("clearing a visible fern at the bot's feet does not require repositioning", async () => {
   const { blocks, actions, queue, bot, pos } = setup();
   blocks.set(65, "fern");
