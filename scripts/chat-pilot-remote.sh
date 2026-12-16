@@ -88,6 +88,7 @@ status_report() {
     /Architect step (failed|partial)$/ { afail++ }
     /Architect step bridge-unavailable$/ { abridge++ }
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
+    /Architect bridge unavailable \([a-z-]+\)$/ { abcat[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Architect skipped cell \([a-z-]+\)$/ { askip[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Error: (Failed to obtain profile data for |Your account currently does not have an Xbox profile)/ { profile++ }
     /Error: (Xbox Live authentication failed|Authentication failed, timed out|Failed to acquire authorization code|Failed to request live[.]com device code)/ { auth++ }
@@ -105,6 +106,7 @@ status_report() {
       printf "architect_built=%d\narchitect_idle=%d\narchitect_deferred=%d\narchitect_failed=%d\narchitect_bridge_unavailable=%d\n", abuilt, aidle, adefer, afail, abridge
       for (c in acode) printf "architect_code_%s=%d\n", c, acode[c]
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
+      for (c in abcat) printf "architect_bridge_%s=%d\n", c, abcat[c]
       for (c in oauth) printf "microsoft_oauth_error_%s=%d\n", c, oauth[c]
       for (c in xerr) printf "xbox_xerr_%s=%d\n", c, xerr[c]
     }

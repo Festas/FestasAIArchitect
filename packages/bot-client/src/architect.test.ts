@@ -3,6 +3,7 @@ import { createServer } from "node:net";
 import test from "node:test";
 import {
   BuildResultSchema,
+  RedisBridgeError,
   validateBuildApplyRequest,
   type BridgeResponse,
   type BuildResult
@@ -15,7 +16,7 @@ import {
   surveyCell,
   type CellSurvey
 } from "./architect-city.js";
-import { CityArchitect, type ArchitectBridge, type ArchitectStore, type CellRecord } from "./architect-loop.js";
+import { CityArchitect, bridgeErrorCategory, type ArchitectBridge, type ArchitectStore, type CellRecord } from "./architect-loop.js";
 import { RespClient, parseReply } from "./architect-resp.js";
 
 type World = Map<string, string>;
@@ -214,4 +215,13 @@ test("RESP parser and client authenticate and read bulk replies", async () => {
   } finally {
     server.close();
   }
+});
+
+test("bridge failures map to fixed, credential-free categories", () => {
+  const wrap = (message: string) => new RedisBridgeError("INTERNAL", "Redis bridge connection failed", { cause: new Error(message) });
+  assert.equal(bridgeErrorCategory(new RedisBridgeError("TIMEOUT", "x")), "timeout");
+  assert.equal(bridgeErrorCategory(wrap("Redis connection failed: ECONNREFUSED")), "connect-econnrefused");
+  assert.equal(bridgeErrorCategory(wrap("Redis connect timed out")), "connect-timeout");
+  assert.equal(bridgeErrorCategory(wrap("Redis authentication failed")), "auth");
+  assert.equal(bridgeErrorCategory(wrap("Redis error: NOPERM")), "acl");
 });
