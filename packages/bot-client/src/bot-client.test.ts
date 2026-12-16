@@ -203,6 +203,30 @@ test("a respawn confirms routing only after the switch command was sent", async 
   routing.stop();
 });
 
+test("a fresh proxy login or spawn after the switch command confirms routing", async () => {
+  for (const event of ["login", "spawn"] as const) {
+    const commands: string[] = [];
+    let confirmations = 0;
+    const routing = createServerRouteController({
+      targetServer: "survival",
+      command: "/server survival",
+      switchDelayMs: 1,
+      retryDelayMs: 2,
+      verificationTimeoutMs: 50,
+      sendCommand: command => commands.push(command),
+      onConfirmed: () => { confirmations += 1; }
+    });
+    routing.onLogin();
+    routing.onSpawn();
+    assert.equal(confirmations, 0, "initial lobby login/spawn must not confirm");
+    await wait(5);
+    assert.deepEqual(commands, ["/server survival"]);
+    if (event === "login") routing.onLogin(); else routing.onSpawn();
+    assert.equal(confirmations, 1);
+    routing.stop();
+  }
+});
+
 test("runtime reconnects after disconnect and starts with explicit safe Mineflayer options", async () => {
   const directory = mkdtempSync(join(tmpdir(), "festas-runtime-test-"));
   const bots: Array<EventEmitter & Record<string, unknown>> = [];

@@ -188,6 +188,11 @@ export function startBotClient(
       routing.onSpawn();
     });
 
+    currentBot.on("login", () => {
+      if (stopping || reconnectScheduled) return;
+      routing.onLogin();
+    });
+
     currentBot.on("respawn", () => {
       if (stopping || reconnectScheduled) return;
       routing.onRespawn();

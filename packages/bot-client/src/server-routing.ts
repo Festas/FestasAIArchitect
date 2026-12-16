@@ -23,6 +23,7 @@ export function createServerRouteController(options: ServerRouteControllerOption
   onSpawn: () => void;
   onMessage: (message: string, position: string) => void;
   onRespawn: () => void;
+  onLogin: () => void;
   stop: () => void;
 } {
   let attempts = 0;
@@ -67,6 +68,11 @@ export function createServerRouteController(options: ServerRouteControllerOption
 
   return {
     onSpawn() {
+      // Velocity (1.20.2+) switches servers via a fresh join/login, which Mineflayer reports as spawn.
+      if (awaitingConfirmation) {
+        confirmRoute();
+        return;
+      }
       if (stopped || verified || attempts > 0 || routeTimer) return;
       routeTimer = setTimeout(() => {
         routeTimer = undefined;
@@ -78,6 +84,9 @@ export function createServerRouteController(options: ServerRouteControllerOption
       confirmRoute();
     },
     onRespawn() {
+      confirmRoute();
+    },
+    onLogin() {
       confirmRoute();
     },
     stop() {
