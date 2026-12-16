@@ -67,13 +67,14 @@ test("founding and starter depot survive restart; a daily 429 does not suspend p
       .map((species, id) => [`${species}_log`, { id }])) },
     findBlocks: () => [pos(24, 65, 0)]
   });
-  let stale = false, protectedPoint = true;
+  let stale = false, protectedPoint = true, readbackDelay = 0;
   const reader: Pick<CityArchitect, "surveyFoundingSite" | "snapshot"> = {
     async surveyFoundingSite(x) {
       return { biomes: [{ name: "minecraft:forest", columns: 144 }], elevation: { min: 64, median: 64, max: 64 },
         waterPercent: 0, woods: x === 24 ? ["minecraft:oak_log"] : [], stones: ["minecraft:stone"] };
     },
     async snapshot(op, min, max, schema) {
+      if (op === "terrain" && readbackDelay) t.mock.timers.tick(readbackDelay);
       const columns = [], indices = [];
       for (let x = min[0]; x <= max[0]; x++) for (let z = min[2]; z <= max[2]; z++) {
         columns.push({ x, z, biome: "minecraft:forest", surfaceY: op === "action_claim" ? min[1] : 64,
@@ -149,6 +150,16 @@ test("founding and starter depot survive restart; a daily 429 does not suspend p
   assert.equal(travel.mock.callCount(), 2);
   assert.equal(db.getArchitectCell(i,j)?.jobId, project.jobId);
   assert.equal(calls, 2);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  assert.equal(await resumed.step(bot, () => true, {
+    stock: 0, async tick() { t.mock.timers.tick(31_000); return "completed"; }
+  }), "paused");
+  assert.equal(db.getArchitectCell(i,j)?.jobId, project.jobId);
+  readbackDelay = 10_000;
+  assert.equal(await resumed.step(bot, () => true, {
+    stock: 0, async tick() { t.mock.timers.tick(25_000); return "completed"; }
+  }), "repair");
+  assert.notEqual(db.getArchitectCell(i,j)?.jobId, project.jobId);
 });
 
 test("survival clears only small plants, builds bottom-up and resumes from observed blocks", async () => {
