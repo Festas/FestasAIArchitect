@@ -593,18 +593,23 @@ export class SurvivalQueue extends SurvivalActions {
     let height = 0;
     while (height < maxTreeHeight && this.name(up(root, height)) === `${species}_log`) {
       const p = up(root, height);
-      if (this.at(p)?.getProperties().axis !== "y" || !this.treeSafe(p, species)) return;
+      if (this.at(p)?.getProperties().axis !== "y" || !this.treeSafe(p, species, height === 0)) return;
       height++;
     }
     const top = this.at(up(root, height));
     if (height >= 3 && top?.name === `${species}_leaves` && top.getProperties().persistent === false) return height;
   }
 
-  private treeSafe(p: Position, species: string) {
+  private treeSafe(p: Position, species: string, root: boolean) {
+    const naturalAir = (point: Position) => {
+      const b = this.at(point);
+      return b && (b.name === "air" || (b.name.endsWith("_leaves")
+        ? b.name === `${species}_leaves` && b.getProperties().persistent === false : plants.has(b.name)));
+    };
     return sides.every(s => {
-      const block = this.at(add(p, s));
-      return block && (block.name === "air" || plants.has(block.name) ||
-        block.name === `${species}_leaves` && block.getProperties().persistent === false);
+      const neighbor = add(p, s);
+      return naturalAir(neighbor) || root && saplingSoils.has(this.name(neighbor) ?? "") &&
+        saplingSoils.has(this.name(up(neighbor, -1)) ?? "") && naturalAir(up(neighbor));
     });
   }
 
@@ -692,7 +697,7 @@ export class SurvivalQueue extends SurvivalActions {
       const p = up(root, i);
       if (this.name(p) === "air") continue;
       try {
-        await this.dig(p, `${species}_log`, this.tool("axe"), () => this.treeSafe(p, species) &&
+        await this.dig(p, `${species}_log`, this.tool("axe"), () => this.treeSafe(p, species, i === 0) &&
           ["air", `${species}_log`, `${species}_leaves`].includes(this.name(up(p)) ?? ""), true);
       } catch (error) {
         if (!(error instanceof SightUnavailable) || !await this.clearGroveSight(tree, p)) throw error;

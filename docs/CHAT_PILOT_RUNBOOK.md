@@ -130,6 +130,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Steinbruchflächen. `HYBRID_DEPOT` verwendet nach dem Starterdepot Inventar und eigene Kiste.
    Verworfene, unbebaute Bauparzellen blockieren die Rohstoffsuche nicht; Claims werden weiterhin live geprüft.
    In einer aktiven Bauzelle bleiben Bau- und Wegblöcke samt Drei-Block-Saum für die Forstwirtschaft tabu.
+   Eine einblockige natürliche Böschung am Stammfuß ist zulässig; sie wird nicht abgebaut. Gesetztes Nachbarlaub und Mauern schließen den Stamm weiterhin aus.
    `architect_grove_search_*` unterscheidet leere Holzsuchen von abgelehnten Kandidaten (Reservierung, Abklingzeit oder Baumform); mehrere Gründe pro Suchlauf sind möglich.
    `architect_physical_quarry-*` zeigt, ob der Steinbruch an Werkzeug, Parzellensuche oder Abbau scheitert.
 3. Laufende Aufträge arbeiten ungefähr alle neun Sekunden weiter. `architect_physical_*`
