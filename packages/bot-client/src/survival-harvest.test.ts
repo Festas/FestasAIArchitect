@@ -144,6 +144,23 @@ test("grove diagnostics distinguish no nearby logs from rejected tree shapes", a
     ["Architect grove search no-logs", "Architect grove search shape"]);
 });
 
+test("harvest allows a one-block natural bank at the root, but not a wall or persistent adjacent foliage", async () => {
+  for (const [neighbor, above, permitted] of [
+    ["grass_block", "air", true], ["grass_block", "stone", false], ["stone_bricks", "air", false],
+    ["oak_leaves", "air", false]
+  ] as const) {
+    const f = fixture();
+    f.tree(8, 0);
+    const leaf = registry.blocksByName.oak_leaves;
+    const persistent = Array.from({ length: leaf.maxStateId - leaf.minStateId + 1 }, (_, i) => leaf.minStateId + i)
+      .find(id => Block.fromStateId(id, 0).getProperties().persistent === true);
+    f.put(9, 65, 0, neighbor, neighbor === "oak_leaves" ? persistent : undefined);
+    f.put(9, 66, 0, above);
+    assert.equal(await f.queue().tick(job), permitted ? "pending" : "blocked");
+    assert.deepEqual(f.cuts, permitted ? ["8,65,0"] : []);
+  }
+});
+
 test("after a restarted harvest turn the queue tries a fifth tree rather than repeating denied candidates", async () => {
   const f = fixture(async p => p[0] !== 8);
   const candidates = [[8,0], [8,5], [8,-5], [8,10], [12,0]];
