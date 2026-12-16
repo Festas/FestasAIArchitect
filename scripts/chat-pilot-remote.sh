@@ -126,7 +126,7 @@ JS
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     match($0, /Architect schema issue [A-Za-z0-9_.]+ [a-z_]+$/) { aschema[substr($0, RSTART + 23, RLENGTH - 23)]++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ [a-z_]+$/) { aprog = substr($0, RSTART + 19, RLENGTH - 19) }
-    match($0, /Architect survival (prepare|bootstrap|occupied|unloaded|reserve|tend|clear|support|supply|place|grove|grove-access|craft(-access|-recipe|-interaction|-result)?|station|depot-chest|quarry-(tool|survey|cut|access|parcel|guard|clear|dig|drop))-(unreachable|sight|claim|dig|precondition)$/) {
+    match($0, /Architect survival (prepare|bootstrap|occupied|unloaded|reserve|tend|clear|support|supply|place|grove|grove-access|craft(-access|-recipe|-interaction|-result)?|station|depot-chest|quarry-(tool|survey|cut|access|parcel|guard|clear|dig|drop))-(unreachable|sight|claim|dig|equip|timeout|inactive|precondition)$/) {
       physical[substr($0, RSTART + 19, RLENGTH - 19)]++
     }
     match($0, /Architect grove search (no-logs|reserved|cooldown|shape)$/) {

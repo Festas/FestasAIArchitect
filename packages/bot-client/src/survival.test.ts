@@ -167,6 +167,20 @@ test("survival builds on moss accepted by site planning", async () => {
   assert.equal(blocks.get(65), "oak_planks");
 });
 
+test("placement selects an available hotbar stack instead of moving a duplicate main-inventory stack", async () => {
+  const { bot, queue, actions } = setup();
+  const main = { name: "oak_planks", slot: 9, count: 8 };
+  const hotbar = { name: "oak_planks", slot: 37, count: 4 };
+  const selected: number[] = [];
+  Object.assign(bot, {
+    heldItem: undefined, inventory: { items: () => [main, hotbar], hotbarStart: 36 },
+    equip: async (item: typeof hotbar) => { selected.push(item.slot); Object.assign(bot, { heldItem: item }); }
+  });
+  assert.equal(await queue().tick(job), "pending");
+  assert.deepEqual(selected, [37]);
+  assert.deepEqual(actions, ["place"]);
+});
+
 test("unsupported targets hand control back for a world rescan rather than consuming one retry budget per block", async () => {
   const { blocks, actions, queue } = setup();
   blocks.delete(64);

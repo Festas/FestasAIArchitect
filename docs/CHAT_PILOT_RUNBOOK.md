@@ -135,6 +135,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    `architect_physical_quarry-*` zeigt, ob der Steinbruch an Werkzeug, Parzellensuche oder Abbau scheitert.
    Auf unebenem Gelände sucht der Bot bei fehlender 15×15-Parzelle auch nach 7×7- und 5×5-Terrassen. Tragfähiger Untergrund, Grundstücksschutz und die einzelnen Abbauprüfungen bleiben verpflichtend.
    Neue Steinbruchparzellen werden erst nach einem erfolgreichen Zugangstest reserviert. Begonnene Terrassen bleiben gespeichert.
+   Bereits gehaltene Werkzeuge und passende Hotbar-Exemplare haben Vorrang. Statuszähler unterscheiden Ausrüstungsfehler, abgelaufene Interaktionen und nicht mehr aktive Ausführungsfenster.
    `architect_physical_craft-*` unterscheidet Zugang, Rezept, Interaktion und bestätigte Ausgabe. Die gespeicherten Ressourcen-Zähler und Werkbank-/Lager-Flags kommen schreibgeschützt aus SQLite und enthalten keine Koordinaten.
    Sind Auftragsblöcke nach einem Rohstoffgang nicht geladen, versucht der Bot zu Fuß eine geprüfte Wegposition oder einen Geländeschritt zurück zur Baustelle (`architect_job_return_*`), ohne Blockversuche zu verbrauchen.
    Die Navigation darf trockene Stufen von höchstens zwei Blöcken hinabsteigen, ohne zu graben oder Blöcke zu setzen; `architect_job_return_path` und `..._claim` unterscheiden Rückwegfehler.

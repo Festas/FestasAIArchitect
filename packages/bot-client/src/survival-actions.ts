@@ -25,6 +25,9 @@ export class Unreachable extends Error {}
 export class SightUnavailable extends Unreachable {}
 export class ClaimUnavailable extends Error {}
 export class DigFailure extends Error {}
+export class EquipmentUnavailable extends Error {}
+export class SurvivalInactive extends Error {}
+export class InteractionExpired extends Error {}
 
 const unsafeFooting = new Set(["water", "lava", "powder_snow"]);
 
@@ -35,8 +38,8 @@ export class SurvivalActions {
     private readonly allowed: (p: Position) => Promise<boolean>, private readonly active: () => boolean) {}
 
   protected live() {
-    check(Date.now() < this.deadline && this.active() && this.bot.game.gameMode === "survival" && this.bot.health > 0 &&
-      inside(coords(this.bot.entity.position), this.bounds));
+    if (!(Date.now() < this.deadline && this.active() && this.bot.game.gameMode === "survival" && this.bot.health > 0 &&
+      inside(coords(this.bot.entity.position), this.bounds))) throw new SurvivalInactive();
   }
 
   protected vector([x, y, z]: Position) {
@@ -60,8 +63,9 @@ export class SurvivalActions {
       })]) !== true || Date.now() - start >= 5000) throw new ClaimUnavailable();
     } finally { clearTimeout(timer); }
     this.live();
-    check(this.at(p) && !Object.values(this.bot.entities).some(e =>
-      e.type === "player" && e !== this.bot.entity && e.position.distanceTo(this.vector(p).offset(.5, .5, .5)) < 2));
+    if (!this.at(p) || Object.values(this.bot.entities).some(e => e.type === "player" && e !== this.bot.entity &&
+      (this.bot.entity.id === undefined || e.id !== this.bot.entity.id) &&
+      e.position.distanceTo(this.vector(p).offset(.5, .5, .5)) < 2)) throw new ClaimUnavailable();
   }
 
   /** Mineflayer's window-open and craft promises can otherwise wait past the lease. */
@@ -72,7 +76,10 @@ export class SurvivalActions {
     try {
       return await Promise.race([action(), new Promise<never>((_, reject) => {
         timer = setInterval(() => {
-          try { this.live(); check(Date.now() - start < 10_000); } catch (error) {
+          try {
+            this.live();
+            if (Date.now() - start >= 10_000) throw new InteractionExpired();
+          } catch (error) {
             // A timeout alone cannot cancel outstanding window clicks on this connection.
             reject(error);
             this.bot.end("Survival interaction interrupted");
@@ -117,7 +124,8 @@ export class SurvivalActions {
     const m = this.movements();
     const result = await this.search(m, goal);
     if (result.status !== "success" || result.path.length > 96) throw new Unreachable();
-    check(result.path.every(n => inside(coords(n), this.bounds) && !n.toBreak.length && !n.toPlace.length));
+    if (!result.path.every(n => inside(coords(n), this.bounds) && !n.toBreak.length && !n.toPlace.length))
+      throw new Unreachable();
     if (result.path.some(n => unsafeFooting.has(this.name(coords(n)) ?? ""))) throw new Unreachable();
     bot.pathfinder.setMovements(m);
     const start = Date.now();
@@ -291,11 +299,19 @@ export class SurvivalActions {
   }
 
   protected async equip(name: string) {
-    const item = this.bot.inventory.items().find(i => i.name === name);
-    check(item);
-    await this.interaction(() => this.bot.equip(item, "hand"));
     this.live();
-    check(this.bot.heldItem?.name === name);
+    if (this.bot.heldItem?.name === name) return;
+    const items = this.bot.inventory.items().filter(i => i.name === name);
+    const hotbar = this.bot.inventory.hotbarStart;
+    const item = items.find(i => i.slot >= hotbar && i.slot < hotbar + 9) ?? items[0];
+    if (!item) throw new EquipmentUnavailable();
+    try { await this.interaction(() => this.bot.equip(item, "hand")); }
+    catch (error) {
+      if (error instanceof SurvivalInactive || error instanceof InteractionExpired) throw error;
+      throw new EquipmentUnavailable();
+    }
+    this.live();
+    if (this.bot.heldItem?.name !== name) throw new EquipmentUnavailable();
   }
 
   protected async dig(p: Position, expected: string, tool?: string, safe?: () => boolean, approachOccluded = false) {
@@ -313,7 +329,10 @@ export class SurvivalActions {
       try { await this.interaction(() => face ? this.bot.dig(b, true, face) : this.bot.dig(b)); } finally { clearInterval(guard); }
       this.live();
       check(this.name(p) === "air");
-    } catch { throw new DigFailure(); }
+    } catch (error) {
+      if (error instanceof SurvivalInactive || error instanceof InteractionExpired) throw error;
+      throw new DigFailure();
+    }
   }
 
   protected async place(p: Position, item: string, support: Position) {
