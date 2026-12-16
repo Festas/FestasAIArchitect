@@ -30,6 +30,14 @@ export interface PlayerSuggestion {
   createdAt: string;
 }
 
+export interface ExecutorLease {
+  owner: string;
+  fencingToken: number;
+  expiresAtMs: number;
+}
+
+export type ExecutorOperationState = "pending" | "intent" | "confirmed" | "conflict";
+
 export class BotDatabase {
   private readonly db: DatabaseSync;
 
@@ -38,7 +46,7 @@ export class BotDatabase {
     if (resolved !== ":memory:") mkdirSync(dirname(resolved), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(resolved);
     const schemaVersion = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
-    if (schemaVersion.user_version > 2) {
+    if (schemaVersion.user_version > 3) {
       this.db.close();
       throw new Error("SQLite database schema is newer than this bot supports");
     }
@@ -78,9 +86,35 @@ export class BotDatabase {
         state TEXT NOT NULL CHECK(state IN ('reserved', 'settled', 'unknown'))
       );
       CREATE INDEX IF NOT EXISTS llm_usage_ledger_day ON llm_usage_ledger(utc_day, state);
+      CREATE TABLE IF NOT EXISTS executor_jobs (
+        job_id TEXT PRIMARY KEY,
+        plan_json TEXT NOT NULL CHECK(json_valid(plan_json)),
+        state TEXT NOT NULL CHECK(state IN ('executing', 'completed', 'paused')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS executor_operations (
+        job_id TEXT NOT NULL REFERENCES executor_jobs(job_id) ON DELETE CASCADE,
+        sequence INTEGER NOT NULL CHECK(sequence >= 0),
+        state TEXT NOT NULL CHECK(state IN ('pending', 'intent', 'confirmed', 'conflict')),
+        observed_state TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(job_id, sequence)
+      );
+      CREATE TABLE IF NOT EXISTS executor_fence (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        token INTEGER NOT NULL CHECK(token >= 0)
+      );
+      INSERT OR IGNORE INTO executor_fence (id, token) VALUES (1, 0);
+      CREATE TABLE IF NOT EXISTS executor_lease (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        owner TEXT NOT NULL,
+        fencing_token INTEGER NOT NULL,
+        expires_at_ms INTEGER NOT NULL
+      );
     `);
     this.copyLegacyMemories();
-    this.db.exec("PRAGMA user_version = 2");
+    this.db.exec("PRAGMA user_version = 3");
     if (resolved !== ":memory:") chmodSync(dirname(resolved), 0o700);
     if (resolved !== ":memory:") chmodSync(resolved, 0o600);
   }
@@ -262,6 +296,145 @@ export class BotDatabase {
     this.db.prepare(`
       UPDATE llm_usage_ledger SET state = 'unknown' WHERE id = ? AND state = 'reserved'
     `).run(id);
+  }
+
+  acquireExecutorLease(owner: string, nowMs: number, ttlMs: number): ExecutorLease | undefined {
+    if (!owner || !Number.isSafeInteger(nowMs) || !Number.isSafeInteger(ttlMs) || ttlMs < 1) return undefined;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const current = this.db.prepare(
+        "SELECT owner, fencing_token, expires_at_ms FROM executor_lease WHERE id = 1"
+      ).get() as { owner: string; fencing_token: number; expires_at_ms: number } | undefined;
+      if (current && current.expires_at_ms > nowMs && current.owner !== owner) {
+        this.db.exec("ROLLBACK");
+        return undefined;
+      }
+      if (current?.owner === owner && current.expires_at_ms > nowMs) {
+        const expiresAtMs = nowMs + ttlMs;
+        this.db.prepare("UPDATE executor_lease SET expires_at_ms = ? WHERE id = 1").run(expiresAtMs);
+        this.db.exec("COMMIT");
+        return { owner, fencingToken: current.fencing_token, expiresAtMs };
+      }
+      const fence = this.db.prepare("SELECT token FROM executor_fence WHERE id = 1").get() as { token: number };
+      const fencingToken = fence.token + 1;
+      if (!Number.isSafeInteger(fencingToken)) throw new Error("Executor fencing token exhausted");
+      const expiresAtMs = nowMs + ttlMs;
+      this.db.prepare("UPDATE executor_fence SET token = ? WHERE id = 1").run(fencingToken);
+      this.db.prepare(`
+        INSERT INTO executor_lease (id, owner, fencing_token, expires_at_ms)
+        VALUES (1, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET owner = excluded.owner,
+          fencing_token = excluded.fencing_token, expires_at_ms = excluded.expires_at_ms
+      `).run(owner, fencingToken, expiresAtMs);
+      this.db.exec("COMMIT");
+      return { owner, fencingToken, expiresAtMs };
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  renewExecutorLease(lease: ExecutorLease, nowMs: number, ttlMs: number): ExecutorLease | undefined {
+    if (!Number.isSafeInteger(nowMs) || !Number.isSafeInteger(ttlMs) || ttlMs < 1) return undefined;
+    const expiresAtMs = nowMs + ttlMs;
+    const result = this.db.prepare(`
+      UPDATE executor_lease SET expires_at_ms = ?
+      WHERE id = 1 AND owner = ? AND fencing_token = ? AND expires_at_ms > ?
+    `).run(expiresAtMs, lease.owner, lease.fencingToken, nowMs);
+    return Number(result.changes) === 1 ? { ...lease, expiresAtMs } : undefined;
+  }
+
+  isExecutorLeaseValid(lease: ExecutorLease, nowMs: number): boolean {
+    return Boolean(this.db.prepare(`
+      SELECT 1 FROM executor_lease
+      WHERE id = 1 AND owner = ? AND fencing_token = ? AND expires_at_ms > ?
+    `).get(lease.owner, lease.fencingToken, nowMs));
+  }
+
+  releaseExecutorLease(lease: ExecutorLease, nowMs: number): void {
+    this.db.prepare(`
+      UPDATE executor_lease SET expires_at_ms = ?
+      WHERE id = 1 AND owner = ? AND fencing_token = ?
+    `).run(nowMs, lease.owner, lease.fencingToken);
+  }
+
+  saveExecutorJob(jobId: string, planJson: string, operationCount: number, lease: ExecutorLease, now: Date): void {
+    if (!Number.isSafeInteger(operationCount) || operationCount < 1) throw new Error("Invalid executor operation count");
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.isExecutorLeaseValid(lease, now.getTime())) throw new Error("Executor lease is no longer valid");
+      const existing = this.db.prepare("SELECT plan_json FROM executor_jobs WHERE job_id = ?").get(jobId) as
+        { plan_json: string } | undefined;
+      if (existing && existing.plan_json !== planJson) throw new Error("Persisted executor job does not match the approved plan");
+      this.db.prepare(`
+        INSERT OR IGNORE INTO executor_jobs (job_id, plan_json, state, created_at, updated_at)
+        VALUES (?, ?, 'executing', ?, ?)
+      `).run(jobId, planJson, now.toISOString(), now.toISOString());
+      const insert = this.db.prepare(`
+        INSERT OR IGNORE INTO executor_operations (job_id, sequence, state, updated_at)
+        VALUES (?, ?, 'pending', ?)
+      `);
+      for (let sequence = 0; sequence < operationCount; sequence += 1) {
+        insert.run(jobId, sequence, now.toISOString());
+      }
+      const storedCount = this.db.prepare(
+        "SELECT COUNT(*) AS count FROM executor_operations WHERE job_id = ?"
+      ).get(jobId) as { count: number };
+      if (storedCount.count !== operationCount) throw new Error("Persisted executor operation count does not match the job");
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getExecutorOperation(jobId: string, sequence: number): { state: ExecutorOperationState; observedState: string | null } | undefined {
+    const row = this.db.prepare(`
+      SELECT state, observed_state FROM executor_operations WHERE job_id = ? AND sequence = ?
+    `).get(jobId, sequence) as { state: ExecutorOperationState; observed_state: string | null } | undefined;
+    return row && { state: row.state, observedState: row.observed_state };
+  }
+
+  setExecutorOperationState(
+    jobId: string,
+    sequence: number,
+    state: ExecutorOperationState,
+    observedState: string | null,
+    lease: ExecutorLease,
+    now: Date
+  ): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.isExecutorLeaseValid(lease, now.getTime())) throw new Error("Executor lease is no longer valid");
+      const result = this.db.prepare(`
+        UPDATE executor_operations SET state = ?, observed_state = ?, updated_at = ?
+        WHERE job_id = ? AND sequence = ?
+      `).run(state, observedState, now.toISOString(), jobId, sequence);
+      if (Number(result.changes) !== 1) throw new Error("Executor operation state could not be updated");
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  setExecutorJobState(
+    jobId: string,
+    state: "executing" | "completed" | "paused",
+    lease: ExecutorLease,
+    now: Date
+  ): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!this.isExecutorLeaseValid(lease, now.getTime())) throw new Error("Executor lease is no longer valid");
+      const result = this.db.prepare("UPDATE executor_jobs SET state = ?, updated_at = ? WHERE job_id = ?")
+        .run(state, now.toISOString(), jobId);
+      if (Number(result.changes) !== 1) throw new Error("Executor job is missing");
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   close(): void {
