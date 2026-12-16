@@ -1,6 +1,7 @@
 import type { LLMProvider, LLMTextRequest, LLMTextResponse } from "@festas/shared";
 import type { BudgetLimits, UsageReservation } from "./database.js";
 import { GeminiProvider } from "./gemini-provider.js";
+import { ProviderQuotaError } from "./llm-http.js";
 
 /** v1: prices are integer micro-USD per million tokens, configured for this exact provider/model. */
 export interface GatewayPricing {
@@ -131,10 +132,11 @@ export class BudgetGateway {
         throw new Error("Settlement failed");
       }
       return { text: result.text, inputTokens: result.inputTokens, outputTokens: result.outputTokens };
-    } catch {
+    } catch (error) {
       if (typeof id === "string" && id) {
         try { this.ledger.markUsageUnknown(id); } catch { /* An unsettled reservation remains charged. */ }
       }
+      if (error instanceof ProviderQuotaError) throw error;
       throw new Error("Gateway call failed");
     }
   }

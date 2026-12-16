@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { surveySite, type SiteSurvey } from "@festas/city-planner";
 import {
   RedisBridgeError,
   TerrainSnapshotSchema,
@@ -97,6 +98,37 @@ export class CityArchitect {
 
   activeSite(): PresenceSite | undefined {
     return this.site;
+  }
+
+  async surveyFoundingSite(x: number, z: number): Promise<SiteSurvey> {
+    const { minX, maxX, minZ, maxZ } = this.options.zone;
+    if (!Number.isFinite(x) || !Number.isFinite(z) || Math.floor(x) < minX || x >= maxX + 1 ||
+        Math.floor(z) < minZ || z >= maxZ + 1) throw new Error("Founding site is outside the configured zone");
+    const min: [number, number, number] = [Math.max(minX, Math.floor(x) - 5), -64, Math.max(minZ, Math.floor(z) - 5)];
+    const max: [number, number, number] = [Math.min(maxX, min[0] + 11), 319, Math.min(maxZ, min[2] + 11)];
+    const terrain = await this.snapshot("terrain", min, max, TerrainSnapshotSchema);
+    const volume = await this.snapshot("volume", min, max, VolumeSnapshotSchema);
+    const bounds = JSON.stringify({ world: this.options.world, min, max });
+    const matches = (snapshot: typeof terrain | typeof volume) => JSON.stringify({
+      world: snapshot.bounds.world, min: snapshot.bounds.min, max: snapshot.bounds.max
+    }) === bounds;
+    if (!matches(terrain) || !matches(volume) || terrain.claimRevision !== volume.claimRevision) {
+      throw new Error("Founding snapshots do not agree");
+    }
+    const materials = new Set<string>();
+    const height = max[1] - min[1] + 1;
+    const depth = max[2] - min[2] + 1;
+    for (const column of terrain.columns) {
+      if (column.claim !== "allowed") continue;
+      const start = ((column.x - min[0]) * depth + column.z - min[2]) * height;
+      // Include the surface and shallow deposits, not a census of inaccessible underground blocks.
+      for (let y = Math.max(min[1], column.surfaceY - 5); y <= Math.min(max[1], column.surfaceY + 10); y++) {
+        const index = volume.indices[start + y - min[1]];
+        const material = index === undefined ? undefined : volume.palette[index];
+        if (material !== undefined) materials.add(material);
+      }
+    }
+    return surveySite(terrain, [...materials]);
   }
 
   center(): [number, number] | undefined {

@@ -16,6 +16,13 @@ Der Hash ist ein Bindungsfeld, keine Signatur: dieser Bridge-Vertrag allein bewe
 
 ## Isolierter Planner v1
 
+`ArchitecturalCharterSchema` v1 enthält die frei benannte Siedlung, Identität, Standortbegründung,
+begrenzte Formparameter und `eraPalettes` mit Primärmaterial, Akzent, Straße und Licht für vier
+Epochen. Die Gründungsvorschau bindet das Schema zusätzlich an beobachtete Rohstoffe und an
+`minecraft-data("1.21.4")`. Sie verwendet `architect_meta` mit welten-/zonengebundenen Schlüsseln
+für Charter und nächste zulässige Versuchszeit. Sie schreibt weder Baujobs noch Viertel,
+Epochen-Fortschritt oder Katalogmetriken.
+
 `CityPlanner.tick` erhält betreiberseitig registrierte Templates mit Originalbytes und erlaubten Rotationen, benannte Anker und Paletten, vollständige aktuelle Terrain-/Volumen-Snapshots sowie eine Budget-Gateway- und eine persistente Store-Schnittstelle. Das Modell liefert ausschließlich ein striktes JSON-Objekt `{schemaVersion:1,templateId,anchorId,rotation,paletteId}`; unbekannte Felder, doppelte Schlüssel, unbekannte IDs und nicht registrierte Rotationen werden abgelehnt. Die semantische Karte enthält maximal 8×8 aggregierte Zellen ohne absolute Koordinaten, Weltname oder einzelne Claims. Vorschlagstext und Chroniktext werden nicht übertragen; nur exakt erkannte Kategorien (`park`, `house`, `road`, `garden`) und die Anzahl letzter Chronikeinträge. Sämtliche Vorschläge bleiben unverbindlich.
 
 Der persistente Store gibt atomar höchstens einen globalen Tick je 20 Minuten frei, auch über Neustarts und konkurrierende Instanzen. Ein Tick darf höchstens drei einzeln über das Budget-Gateway abgerechnete Modellaufrufe enthalten. Ausschließlich strukturierte Verifier-Fehlercodes (höchstens 16) gehen in die nächste Umplanung; keine Nachrichten oder Koordinaten. Antwort (2 KiB), Prompt (16 KiB), Tokenzahl und Aufrufzeit (15 s) sind begrenzt. Eine bereits bestehende Reservierung berechtigt nicht zu einem erneuten Tick. Bei Fehler wird die Reservierung pausiert; nach Crash ist eine explizite Betreiber-Recovery nötig, keine automatische Wiederholung. Ausschließlich pausierte Projekte ohne gespeicherten Job kann der Betreiber explizit mit `abandonUnplannedProject` aufgeben; ihre ID bleibt verbraucht.

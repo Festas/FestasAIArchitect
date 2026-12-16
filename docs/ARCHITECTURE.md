@@ -72,6 +72,17 @@ Der Executor benutzt Mineflayer/Pathfinder und normale Survival-Spielerinterakti
 
 ## Verifier-Pipeline
 
+Die optionale Gründungsvorschau (`ARCHITECT_CHARTER_PREVIEW=true`) ersetzt in ihrer Bot-Instanz den
+produktiven Raster-Bauzyklus durch einen lesenden Site-Survey. Eine maximal 12×12 Blöcke breite
+Stichprobe am Bot-Standort liefert Biome, Höhenprofil, Wasseranteil sowie beobachtete oberflächennahe
+Holz- und Steinarten. Nur Aggregate ohne Koordinaten gehen an System 2. Der gemeinsame Budget-Ledger
+begrenzt auch diesen Aufruf; das Charter liefert Formparameter und Materialhierarchien statt
+Voxelkoordinaten. Es wird in SQLite gespeichert und steht dem Chat als beschreibender Kontext zur Verfügung.
+Die Vorschau erzeugt keine Bauaufträge und lässt die Deployment-Defaults unverändert.
+
+Epochen-Aufstieg, Katalogauswahl, Werkbankrezepte und Steinbruch-Terrassen sind separat testbare
+Planungsfunktionen. Sie sind noch nicht mit einer laufenden Auftrags- oder Ressourcen-Queue verbunden.
+
 Meilenstein 3a liefert ausschließlich lokale Blueprint-Daten und berechnet eine Platzierreihenfolge relativ zu explizit übergebenen Trägerblöcken. Die Kompatibilitätsprüfung verwendet die statische Java-1.21.4-Registry, keine Live-Übersetzung. Ein `BuildSequence`-Resultat bescheinigt weder Erreichbarkeit noch Claims, aktuelle Weltzustände, konkrete Survival-Interaktionen oder Paper-/ViaBackwards-Kompatibilität.
 
 Die Vorlagenbibliothek ergänzt deterministische Generatoren, eine lokale Registry und einen lizenz- und hashgebundenen Import. Operatoren müssen Quelle, Lizenz und Allowlisten vertrauenswürdig konfigurieren; weder eine Registrierung noch ein Stil-Brief bewirkt eine Aktion oder ersetzt den Verifier. Der Verifier fordert derzeit für alle Vorlagen Außentüren und lehnt türlose Varianten ab. Web-Grounding ist nicht implementiert, weil das bestehende Text-Budget-Gateway keine Recherchekosten absichert.

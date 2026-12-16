@@ -3,6 +3,7 @@ export * from "./build-bridge.js";
 export * from "./redis-bridge.js";
 export * from "./blueprints.js";
 export * from "./executor.js";
+export * from "./architectural-charter.js";
 
 export interface LLMTextRequest {
   model: string;

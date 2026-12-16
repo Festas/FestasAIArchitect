@@ -32,6 +32,7 @@ export interface ArchitectConfig {
   zone: { minX: number; maxX: number; minZ: number; maxZ: number };
   intervalMs: number;
   maxRadiusCells: number;
+  charterPreview?: { intervalMs: number };
 }
 
 function integer(value: string | undefined, name: string, fallback: number): number {
@@ -68,6 +69,12 @@ export function loadArchitectConfig(env: NodeJS.ProcessEnv): ArchitectConfig | u
   if (intervalMs < 15_000) throw new Error("ARCHITECT_INTERVAL_MS must be at least 15000");
   const maxRadiusCells = positiveInteger(env.ARCHITECT_MAX_RADIUS_CELLS, "ARCHITECT_MAX_RADIUS_CELLS", 5);
   if (maxRadiusCells > 12) throw new Error("ARCHITECT_MAX_RADIUS_CELLS must be at most 12");
+  const preview = env.ARCHITECT_CHARTER_PREVIEW;
+  if (preview !== undefined && preview !== "true" && preview !== "false") {
+    throw new Error("ARCHITECT_CHARTER_PREVIEW must be true or false");
+  }
+  const plannerMinutes = positiveInteger(env.PLANNER_INTERVAL_MINUTES, "PLANNER_INTERVAL_MINUTES", 20);
+  if (plannerMinutes < 20 || plannerMinutes > 1_440) throw new Error("PLANNER_INTERVAL_MINUTES must be between 20 and 1440");
   return {
     redisHost: required(env.ARCHITECT_REDIS_HOST, "ARCHITECT_REDIS_HOST"),
     redisPort: positiveInteger(env.ARCHITECT_REDIS_PORT, "ARCHITECT_REDIS_PORT", 6380),
@@ -77,7 +84,8 @@ export function loadArchitectConfig(env: NodeJS.ProcessEnv): ArchitectConfig | u
     world,
     zone,
     intervalMs,
-    maxRadiusCells
+    maxRadiusCells,
+    charterPreview: preview === "true" ? { intervalMs: plannerMinutes * 60_000 } : undefined
   };
 }
 

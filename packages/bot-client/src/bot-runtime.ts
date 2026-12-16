@@ -8,6 +8,7 @@ import { createServerRouteController } from "./server-routing.js";
 import { RedisBridgeClient } from "@festas/shared";
 import { CityArchitect, type ArchitectBridge } from "./architect-loop.js";
 import { RespClient } from "./architect-resp.js";
+import { createCharterPreview } from "./charter-preview.js";
 import {
   createBotPresenceController,
   createMineflayerPresenceNavigation,
@@ -31,6 +32,7 @@ export function startBotClient(
   if (provider && !provider.supportsGatewayModel(config.geminiModel)) {
     throw new Error("Unsupported Gemini chat model");
   }
+  if (config.architect?.charterPreview && !provider) throw new Error("Charter preview requires a Gemini provider");
   const db = new BotDatabase(config.sqlitePath);
   const chat = new ChatService({
     db,
@@ -40,7 +42,8 @@ export function startBotClient(
     dailyBudgetMicrousd: config.dailyBudgetMicrousd,
     dailyTokenBudget: config.dailyTokenBudget,
     inputUsdPerMillion: config.inputUsdPerMillion,
-    outputUsdPerMillion: config.outputUsdPerMillion
+    outputUsdPerMillion: config.outputUsdPerMillion,
+    settlementSummary: () => charterPreview?.summary()
   });
 
   const architectConfig = config.architect;
@@ -68,7 +71,11 @@ export function startBotClient(
     },
     announce: message => { try { bot?.chat(message); } catch { /* Announcements are best-effort. */ } }
   }) : undefined;
-  if (architect) console.info("Architect autonomous building enabled");
+  const charterPreview = architect && architectConfig?.charterPreview && provider
+    ? createCharterPreview(config, architectConfig, db, architect, provider, architectConfig.charterPreview.intervalMs)
+    : undefined;
+  if (charterPreview) console.info("Architect read-only charter preview enabled");
+  else if (architect) console.info("Architect autonomous building enabled");
 
   let bot: Bot | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -76,6 +83,7 @@ export function startBotClient(
   let stopping = false;
   let clearTimersForCurrentConnection = (): void => {};
   const activeChatTasks = new Set<Promise<void>>();
+  let activeArchitectTask: Promise<void> | undefined;
   const makeBot = dependencies.createBot ?? createBot;
   const getReconnectDelayMs = dependencies.reconnectDelayMs ?? reconnectDelayMs;
   const trackChatTask = (task: Promise<void>, label: string): void => {
@@ -165,10 +173,18 @@ export function startBotClient(
           scheduleArchitect(architectConfig.intervalMs);
           return;
         }
-        void architect.step(position.x, position.z)
-          .then(outcome => console.info(`Architect step ${outcome}`))
+        if (activeArchitectTask) {
+          scheduleArchitect(architectConfig.intervalMs);
+          return;
+        }
+        activeArchitectTask = (charterPreview
+          ? charterPreview.step(position.x, position.z)
+          : architect.step(position.x, position.z).then(outcome => console.info(`Architect step ${outcome}`)))
           .catch(() => console.warn("Architect step failed"))
-          .finally(() => scheduleArchitect(architectConfig.intervalMs));
+          .finally(() => {
+            activeArchitectTask = undefined;
+            scheduleArchitect(architectConfig.intervalMs);
+          });
       }, delayMs);
     };
     const clearConnectionTimers = (): void => {
@@ -291,6 +307,7 @@ export function startBotClient(
     clearTimersForCurrentConnection();
     try { bot?.quit("Bot shutting down"); } catch { /* The connection may already be closed. */ }
     await Promise.all(activeChatTasks);
+    await activeArchitectTask;
     db.close();
   };
 }

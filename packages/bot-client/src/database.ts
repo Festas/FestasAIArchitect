@@ -497,6 +497,15 @@ export class BotDatabase {
     return row?.value;
   }
 
+  reserveCharterSurvey(key: string, now: number, next: number): boolean {
+    const result = this.db.prepare(`
+      INSERT INTO architect_meta (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      WHERE CAST(architect_meta.value AS INTEGER) <= ?
+    `).run(key, String(next), now);
+    return result.changes === 1;
+  }
+
   setArchitectMeta(key: string, value: string): void {
     this.db.prepare("INSERT INTO architect_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(key, value);
