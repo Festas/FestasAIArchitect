@@ -113,7 +113,7 @@ export class CityArchitect {
       return await this.runStep(botX, botZ);
     } catch (error) {
       if (error instanceof RedisBridgeError || (error instanceof Error && /Redis/.test(error.message))) {
-        this.log("Architect bridge unavailable");
+        this.log(`Architect bridge unavailable (${bridgeErrorCategory(error)})`);
         return "bridge-unavailable";
       }
       this.log("Architect step failed");
@@ -313,6 +313,19 @@ export class CityArchitect {
     if (response.status === "error") throw new SnapshotUnavailable(response.error.code);
     return this.options.bridge.getSnapshot(response.snapshotKey, schema);
   }
+}
+
+/** Fixed, credential-free category for status counters. */
+export function bridgeErrorCategory(error: unknown): string {
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+  const message = cause instanceof Error ? cause.message : "";
+  if (error instanceof RedisBridgeError && error.code === "TIMEOUT") return "timeout";
+  if (/authentication failed/i.test(message)) return "auth";
+  if (/connect timed out/i.test(message)) return "connect-timeout";
+  const code = /Redis connection failed: ([A-Z]+)/.exec(message)?.[1];
+  if (code) return `connect-${code.toLowerCase()}`;
+  if (/NOPERM|Redis error/i.test(message)) return "acl";
+  return "internal";
 }
 
 function distance(a: [number, number], b: [number, number]): number {
