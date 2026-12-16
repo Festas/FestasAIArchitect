@@ -1,14 +1,24 @@
-# Datenverträge v1 (Bridge/Blueprints), Claim-Adapter v2, Executor v1 und SQLite v3
+# Datenverträge v1 (Bridge/Blueprints), Claim-Adapter v2, Executor v1, Verifier v2 und SQLite v3
 
 Die Redis-RPC-, Terrain-, Volumen- und Claim-Nachrichten bleiben Wire-Verträge v1 und werden von `packages/shared` validiert. Der interne Paper-Servicevertrag zur Claim-Prüfung ist unabhängig davon auf v2 erhöht: jeder Provider nennt genau ein Schutzsystem, muss Vertrag v2 implementieren, die tatsächlich installierte Plugin-Version explizit unterstützen und Claims für die konfigurierte Bot-UUID read-only prüfen. `unknown` hat Vorrang, sobald irgendeine erkannte Prüfung fehlt oder unbestimmt ist; andernfalls ist der Status `protected`, wenn mindestens ein System ablehnt, `allowed` nur bei vollständiger Zustimmung. Ein registrierter Adapter belegt nicht die Abdeckung eines anderen Systems. `claimRevision` bindet die sortierte Menge erkannter Schutzsysteme, installierte Versionen, Adapterrevisionen und den Hash der Bot-UUID. Fehlende/mehrdeutige/deaktivierte/inkompatible Provider oder eine Revisionänderung während des Snapshots verhindern eine Freigabe. Nur wenn kein unterstütztes Schutz-Plugin installiert ist und `claimProtection.required` false ist, gilt der Bounds-only-Fall. Das lokale Chat-Gedächtnis und Kosten-Ledger aus Meilenstein 1 sind SQLite v2; der isolierte Executor ergänzt SQLite v3. UTF-8/JSON, UTC-Zeitstempel in RFC 3339, IDs als UUID, Minecraft-Blockzustände als Namespaced-IDs inklusive sortierter Properties. Koordinaten sind ganzzahlige Weltkoordinaten, Grenzen inklusiv; Rotation ist im Uhrzeigersinn um Y und nur 0/90/180/270 Grad. Keine privaten Daten oder Credentials in Redis-Keys. Validatoren müssen unbekannte Felder und unbekannte Schema-Versionen ablehnen. Bei Änderungen neue Version einführen; Nachrichten niemals allein aufgrund eines LLM-Ergebnisses akzeptieren.
+
+## Deterministischer Verifier v2 (Meilenstein 4)
+
+`packages/verifier` nimmt ausschließlich ein validiertes Blueprint-Paket, die unveränderten UTF-8-JSON-Dateibytes von `blueprint.json` und `voxels.json` (zusammen maximal 2 MiB), vollständige Terrain-/Volumen-Snapshots derselben Welt und Aufnahme, eine explizite Block-Whitelist, eine separat konfigurierte Whitelist bestätigter Vollblock-Supports, eine Materialinventur, freigegebene Straßen-Zielblöcke und eine vertrauenswürdig konfigurierte Actor-ID entgegen. Die Support-Whitelist ist Betreiberkonfiguration, keine Template-/LLM-Angabe; Namen mit bekannter nichtvoller Collision-Form bleiben zusätzlich ausgeschlossen. Der Verifier parst beide Dateien erneut, vergleicht sie mit dem expandierten Paket und verlangt exakt die von `compile-blueprints` erzeugte JSON-Serialisierung (Blueprint eingerückt mit zwei Leerzeichen, beide Dateien mit abschließendem LF); so werden auch doppelte JSON-Schlüssel zurückgewiesen, bevor der Bytehash verwendet wird. `templateId` muss exakt der Blueprint-ID entsprechen. `templateHash` ist SHA-256 über die Domain `festasai:verifier-template-v2`, gefolgt von längenpräfixierten Originalbytes in fester Reihenfolge `blueprint.json`, `voxels.json`. Unbekannte Felder, Schemafehler, unvollständige Snapshots und unzulässige Zeit-/Größenwerte werden abgelehnt; bei ungültigen Terrain-/Volumen-Inhalten liefert der Verifier einen strukturierten Fehlerreport ohne Freigabe, sofern der Snapshot-Header selbst parsebar ist. Ungültige Header werden ohne Freigabe als Schemafehler verworfen. Er expandiert Rotation und Palette deterministisch, prüft jede Modell-/Generierungsposition gegen inklusive Snapshot-Bounds, vollständige `allowed`-Claims, Block-Whitelist, Verbotsliste und Volumenbelegung und berechnet den Materialbedarf erneut aus den tatsächlichen Operationen.
+
+Die v2-Job- und Report-Schemas in `packages/verifier/src/index.ts` sind strikt. `job.operations` ist lückenlos ab Sequenz 0 und enthält `position`, `support`, `expectedBefore`, `desiredAfter`, `purpose` und `expectedCells` (alle automatisch veränderten Zusatzblöcke einer Operation). Ein fehlgeschlagener Report darf einen leeren Kandidatenplan enthalten, hat aber niemals eine Approval. Eine Freigabe entsteht ausschließlich bei leerer Fehlerliste und bindet `jobId`, RFC-8785-SHA-256-Planhash, unveränderten Template-Bytehash, `snapshotId`, `claimRevision`, Actor-ID und Ablaufzeit (höchstens fünf Minuten). Der Planhash lässt nur `planHash` und `approvalExpiresAt` aus. Diese Freigabe ist ein interner Preflight-Vertrag, keine Signatur und keine Benutzer-/Produktionsautorisierung; sie aktiviert keinen Executor.
+
+Fundamente werden nur als begrenzte Auffüllung mit bestätigter Luft und zulässigem Support erzeugt (Standardtiefe vier, Konfigurationsmaximum 16); Zwischenschichten werden als `grading`, die oberste Lage als `foundation` ausgegeben, höher liegendes Gelände wird nicht abgetragen. Wege werden für höchstens 128 `entrance`-Connectoren mit deterministischem A* (höchstens 8.192 erweiterte Knoten je Tür) zu einem in den Live-Snapshots bestätigten Road-Block gesucht. Das Connector-`facing` zeigt vom unteren Türblock nach außen; dieser Türblock muss eindeutig im Modell gefunden werden. Wasser, unbekannte/gesperrte Zellen, fehlende Stütze, mehr als ein Block Höhenänderung, unzureichende Kopffreiheit und nicht erreichbare Türen blockieren. Bereits geprüfte Bottom-Slabs werden wiederverwendet, nicht erneut platziert oder gezählt. Platzierungen über vier Blöcke relativ zum Anchor benötigen geprüfte, temporäre `minecraft:scaffolding`-Stützen, die nach allen Bauoperationen in umgekehrter Reihenfolge entfernt werden; jede Struktur muss auch nach deren Entfernung dauerhaften Support haben. Sämtliche generierten Operationen durchlaufen dieselben Bounds-, Claim-, Kollisions-, Support-, Whitelist- und Materialprüfungen wie Template-Blöcke.
+
+Terrain- und Volumen-Snapshots müssen dieselbe `snapshotId`, `claimRevision`, Bounds und Capture-Zeit besitzen und dürfen bei Preflight höchstens 60 Sekunden alt sein. Vor **jeder** physischen Aktion muss der Executor `assertActionAllowed` oder eine gleichwertige Schnittstellenprüfung aufrufen und einen neuen, maximal fünf Sekunden alten Live-Cell-Snapshot über die Read-only-Bridge liefern, einschließlich einer Live-Abfrage der Supportzelle (falls vorhanden), aller `expectedCells` und des bestätigten Operationspräfixes. `confirmedThroughSequence` muss der Executor aus dem dauerhaft persistierten, lückenlosen `job_operations.observed_state`-Präfix ableiten; ein vom Aufrufer ungeprüft behaupteter Wert ist keine Bestätigung. Die Prüfung bindet Aktion/Sequenz und Actor an den Job, verlangt eine neue Snapshot-ID, eine Approval mit passenden Plan-, Template-, Snapshot- und Claim-Bindungen sowie im Live-Snapshot die zur Freigabe passende Claim-Revision, `loaded=true`, `claim=allowed`, Bounds-Einhaltung und `state === expectedBefore`; Support und automatisch veränderte Zellen müssen ebenfalls geladen, claim-erlaubt, bounds-geprüft und im erwarteten Vorzustand sein. Ablauf oder jede Abweichung stoppt fail-closed. Zwischen Verifier und produktivem Executor besteht noch keine Aktivierung. Vor Freigabe ist die Integration gegen reale Proxy-/Paper-Versionen, Claims, Neustarts und Aktionsfehler erforderlich; der Verifier allein ändert keine Welt.
 
 ## Offline-Blueprints v1 (Meilenstein 3a)
 
 `npm run blueprints:compile` liest Sponge `.schem` v2/v3 aus `packages/city-planner/blueprints/raw_imports/` und schreibt je gültiger Eingabe `catalog/<id>/blueprint.json` und `catalog/<id>/voxels.json` unter `blueprints/`. `<id>` ist der Dateiname ohne Endung (`[a-z0-9][a-z0-9_-]*`, max. 80 Zeichen). Der Import ist offline und verarbeitet höchstens 128 Dateien, 2 MiB pro Eingabedatei, 8 MiB entpacktes NBT und 65.536 Voxel pro Modell. Ein fehlerhafter Import liefert einen Fehlerstatus und ersetzt sein bestehendes Paket nicht; bereits kompilierte andere Pakete bleiben bestehen. v3 liest die Blockpalette aus `Blocks.BlockPalette` (Spezifikation) oder dem verbreiteten Alias `Blocks.Palette`; fehlen beide oder sind beide vorhanden, wird abgelehnt. Auch ungenutzte Paletteneinträge werden validiert.
 
-- `blueprint.json`: `schemaVersion: 1`, `id`, `protocolVersion: "1.21.4"`, `connectors`, `functionalAnchors`, `billOfMaterials`. Connector-Typen: `entrance` und `road_socket`, jeweils mit `position` und Kardinal-`facing`. Ankerrollen: `storage_chest` und `workstation_idle`, jeweils mit `position`. Keine Schildertexte, Entitäten, Inventare, Biome oder BlockEntity-Rohdaten im Paket.
+- `blueprint.json`: `schemaVersion: 1`, `id`, `protocolVersion: "1.21.4"`, `connectors`, `functionalAnchors`, `billOfMaterials`. Connector-Typen: `entrance` und `road_socket`, jeweils mit `position` und Kardinal-`facing`; bei `entrance` zeigt `facing` aus der unteren Türhälfte nach außen. Ankerrollen: `storage_chest` und `workstation_idle`, jeweils mit `position`. Keine Schildertexte, Entitäten, Inventare, Biome oder BlockEntity-Rohdaten im Paket.
 - `voxels.json`: `schemaVersion: 1`, `size: [widthX,heightY,lengthZ]`, `voxels: [{state, autoGeneratedPart?}, …]`. Alle Positionen sind lokal und beginnen bei null; Sponge-`Offset` wird nicht auf BlockEntity-Positionen angewandt. Indexfolge: X, dann Z, dann Y. `state` hat einen Namespace und alphabetisch sortierte Properties; fehlende Werte werden aus den Registry-Defaults ergänzt. Sekundärteile validierter Türen, Betten und hoher Pflanzen bleiben mit `autoGeneratedPart: true` im Sollmodell, werden aber weder platziert noch als Material gezählt. Doppel-Slabs zählen als zwei Items.
-- Marker stehen auf Wand- oder stehenden Schildern. Die Vorderseite (`front_text.messages`) bzw. `Text1`–`Text4` wird als Text gelesen; `[AI:DOOR]`, `[AI:PATH]`, `[AI:DEPOT]` und `[AI:IDLE]` werden zu Metadaten. Jede `[AI:*]`-Markierung, auch eine unbekannte, ersetzt das Schild durch Luft. Der Connector bleibt an der Schildposition. Für `[AI:DOOR]` ist `groundOffsetY` die lokale Y-Koordinate der unteren Türhälfte (begehbare Schwelle): in der Schildspalte oder hinter dem Wandschild bzw. seitlich neben einem stehenden Schild, auf dessen Höhe bis zwei Blöcke darunter. Keine oder mehrere passende Schwellen werden abgelehnt. Stehende Schilder werden auf die nächste Kardinalrichtung gerundet.
+- Marker stehen auf Wand- oder stehenden Schildern. Die Vorderseite (`front_text.messages`) bzw. `Text1`–`Text4` wird als Text gelesen; `[AI:DOOR]`, `[AI:PATH]`, `[AI:DEPOT]` und `[AI:IDLE]` werden zu Metadaten. Jede `[AI:*]`-Markierung, auch eine unbekannte, ersetzt das Schild durch Luft. Der Connector bleibt an der Schildposition. Für `[AI:DOOR]` ist `groundOffsetY` die lokale Y-Koordinate der unteren Türhälfte (begehbare Schwelle): in der Schildspalte oder hinter dem Wandschild bzw. seitlich neben einem stehenden Schild, auf dessen Höhe bis zwei Blöcke darunter. Keine oder mehrere passende Schwellen werden abgelehnt. Stehende Schilder werden auf die nächste Kardinalrichtung gerundet; Template-Autoren müssen die Entrance-Richtung so wählen, dass sie aus der Tür hinausweist.
 - Optional: `npm run blueprints:compile -- --config ./fallbacks.json` mit `{"blockFallbackMap":{"minecraft:copper_chest":"minecraft:chest"}}`. Nur in 1.21.4 unbekannte Namen werden einmalig ersetzt. Eigenschaften müssen auch am Ziel gültig sein. Die Verbotsliste gilt vor und nach jedem Tausch. Ein genutzter unzulässiger Block wird mit seiner lokalen Koordinate gemeldet.
 - Rotation ist im Uhrzeigersinn um Y, mit erneuter Normalisierung auf null. Richtungs-Properties und Markierungen rotieren mit; Treppen-Links/Rechts und Türscharniere bleiben bei einer Rotation unverändert (keine Spiegelung). `PaletteSwapper` ersetzt Namen ohne Kaskaden, validiert die erhaltenen Properties und berechnet die Materialliste neu.
 - `BuildSequence` v1 enthält `steps` mit `position`, `state`, `phase` und `support` (Kontaktposition, ggf. außerhalb des Modellvolumens). Strukturschichten laufen von unten nach oben; innerhalb einer Schicht wird von schon vorhandenen Kontakten aus traversiert. Danach folgen Schwerkraftblöcke und zuletzt Blöcke mit vorgeschriebenen Trägern. Der Aufrufer übergibt bekannte Vollblock-Träger explizit, z. B. Boden bei Y = −1; unklare Kontakte werden nicht angenommen. Die Sortierung ist konservativ, nutzt volle Kollisionsblöcke als Träger und lehnt nicht modellierte Substrate ab. Ein Doppel-Slab ist ein Sollzustand mit zwei benötigten Items, keine einzelne zugesicherte Interaktion. Der Vertrag ist kein Executor-Job und kein Live-Preflight.
@@ -67,12 +77,12 @@ RPC-Request: `{"schemaVersion":1,"requestId":"<uuid>","deadline":"<RFC3339>","op
 
 ## JSON Schema
 
-Der folgende gemeinsame JSON-Schema-2020-12-Katalog ist normativ. Ein einzelner Payload wird gegen den passenden `$defs`-Eintrag validiert; weitere semantische Regeln stehen darunter. `schemaVersion` ist bei allen Wurzeln Pflicht und `1`.
+Der folgende gemeinsame JSON-Schema-2020-12-Katalog ist normativ. Ein einzelner Payload wird gegen den passenden `$defs`-Eintrag validiert; weitere semantische Regeln stehen darunter. `schemaVersion` ist bei allen Wurzeln Pflicht; die Bridge-/Blueprint-/Executor-Verträge sind Version 1, die Verifier-Job-/Report-/Approval-Verträge Version 2.
 
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mc.festas-builds.com/schemas/ai-v1.json",
+  "$id": "https://mc.festas-builds.com/schemas/ai-v2.json",
   "$defs": {
     "id": {"type":"string","format":"uuid"},
     "time": {"type":"string","format":"date-time"},
@@ -108,21 +118,28 @@ Der folgende gemeinsame JSON-Schema-2020-12-Katalog ist normativ. Ein einzelner 
     },
     "job": {
       "type":"object","additionalProperties":false,
-      "required":["schemaVersion","jobId","projectId","planHash","snapshotId","claimRevision","templateId","templateHash","anchor","rotation","palette","operations","repairIteration","approvalExpiresAt"],
+      "required":["schemaVersion","jobId","projectId","planHash","snapshotId","claimRevision","templateId","templateHash","bounds","anchor","rotation","palette","supportBlocks","operations","repairIteration","approvalExpiresAt"],
       "properties":{
-        "schemaVersion":{"const":1},"jobId":{"$ref":"#/$defs/id"},"projectId":{"$ref":"#/$defs/id"},
+        "schemaVersion":{"const":2},"jobId":{"$ref":"#/$defs/id"},"projectId":{"$ref":"#/$defs/id"},
         "planHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},"snapshotId":{"$ref":"#/$defs/id"},
         "claimRevision":{"type":"string","minLength":1,"maxLength":128},"templateId":{"type":"string","minLength":1,"maxLength":128},
-        "templateHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},"anchor":{"$ref":"#/$defs/vec"},"rotation":{"enum":[0,90,180,270]},
-        "palette":{"type":"object","maxProperties":256,"additionalProperties":{"type":"string","minLength":1,"maxLength":256}},
-        "operations":{"type":"array","minItems":1,"maxItems":65536,"items":{"$ref":"#/$defs/operation"}},
+        "templateHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},"bounds":{"$ref":"#/$defs/bounds"},
+        "anchor":{"$ref":"#/$defs/vec"},"rotation":{"enum":[0,90,180,270]},
+        "palette":{"type":"object","maxProperties":256,"additionalProperties":{"type":"string","pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$"}},
+        "supportBlocks":{"type":"array","minItems":1,"maxItems":256,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[a-z0-9_.-]+:[a-z0-9_./-]+$"}},
+        "operations":{"type":"array","minItems":0,"maxItems":65536,"items":{"$ref":"#/$defs/operation"}},
         "repairIteration":{"type":"integer","minimum":0,"maximum":2},"approvalExpiresAt":{"$ref":"#/$defs/time"}
       }
     },
     "operation": {
-      "type":"object","additionalProperties":false,"required":["sequence","position","expectedBefore","desiredAfter","purpose"],
+      "type":"object","additionalProperties":false,"required":["sequence","position","support","expectedCells","expectedBefore","desiredAfter","purpose"],
       "properties":{"sequence":{"type":"integer","minimum":0},"position":{"$ref":"#/$defs/vec"},
-        "expectedBefore":{"type":"string","minLength":1,"maxLength":256},"desiredAfter":{"type":"string","minLength":1,"maxLength":256},
+        "support":{"oneOf":[{"$ref":"#/$defs/vec"},{"type":"null"}]},
+        "expectedCells":{"type":"array","maxItems":4,"items":{"type":"object","additionalProperties":false,
+          "required":["position","expectedBefore","desiredAfter"],
+          "properties":{"position":{"$ref":"#/$defs/vec"},"expectedBefore":{"type":"string","minLength":1,"maxLength":512},
+            "desiredAfter":{"type":"string","minLength":1,"maxLength":512}}}},
+        "expectedBefore":{"type":"string","minLength":1,"maxLength":512},"desiredAfter":{"type":"string","minLength":1,"maxLength":512},
         "purpose":{"enum":["structure","foundation","grading","path","scaffold","scaffold_removal"]}}
     },
     "issue": {
@@ -131,10 +148,37 @@ Der folgende gemeinsame JSON-Schema-2020-12-Katalog ist normativ. Ein einzelner 
     },
     "linterReport": {
       "type":"object","additionalProperties":false,"required":["schemaVersion","jobId","planHash","snapshotId","claimRevision","passed","issues","materials"],
-      "properties":{"schemaVersion":{"const":1},"jobId":{"$ref":"#/$defs/id"},"planHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+      "properties":{"schemaVersion":{"const":2},"jobId":{"$ref":"#/$defs/id"},"planHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
         "snapshotId":{"$ref":"#/$defs/id"},"claimRevision":{"type":"string","minLength":1,"maxLength":128},"passed":{"type":"boolean"},
         "issues":{"type":"array","maxItems":256,"items":{"$ref":"#/$defs/issue"}},
         "materials":{"type":"object","maxProperties":256,"additionalProperties":{"type":"integer","minimum":0}}}
+    },
+    "verifierApproval": {
+      "type":"object","additionalProperties":false,
+      "required":["schemaVersion","jobId","planHash","snapshotId","claimRevision","templateHash","actorId","expiresAt"],
+      "properties":{"schemaVersion":{"const":2},"jobId":{"$ref":"#/$defs/id"},"planHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "snapshotId":{"$ref":"#/$defs/id"},"claimRevision":{"type":"string","minLength":1,"maxLength":128},
+        "templateHash":{"type":"string","pattern":"^[a-f0-9]{64}$"},"actorId":{"type":"string","minLength":1,"maxLength":128},
+        "expiresAt":{"$ref":"#/$defs/time"}}
+    },
+    "liveActionSnapshot": {
+      "type":"object","additionalProperties":false,
+      "required":["snapshotId","capturedAt","world","bounds","position","state","claim","claimRevision","loaded","support","sideEffects"],
+      "properties":{"snapshotId":{"$ref":"#/$defs/id"},"capturedAt":{"$ref":"#/$defs/time"},
+        "world":{"type":"string","minLength":1,"maxLength":128},"bounds":{"$ref":"#/$defs/bounds"},
+        "position":{"$ref":"#/$defs/vec"},"state":{"type":"string","minLength":1,"maxLength":512},
+        "claim":{"enum":["allowed","protected","unknown"]},"claimRevision":{"type":"string","minLength":1,"maxLength":128},
+        "loaded":{"type":"boolean"},
+        "sideEffects":{"type":"array","maxItems":4,"items":{"type":"object","additionalProperties":false,
+          "required":["position","state","claim","claimRevision","loaded"],
+          "properties":{"position":{"$ref":"#/$defs/vec"},"state":{"type":"string","minLength":1,"maxLength":512},
+            "claim":{"enum":["allowed","protected","unknown"]},"claimRevision":{"type":"string","minLength":1,"maxLength":128},
+            "loaded":{"type":"boolean"}}}},
+        "support":{"oneOf":[{"type":"null"},{"type":"object","additionalProperties":false,
+          "required":["position","state","claim","claimRevision","loaded"],
+          "properties":{"position":{"$ref":"#/$defs/vec"},"state":{"type":"string","minLength":1,"maxLength":512},
+            "claim":{"enum":["allowed","protected","unknown"]},"claimRevision":{"type":"string","minLength":1,"maxLength":128},
+            "loaded":{"type":"boolean"}}}]}}
     },
     "visionReport": {
       "type":"object","additionalProperties":false,"required":["schemaVersion","jobId","repairIteration","score","issues","imageCount","model"],
@@ -164,7 +208,7 @@ Zusätzliche Invarianten: `min <= max` je Achse, Anfragen vollständig innerhalb
 
 Dieser Laufzeittest wurde in der Coding-Umgebung nicht ausgeführt. Die Versionszeilen belegen die installierten Pluginversionen, aber nicht die Kompatibilität der konkreten Paper-/WorldEdit-/Lands-Builds; der isolierte Test bleibt daher ein zwingendes Integrations- und Produktivfreigabe-Gate. WorldGuard-Prüfungen berücksichtigen Regionszugehörigkeit, Priorität und Vererbung über `RegionQuery.testBuild`; WorldGuard-Bypass-Berechtigungen werden nicht geprüft und dürfen dem Bot nicht erteilt werden. Ein nicht verfügbarer Lands-`LandPlayer` im Wilderness-Fall oder ein nicht verfügbarer WorldGuard-`RegionManager` ergibt `unknown`.
 
-`job.operations` ist vollständig expandiert, lückenlos und eindeutig nach `sequence` ab 0 sortiert; alle Koordinaten inklusive Zwischenzuständen werden geprüft. Der Weltname stammt aus dem Snapshot. `planHash` ist SHA-256 der UTF-8-JSON-Repräsentation des Jobs ohne `planHash` und `approvalExpiresAt`, kanonisiert nach RFC 8785; `templateHash` ist SHA-256 der unveränderten Template-Bytes. `passed=true` nur bei leerer `issues`-Liste und nach erfolgreichem vollständigem Preflight; Report, Job, Snapshot und Claim-Revision müssen exakt übereinstimmen. `materials` enthält Gesamtbedarf inkl. Weg, Fundament und Gerüst; fehlendes Material ergibt einen Fehler. Ein Repair ist ein neuer Job mit derselben `projectId` und erhöhter `repairIteration`, nicht eine direkte Ausführung des Vision-Texts. `format` muss durch den Validator tatsächlich überprüft werden. Maximalgrößen sind zusätzlich serverseitig vor JSON-Parsing durchzusetzen.
+`job.operations` ist vollständig expandiert, lückenlos und eindeutig nach `sequence` ab 0 sortiert; jede Platzierung bindet einen face-adjacent Support sowie Vorher-/Nachher-Blockstate. Der Weltname und inklusive Bounds stammen aus dem Snapshot. `planHash` ist SHA-256 der UTF-8-JSON-Repräsentation des Jobs ohne `planHash` und `approvalExpiresAt`, kanonisiert nach RFC 8785; `templateHash` folgt dem oben definierten Domain- und Längenpräfix-Vertrag für die beiden unveränderten Katalogdateien. `passed=true` nur bei leerer `issues`-Liste und nach erfolgreichem vollständigem Preflight; Report, Job, Snapshot und Claim-Revision müssen exakt übereinstimmen. `materials` enthält Gesamtbedarf inkl. Weg, Fundament und Gerüst; fehlendes Material ergibt einen Fehler. Ein fehlgeschlagener Kandidat darf null Operationen enthalten, ist aber niemals ausführbar oder freigegeben. Ein Repair ist ein neuer Job mit derselben `projectId` und erhöhter `repairIteration`, nicht eine direkte Ausführung des Vision-Texts. Eingaben sind auf 2 MiB Template-Bytes und 65.536 Operationen beschränkt; der A*-Suchlauf stoppt fail-closed nach 8.192 erweiterten Knoten. Maximalgrößen sind zusätzlich serverseitig vor JSON-Parsing durchzusetzen.
 
 ## SQLite v1 (Entwurfschema)
 
