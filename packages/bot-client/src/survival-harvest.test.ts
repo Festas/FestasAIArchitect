@@ -84,6 +84,24 @@ test("1.21.4 registry and pathfinder harvest a natural tree and collect its drop
   assert.ok(f.items.some(item => item.name === "oak_log"));
 });
 
+test("harvest digs the visible log face when the center sight probe rejects it", async () => {
+  const f = fixture();
+  f.tree(8, 0);
+  f.bot.entity.position = new Vec3(6.5, 65, .5);
+  f.bot.canSeeBlock = () => false;
+  const World = require("prismarine-world")("1.21.4");
+  const world = new World(null).sync;
+  world.getBlock = f.bot.blockAt.bind(f.bot);
+  f.bot.world.raycast = (...args) => world.raycast(...args);
+  const dig = f.bot.dig;
+  f.bot.dig = async (block, _forceLook?: boolean | "ignore", face?: "auto" | "raycast" | typeof f.bot.entity.position) => {
+    assert.deepEqual(face, new Vec3(-1, 0, 0));
+    await dig(block);
+  };
+  assert.equal(await f.queue().tick(job), "pending");
+  assert.deepEqual(f.cuts, ["8,65,0"]);
+});
+
 test("1.21.4 fixture leaves denied trees and persistent foliage untouched", async () => {
   const denied = fixture(async p => p[0] !== 8);
   denied.tree(8, 0);

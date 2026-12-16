@@ -140,6 +140,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    nicht zuverlässig erkennbar. Diese Einschränkung verhindert eine vollständige Live-Abnahme.
    Naher natürlicher Bewuchs wird bei freier Sichtlinie und aktueller Claim-Freigabe zuerst entfernt.
    Dauerhaft gesetztes Laub bleibt unangetastet.
+   Beim Holzabbau prüft der Bot erreichbare Blockflächen, statt allein auf freie Sicht zum Mittelpunkt zu vertrauen.
    Gestützte Baupositionen mit verfügbarem Material haben Vorrang vor neuer Beschaffung.
    Nach einer unterbrochenen Forstpflege setzt der Bot den Bau fort und versucht die Pflege später erneut.
    Beim Starterdepot versucht er höchstens drei Anläufe über begehbare Stellen der geplanten Straße.
