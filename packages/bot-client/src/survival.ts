@@ -36,6 +36,7 @@ const rock = new Set(["cobblestone", "stone", "stone_bricks", "cobbled_deepslate
   "diorite", "andesite", "sandstone", "red_sandstone", "tuff", "calcite"]);
 const mineable = new Set(["grass_block", "dirt", "stone", "granite", "diorite", "andesite", "tuff", "coal_ore"]);
 const quarrySurface = new Set(["grass_block"]);
+const maxTreeHeight = 6;
 const saplingSoils = new Set(["grass_block", "dirt", "coarse_dirt", "rooted_dirt", "podzol", "moss_block"]);
 const plants: ReadonlySet<string> = CLEARABLE;
 const cube = (name: string) => wood.test(name) || rock.has(name) || name === "dirt";
@@ -52,7 +53,7 @@ function read(db: BotDatabase, raw = db.getArchitectMeta(KEY)): Resources | unde
   check(s.grove.length <= 64 && s.quarries.length <= 8);
   for (const t of s.grove) {
     check(inside(t.root, bounds) && wood.test(`${t.species}_log`) && Number.isInteger(t.height) &&
-      t.height >= 3 && t.height <= 5 && typeof t.planted === "boolean");
+      t.height >= 3 && t.height <= maxTreeHeight && typeof t.planted === "boolean");
   }
   s.pending_replants ??= [];
   check(s.tendRetryAt === undefined || Number.isSafeInteger(s.tendRetryAt) && s.tendRetryAt >= 0);
@@ -93,7 +94,7 @@ export function reserved(db: BotDatabase, x: number, z: number): boolean {
 /** One bounded action per call. The job itself is owned by the architect; live blocks are its progress. */
 export class SurvivalQueue extends SurvivalActions {
   private state!: Resources;
-  private cells: [number, number][] = [];
+  private cells: { origin: [number, number]; active: boolean }[] = [];
   private running = false;
   private job!: Job;
   private watch!: Watch;
@@ -165,7 +166,8 @@ export class SurvivalQueue extends SurvivalActions {
       const saved: Watch | null = JSON.parse(this.db.getArchitectMeta(WATCH) ?? "null");
       this.watch = saved?.job === job.id ? saved : { job: job.id, skipped: [] };
       const skipped = new Set(this.watch.skipped);
-      this.cells = this.db.listArchitectCells().filter(c => c.state !== "skipped").map(({ i, j }) => cellOrigin(i, j));
+      this.cells = this.db.listArchitectCells().filter(c => c.state !== "skipped").map(c =>
+        ({ origin: cellOrigin(c.i, c.j), active: c.state === "pending" && c.jobId === job.id }));
       const targets = new Map<string, string>();
       const remaining: { p: Position; item: string; current: string }[] = [];
       let conflict: { key: string; phase: "occupied" | "unloaded" } | undefined;
@@ -451,9 +453,10 @@ export class SurvivalQueue extends SurvivalActions {
     await this.harvest(wood.exec(item)?.[1]);
   }
 
-  private available([x, y, z]: Position, radius: number, existing = false) {
+  private available([x, y, z]: Position, radius: number, existing = false, grove = false) {
     if (!inside([x - radius, y, z - radius], this.bounds) || !inside([x + radius, y, z + radius], this.bounds) ||
-      this.cells.some(([a, b]) => x + radius >= a && x - radius < a + CELL_SIZE && z + radius >= b && z - radius < b + CELL_SIZE) ||
+      this.cells.some(({origin: [a,b], active}) => !(grove && active) &&
+        x + radius >= a && x - radius < a + CELL_SIZE && z + radius >= b && z - radius < b + CELL_SIZE) ||
       this.job.blocks.some(({ position }) => near(position, x, z, radius))) return false;
     if (!existing) {
       for (let a = x - radius; a <= x + radius; a++) for (let b = z - radius; b <= z + radius; b++) {
@@ -584,13 +587,13 @@ export class SurvivalQueue extends SurvivalActions {
   private naturalTree(root: Position, species: string) {
     if (!saplingSoils.has(this.name(up(root, -1)) ?? "")) return;
     let height = 0;
-    while (height < 6 && this.name(up(root, height)) === `${species}_log`) {
+    while (height < maxTreeHeight && this.name(up(root, height)) === `${species}_log`) {
       const p = up(root, height);
       if (this.at(p)?.getProperties().axis !== "y" || !this.treeSafe(p, species)) return;
       height++;
     }
     const top = this.at(up(root, height));
-    if (height >= 3 && height <= 5 && top?.name === `${species}_leaves` && top.getProperties().persistent === false) return height;
+    if (height >= 3 && top?.name === `${species}_leaves` && top.getProperties().persistent === false) return height;
   }
 
   private treeSafe(p: Position, species: string) {
@@ -655,7 +658,7 @@ export class SurvivalQueue extends SurvivalActions {
     for (const point of this.bot.findBlocks({ matching, maxDistance: 40, count: 1024 })) {
       if (attempts >= 4 || grove.length >= 64) break;
       const root = coords(point);
-      if (!this.available(root, 3) || this.coolingGrove(root)) continue;
+      if (!this.available(root, 3, false, true) || this.coolingGrove(root)) continue;
       const species = this.name(root)?.replace(/_log$/, "");
       if (!species || !names.includes(species)) continue;
       const height = this.naturalTree(root, species);
@@ -673,7 +676,7 @@ export class SurvivalQueue extends SurvivalActions {
 
   private async cut(tree: Tree) {
     const { root, species, height } = tree;
-    check(this.available(root, 3, true));
+    check(this.available(root, 3, true, true));
     for (let i = 0; i < height; i++) {
       const p = up(root, i);
       if (this.name(p) === "air") continue;
@@ -748,7 +751,7 @@ export class SurvivalQueue extends SurvivalActions {
       if (!tree.planted || task) done();
       return false;
     }
-    if (tree.planted || !this.available(root, 3, true)) return false;
+    if (tree.planted || !this.available(root, 3, true, true)) return false;
     if (!task && Array.from({ length: height }, (_, i) => this.name(up(root, i))).includes(`${species}_log`)) {
       await this.cut(tree);
       return true;
