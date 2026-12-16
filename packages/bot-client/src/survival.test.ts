@@ -150,6 +150,13 @@ test("survival builds on moss accepted by site planning", async () => {
   assert.equal(blocks.get(65), "oak_planks");
 });
 
+test("unsupported targets hand control back for a world rescan rather than consuming one retry budget per block", async () => {
+  const { blocks, actions, queue } = setup();
+  blocks.delete(64);
+  assert.equal(await queue().tick(job), "completed");
+  assert.deepEqual(actions, []);
+});
+
 test("clearing a visible fern at the bot's feet does not require repositioning", async () => {
   const { blocks, actions, queue, bot, pos } = setup();
   blocks.set(65, "fern");
