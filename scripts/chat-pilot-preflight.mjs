@@ -93,6 +93,8 @@ case " $* " in
 bot-1 | Visit https://www.microsoft.com/link and enter code FIXTURE-CODE
 bot-1 | Error: Failed to obtain profile data for FIXTURE-ACCOUNT
 bot-1 | Error: getaddrinfo ENOTFOUND fixture.invalid
+bot-1 | Error: Failed to acquire authorization code from device token (expired_token) - FIXTURE-DESCRIPTION
+bot-1 | Error: Xbox Live authentication failed to obtain a XSTS token. XErr: 2148916233 {"Identity":"FIXTURE-IDENTITY"}
 bot-1 | Minecraft connection ended; reconnecting
 bot-1 | failed with private payload FIXTURE-PAYLOAD
 LOGS
@@ -108,6 +110,9 @@ esac
   assert.match(stdout, /^route_confirmed=0$/m);
   assert.match(stdout, /^minecraft_profile_errors=1$/m);
   assert.match(stdout, /^network_connection_errors=1$/m);
+  assert.match(stdout, /^microsoft_auth_errors=2$/m);
+  assert.match(stdout, /^microsoft_oauth_error_expired_token=1$/m);
+  assert.match(stdout, /^xbox_xerr_2148916233=1$/m);
   assert.doesNotMatch(stdout, /FIXTURE-|fixture[.]invalid|microsoft[.]com/);
 }
 

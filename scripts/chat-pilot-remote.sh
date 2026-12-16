@@ -77,10 +77,15 @@ status_report() {
     /Error: (Xbox Live authentication failed|Authentication failed, timed out|Failed to acquire authorization code|Failed to request live[.]com device code)/ { auth++ }
     /Error: (getaddrinfo (ENOTFOUND|EAI_AGAIN)|connect (ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH))/ { network++ }
     /GEMINI_API_KEY_FILE could not be read/ { keyfile++ }
+    # OAuth error enums and numeric Xbox XErr codes are fixed identifiers, not credentials.
+    match($0, /from device token \([a-z_]{1,40}\)/) { oauth[substr($0, RSTART + 19, RLENGTH - 20)]++ }
+    match($0, /XErr: [0-9]{1,12}/) { xerr[substr($0, RSTART + 6, RLENGTH - 6)]++ }
     END {
       printf "microsoft_login_prompts=%d\nroute_confirmed=%d\nroute_unconfirmed=%d\n", prompts, routed, unconfirmed
       printf "minecraft_reconnects=%d\nminecraft_profile_errors=%d\nmicrosoft_auth_errors=%d\n", reconnects, profile, auth
       printf "network_connection_errors=%d\ngemini_keyfile_errors=%d\n", network, keyfile
+      for (c in oauth) printf "microsoft_oauth_error_%s=%d\n", c, oauth[c]
+      for (c in xerr) printf "xbox_xerr_%s=%d\n", c, xerr[c]
     }
   ' <<<"$logs"
 }
