@@ -73,7 +73,14 @@ function fixture(allowed: (p: Position) => Promise<boolean> = async () => true) 
       delete (bot.entities as Record<string, unknown>).drop;
     }
   };
-  return { bot: finder, tree, cuts, items, queue: () => new SurvivalQueue(finder, db, bounds, allowed, () => true) };
+  return { bot: finder, tree, put, cuts, items, queue: () => new SurvivalQueue(finder, db, bounds, allowed, () => true) };
+}
+
+function useWorldRays(bot: Bot) {
+  const World = require("prismarine-world")("1.21.4");
+  const world = new World(null).sync;
+  world.getBlock = bot.blockAt.bind(bot);
+  bot.world.raycast = (...args) => world.raycast(...args);
 }
 
 test("1.21.4 registry and pathfinder harvest a natural tree and collect its drop", async () => {
@@ -89,10 +96,7 @@ test("harvest digs the visible log face when the center sight probe rejects it",
   f.tree(8, 0);
   f.bot.entity.position = new Vec3(6.5, 65, .5);
   f.bot.canSeeBlock = () => false;
-  const World = require("prismarine-world")("1.21.4");
-  const world = new World(null).sync;
-  world.getBlock = f.bot.blockAt.bind(f.bot);
-  f.bot.world.raycast = (...args) => world.raycast(...args);
+  useWorldRays(f.bot);
   const dig = f.bot.dig;
   f.bot.dig = async (block, _forceLook?: boolean | "ignore", face?: "auto" | "raycast" | typeof f.bot.entity.position) => {
     assert.deepEqual(face, new Vec3(-1, 0, 0));
@@ -100,6 +104,21 @@ test("harvest digs the visible log face when the center sight probe rejects it",
   };
   assert.equal(await f.queue().tick(job), "pending");
   assert.deepEqual(f.cuts, ["8,65,0"]);
+});
+
+test("harvest clears only the natural grove leaf blocking the ray and rechecks its claim", async () => {
+  for (const allowLeaf of [false, true]) {
+    const f = fixture(async p => allowLeaf || p[0] !== 7);
+    f.tree(8, 0);
+    f.bot.entity.position = new Vec3(6.5, 65, .5);
+    f.bot.canSeeBlock = () => false;
+    for (const [x,z] of [[7,0], [9,0], [8,1], [8,-1]]) {
+      for (let y = 65; y <= 66; y++) f.put(x, y, z, "oak_leaves");
+    }
+    useWorldRays(f.bot);
+    assert.equal(await f.queue().tick(job), allowLeaf ? "pending" : "blocked");
+    assert.deepEqual(f.cuts, allowLeaf ? ["7,66,0"] : []);
+  }
 });
 
 test("1.21.4 fixture leaves denied trees and persistent foliage untouched", async () => {
