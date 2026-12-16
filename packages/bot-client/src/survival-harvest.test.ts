@@ -132,6 +132,18 @@ test("1.21.4 fixture leaves denied trees and persistent foliage untouched", asyn
   assert.deepEqual(placed.cuts, []);
 });
 
+test("grove diagnostics distinguish no nearby logs from rejected tree shapes", async t => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const empty = fixture();
+  empty.bot.findBlocks = () => [];
+  assert.equal(await empty.queue().tick(job), "blocked");
+  const malformed = fixture();
+  malformed.tree(8, 0, true);
+  assert.equal(await malformed.queue().tick(job), "blocked");
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments[0]).filter(s => s.startsWith("Architect grove search ")),
+    ["Architect grove search no-logs", "Architect grove search shape"]);
+});
+
 test("after a restarted harvest turn the queue tries a fifth tree rather than repeating denied candidates", async () => {
   const f = fixture(async p => p[0] !== 8);
   const candidates = [[8,0], [8,5], [8,-5], [8,10], [12,0]];

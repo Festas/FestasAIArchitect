@@ -111,8 +111,11 @@ JS
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     match($0, /Architect schema issue [A-Za-z0-9_.]+ [a-z_]+$/) { aschema[substr($0, RSTART + 23, RLENGTH - 23)]++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ [a-z_]+$/) { aprog = substr($0, RSTART + 19, RLENGTH - 19) }
-    match($0, /Architect survival (prepare|bootstrap|occupied|unloaded|reserve|tend|clear|support|supply|place|grove|grove-access|craft|station|depot-chest)-(unreachable|claim|precondition)$/) {
+    match($0, /Architect survival (prepare|bootstrap|occupied|unloaded|reserve|tend|clear|support|supply|place|grove|grove-access|craft|station|depot-chest|quarry-tool|quarry-survey|quarry-cut)-(unreachable|sight|claim|dig|precondition)$/) {
       physical[substr($0, RSTART + 19, RLENGTH - 19)]++
+    }
+    match($0, /Architect grove search (no-logs|reserved|cooldown|shape)$/) {
+      grove[substr($0, RSTART + 23, RLENGTH - 23)]++
     }
     match($0, /Architect harvest failure \((claim|path|sight|dig|other)\)$/) {
       harvest[substr($0, RSTART + 27, RLENGTH - 28)]++
@@ -147,6 +150,7 @@ JS
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
       if (aprog != "") printf "architect_progress=%s\n", aprog
       for (c in physical) printf "architect_physical_%s=%d\n", c, physical[c]
+      for (c in grove) printf "architect_grove_search_%s=%d\n", c, grove[c]
       for (c in harvest) printf "architect_harvest_%s=%d\n", c, harvest[c]
       for (c in shortage) printf "architect_material_retry_%s=%d\n", c, shortage[c]
       if (depot_arrived || depot_unavailable) printf "architect_depot_approach_arrived=%d\narchitect_depot_approach_unavailable=%d\n", depot_arrived, depot_unavailable
