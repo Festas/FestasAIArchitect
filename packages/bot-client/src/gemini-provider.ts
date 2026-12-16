@@ -15,21 +15,25 @@ export class GeminiProvider implements LLMProvider {
   }
 
   supportsGatewayModel(model: string): boolean {
-    return this.disableThinking && (model === "gemini-2.5-flash" || model === "gemini-2.5-flash-lite");
+    return this.disableThinking && ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"].includes(model);
   }
 
   async generateText(request: LLMTextRequest): Promise<LLMTextResponse> {
     validateTextRequest(request);
     if (this.disableThinking && !this.supportsGatewayModel(request.model)) throw new Error("Unsupported Gemini model");
+    const model = this.disableThinking && request.model === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : request.model;
+    const minimalThinking = model === "gemini-3.5-flash-lite";
     const result = object(await postJson(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(request.model)}:generateContent`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       { "x-goog-api-key": this.apiKey },
       {
         systemInstruction: { parts: [{ text: request.systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: request.userMessage }] }],
         generationConfig: { maxOutputTokens: request.maxOutputTokens, temperature: 0.7,
           ...(request.responseFormat === "json" ? { responseMimeType: "application/json" } : {}),
-          ...(this.disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}) }
+          ...(this.disableThinking ? {
+            thinkingConfig: minimalThinking ? { thinkingLevel: "MINIMAL" } : { thinkingBudget: 0 }
+          } : {}) }
       },
       request.timeoutMs, providerHttpOptions({})
     ));
@@ -43,7 +47,7 @@ export class GeminiProvider implements LLMProvider {
     const total = usage?.totalTokenCount;
     if (candidate?.finishReason !== "STOP" || !Array.isArray(parts) || parts.length < 1 ||
         !tokenCount(input) || !tokenCount(output) || !tokenCount(thoughts) || !tokenCount(total) ||
-        (this.disableThinking && thoughts !== 0) ||
+        (this.disableThinking && !minimalThinking && thoughts !== 0) ||
         !Number.isSafeInteger(input + output + thoughts) || total < input + output + thoughts ||
         (usage?.cachedContentTokenCount != null && (!tokenCount(usage.cachedContentTokenCount) || usage.cachedContentTokenCount > input)) ||
         (usage?.toolUsePromptTokenCount != null && usage.toolUsePromptTokenCount !== 0)) {

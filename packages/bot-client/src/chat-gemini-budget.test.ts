@@ -15,7 +15,7 @@ const config: BotConfig = {
   dailyBudgetMicrousd: 10000, dailyTokenBudget: 10000, inputUsdPerMillion: 1, outputUsdPerMillion: 2
 };
 
-test("runtime chat disables thinking for the supported default Gemini model", { timeout: 2000 }, async t => {
+test("runtime migrates the retired Gemini Flash alias to budgeted minimal thinking", { timeout: 2000 }, async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const original = globalThis.fetch;
   const bot = new EventEmitter() as EventEmitter & Record<string, unknown>;
@@ -26,12 +26,13 @@ test("runtime chat disables thinking for the supported default Gemini model", { 
   const reply = new Promise<string>((resolve) => { replied = resolve; });
   bot.whisper = (_player: string, text: string) => replied(text);
   bot.chat = () => {};
-  globalThis.fetch = async (_url, init) => {
-    const body = JSON.parse(String(init?.body)) as { generationConfig: { thinkingConfig: { thinkingBudget: number } } };
-    assert.equal(body.generationConfig.thinkingConfig.thinkingBudget, 0);
+  globalThis.fetch = async (url, init) => {
+    assert.match(String(url), /\/gemini-3\.5-flash-lite:generateContent$/);
+    const body = JSON.parse(String(init?.body)) as { generationConfig: { thinkingConfig: { thinkingLevel: string } } };
+    assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
     return Response.json({
       candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Hallo!" }] } }],
-      usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 3, totalTokenCount: 23 }
+      usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 3, thoughtsTokenCount: 2, totalTokenCount: 25 }
     });
   };
   const stop = startBotClient(config, { createBot: () => bot as unknown as Bot });
