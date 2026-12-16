@@ -288,6 +288,8 @@ final class SnapshotService {
     private Map<String, ClaimProtectionAdapter.Status> captureClaims(
             String worldName, JsonArray columns, ClaimProtectionService.Snapshot claimSnapshot, Instant requestDeadline
     ) throws Exception {
+        int verificationLimit = config.maxChunksPerTick() * 256;
+        requireClaimVerificationLimit(columns.size(), verificationLimit);
         Instant deadline = Instant.ofEpochMilli(
                 Math.min(requestDeadline.toEpochMilli(), System.currentTimeMillis() + config.requestTimeoutMs())
         );
@@ -372,6 +374,12 @@ final class SnapshotService {
     ) {
         if (captured != confirmed) {
             throw new SnapshotException("CLAIMS_UNKNOWN", "Claim status changed during snapshot capture");
+        }
+    }
+
+    static void requireClaimVerificationLimit(int columns, int limit) {
+        if (columns > limit) {
+            throw new SnapshotException("LIMIT", "Claim verification exceeds the per-tick safety bound");
         }
     }
 

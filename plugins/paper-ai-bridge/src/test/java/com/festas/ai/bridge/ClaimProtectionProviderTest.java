@@ -114,6 +114,15 @@ public final class ClaimProtectionProviderTest {
             rejected = "CLAIMS_UNKNOWN".equals(exception.code());
         }
         check(rejected, "claim changes during snapshot capture must fail closed");
+
+        SnapshotService.requireClaimVerificationLimit(512, 512);
+        rejected = false;
+        try {
+            SnapshotService.requireClaimVerificationLimit(513, 512);
+        } catch (SnapshotService.SnapshotException exception) {
+            rejected = "LIMIT".equals(exception.code());
+        }
+        check(rejected, "claim verification must remain within its per-tick bound");
     }
 
     private static World fakeWorld() {
