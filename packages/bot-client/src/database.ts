@@ -444,12 +444,13 @@ export class BotDatabase {
     ).get(nowMs);
     if (!lease) return undefined;
     const rows = this.db.prepare(`
-      SELECT plan_json FROM executor_jobs
+      SELECT job_id, plan_json FROM executor_jobs
       WHERE state = 'executing' ORDER BY updated_at DESC LIMIT 2
-    `).all() as Array<{ plan_json: string }>;
+    `).all() as Array<{ job_id: string; plan_json: string }>;
     if (rows.length !== 1) return undefined;
     try {
-      return TestExecutorJobSchema.parse(JSON.parse(rows[0]!.plan_json));
+      const job = TestExecutorJobSchema.parse(JSON.parse(rows[0]!.plan_json));
+      return job.jobId === rows[0]!.job_id ? job : undefined;
     } catch {
       return undefined;
     }

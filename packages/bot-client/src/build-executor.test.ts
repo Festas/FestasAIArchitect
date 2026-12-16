@@ -286,6 +286,25 @@ test("fencing leases reject concurrent acquisitions and advance after expiry", (
   }
 });
 
+test("presence reads only one schema-valid job with a live executor lease", () => {
+  const database = new BotDatabase(":memory:");
+  const job = createJob();
+  const nowMs = 100;
+  try {
+    const lease = database.acquireExecutorLease("executor", nowMs, 30_000);
+    assert.ok(lease);
+    database.saveExecutorJob(job.jobId, JSON.stringify(job), job.operations.length, lease, new Date(nowMs));
+    assert.deepEqual(database.getActiveExecutorJob(nowMs), job);
+    assert.equal(database.getActiveExecutorJob(nowMs + 30_000), undefined);
+
+    const secondJob = createJob();
+    database.saveExecutorJob(secondJob.jobId, JSON.stringify(secondJob), secondJob.operations.length, lease, new Date(nowMs));
+    assert.equal(database.getActiveExecutorJob(nowMs), undefined);
+  } finally {
+    database.close();
+  }
+});
+
 test("unreachable depot and missing materials stop before any build operation", async t => {
   for (const scenario of ["unreachable", "shortage"] as const) {
     await t.test(scenario, async () => {

@@ -13,7 +13,7 @@ const SAFE_STATUS = "Ich schaue mir gerade eine Baustelle an.";
 const unsafeSurfaceNames = new Set([
   "minecraft:cactus", "minecraft:fire", "minecraft:soul_fire", "minecraft:lava",
   "minecraft:magma_block", "minecraft:campfire", "minecraft:soul_campfire",
-  "minecraft:powder_snow"
+  "minecraft:powder_snow", "minecraft:sweet_berry_bush", "minecraft:wither_rose"
 ]);
 
 const pathfinderModule = createRequire(import.meta.url)("mineflayer-pathfinder") as typeof import("mineflayer-pathfinder");
@@ -139,7 +139,7 @@ export function createMineflayerPresenceNavigation(bot: Bot): BotPresenceNavigat
         for (let y = Math.max(minY, centerY - 3); y <= Math.min(maxY, centerY + 3); y += 1) {
           const feetY = y + 1;
           if (bounds && (
-            x < bounds.min[0] || x > bounds.max[0] || feetY < bounds.min[1] || feetY > bounds.max[1] ||
+            x < bounds.min[0] || x > bounds.max[0] || y < bounds.min[1] || feetY + 1 > bounds.max[1] ||
             z < bounds.min[2] || z > bounds.max[2]
           )) continue;
 
@@ -179,7 +179,10 @@ export function createMineflayerPresenceNavigation(bot: Bot): BotPresenceNavigat
   };
 
   return {
-    isInWater: () => bot.entity?.isInWater === true,
+    isInWater: () => {
+      const entity = bot.entity;
+      return !!entity && "isInWater" in entity && entity.isInWater === true;
+    },
     async findSafeDryBlock(radius) {
       if (!bot.entity || !Number.isInteger(radius) || radius < 1 || radius > MAX_SHORE_RADIUS) return false;
       const origin = bot.entity.position;

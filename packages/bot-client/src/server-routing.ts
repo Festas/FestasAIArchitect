@@ -14,7 +14,7 @@ export function isServerRouteConfirmation(message: string, position: string, tar
   const plainMessage = message.replace(/§[0-9a-fk-or]/gi, "").trim();
   const target = targetServer.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(
-    `^(?:connecting you to|connected to|server(?: is)?\\s*[: ]+)\\s*${target}[.!…]?$`,
+    `^(?:connected to|server(?: is)?\\s*[: ]+)\\s*${target}[.!…]?$`,
     "i"
   ).test(plainMessage);
 }
@@ -46,11 +46,11 @@ export function createServerRouteController(options: ServerRouteControllerOption
     if (stopped || verified || attempts >= 2) return;
     attempts += 1;
     lastAttemptAt = Date.now();
+    awaitingConfirmation = true;
     try {
       options.sendCommand(options.command);
-      awaitingConfirmation = true;
     } catch {
-      // A command send failure is handled like a missing proxy confirmation.
+      awaitingConfirmation = false;
     }
     verificationTimer = setTimeout(() => {
       verificationTimer = undefined;

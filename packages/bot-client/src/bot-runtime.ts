@@ -74,23 +74,30 @@ export function startBotClient(
 
     let reconnectScheduled = false;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
-    let presenceNavigation: BotPresenceNavigation;
-    try {
-      presenceNavigation = (dependencies.createPresenceNavigation ?? createMineflayerPresenceNavigation)(currentBot);
-    } catch {
-      console.warn("Presence navigation is unavailable");
-      presenceNavigation = {
-        isInWater: () => false,
-        findSafeDryBlock: async () => false,
-        visitJobSite: async () => false,
-        lookAtJob: async () => {},
-        stop: () => {}
-      };
-    }
+    let presenceNavigation: BotPresenceNavigation | undefined;
+    let presenceNavigationUnavailable = false;
+    const getPresenceNavigation = (): BotPresenceNavigation | undefined => {
+      if (presenceNavigation || presenceNavigationUnavailable) return presenceNavigation;
+      try {
+        presenceNavigation = (dependencies.createPresenceNavigation ?? createMineflayerPresenceNavigation)(currentBot);
+      } catch {
+        presenceNavigationUnavailable = true;
+        console.warn("Presence navigation is unavailable");
+      }
+      return presenceNavigation;
+    };
+    const lazyNavigation: BotPresenceNavigation = {
+      isInWater: () => getPresenceNavigation()?.isInWater() ?? false,
+      findSafeDryBlock: radius => getPresenceNavigation()?.findSafeDryBlock(radius) ?? Promise.resolve(false),
+      visitJobSite: (job, maxDistance) =>
+        getPresenceNavigation()?.visitJobSite(job, maxDistance) ?? Promise.resolve(false),
+      lookAtJob: job => getPresenceNavigation()?.lookAtJob(job) ?? Promise.resolve(),
+      stop: () => presenceNavigation?.stop()
+    };
     const presence = createBotPresenceController({
       targetServer: config.targetServer,
       getActiveJob: () => db.getActiveExecutorJob(),
-      navigation: presenceNavigation,
+      navigation: lazyNavigation,
       sendStatus: (message) => currentBot.chat(message)
     });
     const routing = createServerRouteController({
