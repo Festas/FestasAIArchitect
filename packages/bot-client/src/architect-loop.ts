@@ -69,8 +69,15 @@ const MAX_SURVEYS_PER_STEP = 2;
 const MAX_BUILD_VOLUME = 262_144;
 const RETRYABLE = new Set(["TPS", "PLAYER_PRESENT", "UNLOADED", "TIMEOUT", "LIMIT", "CLAIMS_UNKNOWN"]);
 
+const claimReasons = new Map([
+  ["Physical actions disabled", "disabled-or-paused"],
+  ["Physical actions paused", "paused"],
+  ["Physical actions unavailable", "bot-or-bridge-unavailable"],
+  ["Point not authorized", "point-not-authorized"]
+]);
+
 export class SnapshotUnavailable extends Error {
-  constructor(readonly code: string) { super(`Snapshot unavailable: ${code}`); }
+  constructor(readonly code: string, readonly reason?: string) { super(`Snapshot unavailable: ${code}`); }
 }
 
 /**
@@ -345,7 +352,8 @@ export class CityArchitect {
       ...action,
       bounds: { world: this.options.world, min, max }
     });
-    if (response.status === "error") throw new SnapshotUnavailable(response.error.code);
+    if (response.status === "error") throw new SnapshotUnavailable(response.error.code,
+      response.error.code === "CLAIMS_UNKNOWN" ? claimReasons.get(response.error.message) : undefined);
     return this.options.bridge.getSnapshot(response.snapshotKey, schema);
   }
 }
