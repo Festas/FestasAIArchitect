@@ -98,6 +98,19 @@ test("the real Pathfinder walks down a two-block step but refuses a three-block 
   }
 });
 
+test("return navigation uses a proven loaded endpoint when the destination chunk is absent", async () => {
+  const f = fixture();
+  const blockAt = f.bot.blockAt;
+  f.bot.blockAt = (point, extra) => point.x >= 12 || point.x < 0 || Math.abs(point.z) > 2
+    ? null : blockAt(point, extra);
+  const checked: Position[] = [];
+  const actions = new SurvivalActions(f.bot, bounds, async position => { checked.push(position); return true; }, () => true);
+  await actions.travelToward([18,65,0]);
+  assert.deepEqual(f.bot.entity.position.floored(), new Vec3(11,65,0));
+  assert.deepEqual(checked, [[11,65,0]]);
+  assert.deepEqual(f.cuts, []);
+});
+
 test("1.21.4 registry and pathfinder harvest a natural tree and collect its drop", async () => {
   const f = fixture();
   f.tree(8, 0);
