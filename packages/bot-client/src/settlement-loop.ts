@@ -153,9 +153,7 @@ export class SettlementLoop {
       if (!charter) {
         if (!this.planner.ready()) return "deferred";
         const attempt = this.advance("founding");
-        // Expand sampling if the immediate clearing contains no accessible timber.
-        const [dx,dz] = [[0,0],[10,0],[-10,0],[0,10],[0,-10]][attempt % 5];
-        const survey = await this.reader.surveyFoundingSite(p.x + dx, p.z + dz, this.bounds.min[1], this.bounds.max[1]);
+        const survey = await this.foundingSurvey(bot, attempt);
         if (this.mode === "AUTONOMOUS_SURVIVAL" && !survey.woods.length) return "surveying";
         const founded = await inventCharter(survey, this.model, this.planner.call, this.mode === "AUTONOMOUS_SURVIVAL");
         if (!valid()) return "paused";
@@ -248,6 +246,27 @@ export class SettlementLoop {
     const last = Number(this.db.getArchitectMeta(this.key + name) ?? 0);
     this.db.setArchitectMeta(this.key + name, String(last + 1));
     return last;
+  }
+
+  private async foundingSurvey(bot: Bot, attempt: number): Promise<SiteSurvey> {
+    const here = coords(bot.entity.position);
+    const read = ([x,,z]: Position) => this.reader.surveyFoundingSite(x, z, this.bounds.min[1], this.bounds.max[1]);
+    const site = await read(here);
+    if (this.mode !== "AUTONOMOUS_SURVIVAL" || site.woods.length) return site;
+    const matching = ["oak", "spruce", "birch", "acacia", "jungle", "cherry"]
+      .map(species => bot.registry.blocksByName[`${species}_log`].id);
+    const seen = new Set<string>();
+    const candidates = bot.findBlocks({ matching, maxDistance: 40, count: 256 }).map(coords).filter(point => {
+      const [x,,z] = point;
+      const key = `${Math.floor(x / 8)},${Math.floor(z / 8)}`;
+      if (!within(this.bounds, point) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (!candidates.length) return site;
+    // Mineflayer only nominates a location. The fresh, claim-filtered Paper survey is authoritative.
+    const forest = await read(candidates[attempt % candidates.length]);
+    return { ...site, woods: forest.woods, stones: [...new Set([...site.stones, ...forest.stones])].sort() };
   }
 
   private local(): SiteSurvey {

@@ -59,12 +59,17 @@ test("founding and starter depot survive restart; a daily 429 does not suspend p
   const path = join(directory, "town.sqlite");
   let db = new BotDatabase(path);
   t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
-  const { bot } = setup();
+  const { bot, pos } = setup();
+  Object.assign(bot, {
+    registry: { blocksByName: Object.fromEntries(["oak", "spruce", "birch", "acacia", "jungle", "cherry"]
+      .map((species, id) => [`${species}_log`, { id }])) },
+    findBlocks: () => [pos(24, 65, 0)]
+  });
   let stale = false, protectedPoint = true;
   const reader: Pick<CityArchitect, "surveyFoundingSite" | "snapshot"> = {
-    async surveyFoundingSite() {
+    async surveyFoundingSite(x) {
       return { biomes: [{ name: "minecraft:forest", columns: 144 }], elevation: { min: 64, median: 64, max: 64 },
-        waterPercent: 0, woods: ["minecraft:oak_log"], stones: ["minecraft:stone"] };
+        waterPercent: 0, woods: x === 24 ? ["minecraft:oak_log"] : [], stones: ["minecraft:stone"] };
     },
     async snapshot(op, min, max, schema) {
       const columns = [], indices = [];
