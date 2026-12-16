@@ -206,6 +206,7 @@ export class SettlementLoop {
     } catch (error) {
       if (error instanceof SnapshotUnavailable) {
         console.warn(`Architect snapshot unavailable (${error.code})`);
+        if (error.reason) console.warn(`Architect claim check (${error.reason})`);
         return "bridge-unavailable";
       }
       throw error;
