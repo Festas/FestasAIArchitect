@@ -128,6 +128,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Entwürfe unter `/data/blueprints/generated/` neben der SQLite-Datenbank.
 2. `RESOURCE_AUTONOMY_MODE=AUTONOMOUS_SURVIVAL` beschafft Material in reservierten Forst- und
    Steinbruchflächen. `HYBRID_DEPOT` verwendet nach dem Starterdepot Inventar und eigene Kiste.
+   Verworfene, unbebaute Bauparzellen blockieren die Rohstoffsuche nicht; Claims werden weiterhin live geprüft.
 3. Laufende Aufträge arbeiten ungefähr alle neun Sekunden weiter. `architect_physical_*`
    zählt fehlgeschlagene Versuche nach Ausführungsphase und Fehlerklasse. `architect_progress`
    zählt die aktuell geladenen Blöcke, die mit dem Bauplan übereinstimmen.

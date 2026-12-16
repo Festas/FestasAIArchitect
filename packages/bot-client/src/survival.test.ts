@@ -282,10 +282,10 @@ test("no writes on a denied claim, occupied footprint, forbidden block, or bad r
   assert.deepEqual(actions, []);
 });
 
-test("autonomous grove excludes architect cells, persists interrupted trunks and replants matching saplings", async () => {
+test("autonomous grove excludes reserved cells and replants matching saplings on forest soil", async () => {
   const { db, actions, queue, bot, pos } = setup();
   const world = new Map<string, string>([
-    ["4,64,0", "dirt"], ["4,65,0", "oak_log"], ["4,66,0", "oak_log"], ["4,67,0", "oak_log"],
+    ["4,64,0", "podzol"], ["4,65,0", "oak_log"], ["4,66,0", "oak_log"], ["4,67,0", "oak_log"],
     ["4,68,0", "oak_leaves"], ["0,64,0", "grass_block"]
   ]);
   const items: { name: string; count: number }[] = [];
@@ -305,11 +305,10 @@ test("autonomous grove excludes architect cells, persists interrupted trunks and
     placeBlock: async () => { actions.push("plant"); world.set("4,65,0", "oak_sapling"); }
   });
   const autonomous = { ...job, mode: "AUTONOMOUS_SURVIVAL" as const };
-  const occupied = db.listArchitectCells;
   Object.assign(db, { listArchitectCells: () => [{ i: 0, j: 0, state: "pending" }] });
   assert.equal(await queue().tick(autonomous), "blocked");
   assert.equal(reserved(db, 4, 0), false);
-  db.listArchitectCells = occupied;
+  Object.assign(db, { listArchitectCells: () => [{ i: 0, j: 0, state: "skipped" }] });
   for (let y = 64; y <= 68; y++) world.set(`4,${y},8`, world.get(`4,${y},0`)!);
   Object.assign(bot, { findBlocks: () => [pos(4,65,8), pos(4,65,0)] });
   assert.equal(await new SurvivalQueue(bot, db, bounds, async p => p[2] !== 8, () => true).tick(autonomous), "pending");
