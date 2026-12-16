@@ -79,6 +79,8 @@ function validateCompose(temporarySecret) {
   assert.deepEqual(Object.keys(config.secrets ?? {}).sort(), ["gemini_api_key", "redis_bot_password"]);
   assert.equal(config.secrets.gemini_api_key.file, temporarySecret);
   assert.equal(Object.values(config.networks ?? {}).some((network) => network.external), false);
+  // Must never overlap the host game network that hosts Redis (172.18.0.0/16).
+  assert.deepEqual(config.networks.pilot.ipam.config, [{ subnet: "10.231.0.0/24" }]);
 
   const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8");
   assert.match(dockerfile, /^USER node$/m);
