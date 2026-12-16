@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import type { Bot } from "mineflayer";
 import type { Position, SnapshotBounds } from "@festas/shared";
+import { CLEARABLE } from "./project-site.js";
 
 const { goals, Movements, pathfinder } = createRequire(import.meta.url)("mineflayer-pathfinder") as typeof import("mineflayer-pathfinder");
 export const sides: Position[] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
@@ -19,6 +20,7 @@ export function inside(p: Position, bounds: SnapshotBounds) {
 }
 
 export class Unreachable extends Error {}
+export class ClaimUnavailable extends Error {}
 
 /** The pathfinder can only walk. All mutations go through an explicit live check. */
 export class SurvivalActions {
@@ -47,9 +49,9 @@ export class SurvivalActions {
     const start = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      check(this.at(p) && await Promise.race([this.allowed(p), new Promise<boolean>(resolve => {
+      if (!this.at(p) || await Promise.race([this.allowed(p), new Promise<boolean>(resolve => {
         timer = setTimeout(() => resolve(false), Math.min(5000, this.deadline - start));
-      })]) === true && Date.now() - start < 5000);
+      })]) !== true || Date.now() - start >= 5000) throw new ClaimUnavailable();
     } finally { clearTimeout(timer); }
     this.live();
     check(this.at(p) && !Object.values(this.bot.entities).some(e =>
@@ -133,11 +135,16 @@ export class SurvivalActions {
     };
     if (!visible()) {
       const candidates = [];
-      for (let dy = -5; dy <= 1; dy++) for (const side of sides) {
-        const feet = add(up(target, dy), side);
+      const passable = (point: Position) => {
+        const block = this.at(point);
+        return block && (block.name === "air" || block.boundingBox === "empty" && CLEARABLE.has(block.name));
+      };
+      for (let dy = -5; dy <= 1; dy++) for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
+        if (dx === 0 && dz === 0) continue;
+        const feet = add(target, [dx, dy, dz]);
         const eye = this.vector(feet).offset(.5, 1.6, .5);
         const toward = this.vector(p).offset(.5, .5, .5).minus(eye);
-        if (toward.norm() <= 4.2 && this.name(feet) === "air" && this.name(up(feet)) === "air" &&
+        if (toward.norm() <= 4.2 && passable(feet) && passable(up(feet)) &&
           this.at(up(feet, -1))?.boundingBox === "block" &&
           !this.bot.world.raycast(eye, toward.clone().normalize(), toward.norm() - .01, b =>
             !b.position.equals(this.vector(p)) && b.boundingBox === "block")) {

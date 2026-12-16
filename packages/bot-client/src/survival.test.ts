@@ -140,6 +140,14 @@ test("survival clears only small plants, builds bottom-up and resumes from obser
   assert.deepEqual(actions, ["dig", "place", "place"]);
 });
 
+test("survival builds on moss accepted by site planning", async () => {
+  const { blocks, actions, queue } = setup();
+  blocks.set(64, "moss_block");
+  assert.equal(await queue().tick(job), "pending");
+  assert.deepEqual(actions, ["place"]);
+  assert.equal(blocks.get(65), "oak_planks");
+});
+
 test("unreachable placements retry across restarts and only assist a permitted, stocked target once", async () => {
   const { bot, db, blocks, actions } = setup();
   bot.canSeeBlock = () => false;
