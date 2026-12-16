@@ -114,6 +114,8 @@ JS
     match($0, /Architect survival (prepare|bootstrap|occupied|unloaded|reserve|tend|clear|support|supply|place|grove|grove-access)-(unreachable|claim|precondition)$/) {
       physical[substr($0, RSTART + 19, RLENGTH - 19)]++
     }
+    /Architect depot approach arrived$/ { depot_arrived++ }
+    /Architect depot approach unavailable$/ { depot_unavailable++ }
     match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
     /Architect snapshot unavailable \([A-Z_]+\)$/ { asnap[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
@@ -139,6 +141,7 @@ JS
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
       if (aprog != "") printf "architect_progress=%s\n", aprog
       for (c in physical) printf "architect_physical_%s=%d\n", c, physical[c]
+      if (depot_arrived || depot_unavailable) printf "architect_depot_approach_arrived=%d\narchitect_depot_approach_unavailable=%d\n", depot_arrived, depot_unavailable
       if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
       for (c in asnap) printf "architect_snapshot_%s=%d\n", c, asnap[c]

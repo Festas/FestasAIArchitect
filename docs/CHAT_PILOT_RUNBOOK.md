@@ -135,6 +135,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Weicher Bewuchs darf auch am eigenen Standplatz entfernt werden; mit freien Sichtlinien und aktueller Claim-Freigabe.
    Gestützte Baupositionen mit verfügbarem Material haben Vorrang vor neuer Beschaffung.
    Nach einer unterbrochenen Forstpflege setzt der Bot den Bau fort und versucht die Pflege später erneut.
+   Beim Starterdepot versucht er höchstens drei Anläufe über begehbare Stellen der geplanten Straße.
 
 `ARCHITECT_FRONTIER=true` vergrößert den Horizont auf die aktuelle Paper-WorldBorder, sofern
 keine engeren `AI_SETTLEMENT_BOUNDS` gesetzt sind. Paper schützt mindestens 256 Blöcke um den Spawn.

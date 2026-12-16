@@ -16,7 +16,7 @@ import type { BotDatabase } from "./database.js";
 import { actionAllowed, inspectSite, siteProject, within } from "./project-site.js";
 import { reserved, SurvivalQueue } from "./survival.js";
 import { frontierRoad, inspectBuilt, signLines } from "./frontier.js";
-import { coords, SurvivalActions, up } from "./survival-actions.js";
+import { ClaimUnavailable, coords, SurvivalActions, Unreachable, up } from "./survival-actions.js";
 
 interface Planner {
   ready(): boolean;
@@ -93,13 +93,41 @@ export class SettlementLoop {
       if (work) {
         const job = PhysicalProjectSchema.parse(JSON.parse(work));
         if (job.mode !== this.mode || !job.blocks.every(b => within(this.bounds,b.position))) return "paused";
+        const distance = (a: Position, b: Position) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
+        const stances = () => job.roads.flatMap(road => {
+          const point = walker.roadStance(road);
+          return point ? [point] : [];
+        })
+          .filter(point => distance(point, coords(bot.entity.position)) <= 48);
+        const approach = async (point: Position) => {
+          try {
+            await walker.travel(point);
+            return true;
+          } catch (error) {
+            if (!(error instanceof Unreachable || error instanceof ClaimUnavailable) && valid()) throw error;
+            return false;
+          }
+        };
+        const here = coords(bot.entity.position);
+        if (!executor && job.purpose === "starter_depot" && distance(here, job.origin) > 8) {
+          const previous = Number(this.db.getArchitectMeta(this.key + "approach") ?? 0);
+          if (previous < 3) {
+            const candidates = stances().sort((a,b) => distance(a, job.origin) - distance(b, job.origin) ||
+              distance(a, here) - distance(b, here));
+            const point = candidates[previous * 3];
+            if (point) {
+              this.advance("approach");
+              const arrived = await approach(point);
+              console.info(`Architect depot approach ${arrived ? "arrived" : "unavailable"}`);
+              return arrived ? "pending" : "blocked";
+            }
+          }
+        }
         const action = async (point: Position, material: string, lines?: string[]) => {
           if (!valid()) return false;
-          const here = bot.entity.position;
-          if (Math.hypot(point[0]+.5-here.x,point[1]+.5-here.y,point[2]+.5-here.z) > 5) {
-            const near = job.roads.find(r => Math.hypot(r[0]-point[0],r[1]-point[1],r[2]-point[2]) < 5 &&
-              String(r) !== String(point));
-            if (near) await walker.travel(up(near));
+          if (distance(point, coords(bot.entity.position)) > 5) {
+            const near = stances().find(p => distance(p, point) < 5 && String(p) !== String(point));
+            if (!near || !await approach(near)) return false;
           }
           return valid() && actionAllowed(this.reader,this.bounds,point,lines ? "inscribe" : "assist",
             lines ? { material, lines } : { material });
@@ -232,6 +260,7 @@ export class SettlementLoop {
       this.db.setSettlementWork(this.key, JSON.stringify(job));
       this.db.setArchitectMeta(this.key+"cursor","0");
       this.db.setArchitectMeta(this.key+"turns","0");
+      this.db.setArchitectMeta(this.key+"approach","0");
     }
 
   private finish(job: PhysicalProject, success: boolean, score: number, stock: number, connected: boolean) {

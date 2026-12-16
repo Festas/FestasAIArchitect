@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { setImmediate } from "node:timers/promises";
 import type { Bot } from "mineflayer";
 import type { Position, SnapshotBounds } from "@festas/shared";
 import { CLEARABLE } from "./project-site.js";
@@ -85,10 +86,24 @@ export class SurvivalActions {
     m.maxDropDown = 1;
     m.scafoldingBlocks = [];
     m.placeCost = Infinity;
-    m.exclusionAreasStep.push(b => inside(coords(b.position), this.bounds) && !["water", "lava", "powder_snow"].includes(b.name) ? 0 : 100);
-    const path = bot.pathfinder.getPathTo(m, goal, 1000);
-    if (path.status !== "success" || path.path.length > 96) throw new Unreachable();
-    check(path.path.every(n => inside(coords(n), this.bounds) && !n.toBreak.length && !n.toPlace.length));
+    m.exclusionAreasStep.push(b => b.position && inside(coords(b.position), this.bounds) &&
+      !["water", "lava", "powder_snow"].includes(b.name) ? 0 : 100);
+    let found = false;
+    for (const { result } of bot.pathfinder.getPathFromTo(m, bot.entity.position, goal, {
+      timeout: 1000, tickTimeout: 20, optimizePath: false
+    })) {
+      // Pathfinder's declarations omit the intermediate status yielded at the tick deadline.
+      if (String(result.status) === "partial") {
+        await setImmediate();
+        this.live();
+        continue;
+      }
+      if (result.status !== "success" || result.path.length > 96) throw new Unreachable();
+      check(result.path.every(n => inside(coords(n), this.bounds) && !n.toBreak.length && !n.toPlace.length));
+      found = true;
+      break;
+    }
+    if (!found) throw new Unreachable();
     bot.pathfinder.setMovements(m);
     const start = Date.now();
     let watchdog: ReturnType<typeof setInterval> | undefined;
@@ -120,12 +135,25 @@ export class SurvivalActions {
 
   async travel(p: Position) { await this.stand(p); }
 
+  private passable(p: Position) {
+    const block = this.at(p);
+    return block && (block.name === "air" || block.boundingBox === "empty" && CLEARABLE.has(block.name));
+  }
+
+  private canStand(p: Position) {
+    return this.passable(p) && this.passable(up(p)) && this.at(up(p, -1))?.boundingBox === "block";
+  }
+
+  roadStance(road: Position): Position | undefined {
+    // The survey stores the position of the future road block, not the bot's feet.
+    return [road, up(road)].find(point => this.canStand(point));
+  }
+
   protected async stand(p: Position) {
     await this.permit(p);
-    check(this.name(p) === "air" && this.name(up(p)) === "air" &&
-      this.at(up(p, -1))?.boundingBox === "block");
+    if (!this.canStand(p)) throw new Unreachable();
     await this.walk(new goals.GoalBlock(...p));
-    check(String(coords(this.bot.entity.position)) === String(p));
+    if (String(coords(this.bot.entity.position)) !== String(p)) throw new Unreachable();
   }
 
   protected async reach(p: Position, target = p, clearing = false) {
@@ -146,16 +174,11 @@ export class SurvivalActions {
     };
     if (!visible()) {
       const candidates = [];
-      const passable = (point: Position) => {
-        const block = this.at(point);
-        return block && (block.name === "air" || block.boundingBox === "empty" && CLEARABLE.has(block.name));
-      };
       for (let dy = -5; dy <= 1; dy++) for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
         if (!clearing && dx === 0 && dz === 0) continue;
         const feet = add(target, [dx, dy, dz]);
         const eye = this.vector(feet).offset(.5, 1.6, .5);
-        if (eye.distanceTo(center) <= 4.2 && passable(feet) && passable(up(feet)) &&
-          this.at(up(feet, -1))?.boundingBox === "block" &&
+        if (eye.distanceTo(center) <= 4.2 && this.canStand(feet) &&
           unobstructed(eye)) {
           candidates.push(new goals.GoalBlock(...feet));
         }

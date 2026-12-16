@@ -9,9 +9,11 @@ import { SettlementLoop } from "./settlement-loop.js";
 import { actionAllowed } from "./project-site.js";
 import assert from "node:assert/strict";
 import type { Bot } from "mineflayer";
+import minecraftData from "minecraft-data";
 import type { Position } from "@festas/shared";
 import { BotDatabase } from "./database.js";
 import { SurvivalQueue, reserved } from "./survival.js";
+import { SurvivalActions } from "./survival-actions.js";
 
 const bounds = { world: "world", min: [-50, 50, -50] as Position, max: [50, 100, 50] as Position };
 const job = {
@@ -164,6 +166,41 @@ test("clearing a visible fern at the bot's feet does not require repositioning",
   assert.deepEqual(actions, []);
   assert.equal(await queue().tick(job), "pending");
   assert.deepEqual(actions, ["dig"]);
+});
+
+test("the approach to a future road stays on existing ground until the road is built", () => {
+  const { blocks, bot } = setup();
+  const walker = new SurvivalActions(bot, bounds, async () => true, () => true);
+  assert.deepEqual(walker.roadStance([0,65,0]), [0,65,0]);
+  blocks.set(65, "oak_planks");
+  assert.deepEqual(walker.roadStance([0,65,0]), [0,66,0]);
+  blocks.set(67, "stone");
+  assert.equal(walker.roadStance([0,65,0]), undefined);
+});
+
+test("survival movement resumes a partial pathfinder search before walking", async () => {
+  const { bot, pos } = setup();
+  const destination: Position = [0,65,0];
+  const steps: string[] = [];
+  Object.assign(bot, {
+    registry: minecraftData("1.21.4"),
+    pathfinder: {
+      *getPathFromTo() {
+        steps.push("partial");
+        yield { result: { status: "partial", path: [] } };
+        steps.push("success");
+        yield { result: { status: "success", path: [{ x: 0, y: 65, z: 0, toBreak: [], toPlace: [] }] } };
+      },
+      setMovements() {},
+      setGoal() {},
+      async goto() {
+        steps.push("walk");
+        Object.assign(bot.entity, { position: pos(...destination) });
+      }
+    }
+  });
+  await new SurvivalActions(bot, bounds, async () => true, () => true).travel(destination);
+  assert.deepEqual(steps, ["partial", "success", "walk"]);
 });
 
 test("unreachable placements retry across restarts and only assist a permitted, stocked target once", async () => {
