@@ -1,0 +1,63 @@
+import { strict as assert } from "node:assert";
+import { EventEmitter } from "node:events";
+import { test } from "node:test";
+import type { Bot } from "mineflayer";
+import { startBotClient } from "./bot-runtime.js";
+import type { BotConfig } from "./config.js";
+import { ChatService } from "./chat-service.js";
+import { BotDatabase } from "./database.js";
+
+const config: BotConfig = {
+  host: "localhost", port: 25565, username: "bot", auth: "offline", protocolVersion: "1.21.4",
+  authCacheDir: ".", targetServer: "survival", joinServerCommand: "/server survival",
+  switchDelayMs: 1000, switchCooldownMs: 1000, sqlitePath: ":memory:", geminiApiKey: "test-key",
+  geminiModel: "gemini-2.5-flash", priceTableVersion: "v1",
+  dailyBudgetMicrousd: 10000, dailyTokenBudget: 10000, inputUsdPerMillion: 1, outputUsdPerMillion: 2
+};
+
+test("runtime chat disables thinking for the supported default Gemini model", { timeout: 2000 }, async () => {
+  const original = globalThis.fetch;
+  const bot = new EventEmitter() as EventEmitter & Record<string, unknown>;
+  bot.username = "bot";
+  bot.players = {};
+  bot.quit = () => {};
+  let replied!: (text: string) => void;
+  const reply = new Promise<string>((resolve) => { replied = resolve; });
+  bot.whisper = (_player: string, text: string) => replied(text);
+  bot.chat = () => {};
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body)) as { generationConfig: { thinkingConfig: { thinkingBudget: number } } };
+    assert.equal(body.generationConfig.thinkingConfig.thinkingBudget, 0);
+    return Response.json({
+      candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Hallo!" }] } }],
+      usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 3, totalTokenCount: 23 }
+    });
+  };
+  const stop = startBotClient(config, { createBot: () => bot as unknown as Bot });
+  try {
+    bot.emit("whisper", "player", "Hallo");
+    assert.equal(await reply, "Hallo!");
+  } finally { await stop(); globalThis.fetch = original; }
+});
+
+test("runtime rejects unsupported Gemini models before connection", () => {
+  let connected = false;
+  assert.throws(() => startBotClient({ ...config, geminiModel: "gemini-2.5-pro" }, {
+    createBot: () => { connected = true; throw new Error("unexpected"); }
+  }), /model/i);
+  assert.equal(connected, false);
+});
+
+test("chat rejects provider output exceeding its reserved output-token cap", async () => {
+  const db = new BotDatabase(":memory:");
+  const chat = new ChatService({
+    db, provider: { async generateText() { return { text: "too many", inputTokens: 1, outputTokens: 129 }; } },
+    model: "test", priceTableVersion: "v1", dailyBudgetMicrousd: 10000,
+    dailyTokenBudget: 10000, inputUsdPerMillion: 1, outputUsdPerMillion: 1
+  });
+  let reply = "";
+  await chat.handle("player", "Player", "Hallo", (text) => { reply = text; });
+  assert.notEqual(reply, "too many");
+  assert.match(reply, /gerade nicht antworten/);
+  db.close();
+});

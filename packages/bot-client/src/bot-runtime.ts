@@ -17,8 +17,11 @@ export function startBotClient(
   config: BotConfig,
   dependencies: BotRuntimeDependencies = {}
 ): () => Promise<void> {
+  const provider = config.geminiApiKey ? new GeminiProvider(config.geminiApiKey, { disableThinking: true }) : undefined;
+  if (provider && !provider.supportsGatewayModel(config.geminiModel)) {
+    throw new Error("Unsupported Gemini chat model");
+  }
   const db = new BotDatabase(config.sqlitePath);
-  const provider = config.geminiApiKey ? new GeminiProvider(config.geminiApiKey) : undefined;
   const chat = new ChatService({
     db,
     provider,
