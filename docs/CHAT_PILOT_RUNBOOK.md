@@ -132,6 +132,12 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
 3. Laufende Aufträge arbeiten ungefähr alle neun Sekunden weiter. `architect_physical_*`
    zählt fehlgeschlagene Versuche nach Ausführungsphase und Fehlerklasse. `architect_progress`
    zählt die aktuell geladenen Blöcke, die mit dem Bauplan übereinstimmen.
+   `architect_harvest_*` zählt bei erfolgloser Holzsuche höchstens einmal je Fehlerklasse und
+   Versuch: `claim` (Freigabe nicht verfügbar), `path` (Standplatz/Pfad), `sight` (Sichtlinie),
+   `dig` (Abbau/Readback) und `other`. Die Diagnose enthält weder Positionen noch Rohfehler.
+   Die Baumprüfung ist eine Heuristik und belegt nicht die Herkunft einzelner Stämme;
+   persistent gesetztes Laub wird abgelehnt, aber natürlich aussehende Spielerbauten sind
+   nicht zuverlässig erkennbar. Diese Einschränkung verhindert eine vollständige Live-Abnahme.
    Naher natürlicher Bewuchs wird bei freier Sichtlinie und aktueller Claim-Freigabe zuerst entfernt.
    Dauerhaft gesetztes Laub bleibt unangetastet.
    Gestützte Baupositionen mit verfügbarem Material haben Vorrang vor neuer Beschaffung.

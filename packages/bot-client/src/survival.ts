@@ -5,7 +5,7 @@ import { SnapshotBoundsSchema, type Position, type SnapshotBounds } from "@festa
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
 import type { BotDatabase } from "./database.js";
 import { CLEARABLE, FOUNDATION_GROUND as ground } from "./project-site.js";
-import { add, check, ClaimUnavailable, coords, inside, sides, SurvivalActions, Unreachable, up } from "./survival-actions.js";
+import { add, check, ClaimUnavailable, coords, DigFailure, inside, SightUnavailable, sides, SurvivalActions, Unreachable, up } from "./survival-actions.js";
 
 type Job = {
   id: string; purpose: string; blocks: { position: Position; state: string }[];
@@ -572,12 +572,16 @@ export class SurvivalQueue extends SurvivalActions {
     const grove = this.state.grove;
     const match = (species: string) => !wanted || wanted === species;
     let attempts = 0;
+    const failures = new Set<"claim" | "path" | "sight" | "dig" | "other">();
+    const record = (error: unknown) => failures.add(error instanceof ClaimUnavailable ? "claim" :
+      error instanceof SightUnavailable ? "sight" : error instanceof Unreachable ? "path" :
+        error instanceof DigFailure ? "dig" : "other");
     const tryTree = async (tree: Tree) => {
       if (++attempts > 4) throw new Error("Tree search exhausted");
       try {
         await this.cut(tree);
         return true;
-      } catch { this.live(); return false; }
+      } catch (error) { this.live(); record(error); return false; }
     };
     for (const tree of grove) {
       if (!tree.planted || !match(tree.species)) continue;
@@ -604,7 +608,7 @@ export class SurvivalQueue extends SurvivalActions {
       if (!height) continue;
       const tree = { root, species, height, planted: false };
       try { await this.permit(root); }
-      catch { this.live(); if (++attempts >= 4) break; continue; }
+      catch (error) { this.live(); record(error); if (++attempts >= 4) break; continue; }
       grove.push(tree);
       this.save();
       if (await tryTree(tree)) return;
@@ -615,6 +619,7 @@ export class SurvivalQueue extends SurvivalActions {
       if (attempts >= 4 || grove.length >= 64) break;
     }
     if (attempts) this.phase = "grove-access";
+    for (const reason of failures) console.warn(`Architect harvest failure (${reason})`);
     throw new Error("No available grove");
   }
 

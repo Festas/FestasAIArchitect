@@ -1,0 +1,126 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
+import type { Bot } from "mineflayer";
+import minecraftData from "minecraft-data";
+import type { Position } from "@festas/shared";
+import type { BotDatabase } from "./database.js";
+import { SurvivalQueue } from "./survival.js";
+
+const require = createRequire(import.meta.url);
+const { Vec3 } = require("vec3");
+const { pathfinder } = require("mineflayer-pathfinder");
+const registry = minecraftData("1.21.4");
+const Block = require("prismarine-block")(registry);
+const bounds = { world: "world", min: [-20, 50, -20] as Position, max: [20, 80, 20] as Position };
+const job = { id: "harvest", purpose: "residence", mode: "AUTONOMOUS_SURVIVAL" as const,
+  blocks: [{ position: [0, 65, 0] as Position, state: "minecraft:oak_planks" }] };
+
+function fixture(allowed: (p: Position) => Promise<boolean> = async () => true) {
+  const meta = new Map<string, string>();
+  const db = { getArchitectMeta: (k: string) => meta.get(k),
+    setArchitectMeta: (k: string, v: string) => meta.set(k, v), listArchitectCells: () => [] } as unknown as BotDatabase;
+  const world = new Map<string, number>();
+  const items: { name: string; count: number }[] = [];
+  const cuts: string[] = [];
+  const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
+  const put = (x: number, y: number, z: number, name: string, state = registry.blocksByName[name].defaultState) =>
+    world.set(key(x, y, z), state);
+  const tree = (x: number, z: number, persistent = false) => {
+    for (let y = 65; y < 68; y++) put(x, y, z, "oak_log");
+    const leaf = registry.blocksByName.oak_leaves;
+    const state = Array.from({ length: leaf.maxStateId - leaf.minStateId + 1 }, (_, i) => leaf.minStateId + i)
+      .find(id => Block.fromStateId(id, 0).getProperties().persistent === persistent)!;
+    put(x, 68, z, "oak_leaves", state);
+  };
+  const bot = Object.assign(new EventEmitter(), {
+    registry, entity: { position: new Vec3(.5, 65, .5), onGround: true }, entities: {},
+    game: { gameMode: "survival" }, health: 20, inventory: { items: () => items },
+    world: { raycast: () => null }, clearControlStates() {},
+    blockAt(p: { x: number; y: number; z: number }) {
+      const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z);
+      const state = world.get(key(x, y, z)) ?? registry.blocksByName[y === 64 ? "grass_block" : "air"].defaultState;
+      const block = Block.fromStateId(state, 0);
+      block.position = new Vec3(x, y, z);
+      return block;
+    },
+    findBlocks: () => [new Vec3(8, 65, 0)],
+    canSeeBlock: () => true, canDigBlock: () => true,
+    async dig(block: { position: { x: number; y: number; z: number } }) {
+      const { x, y, z } = block.position;
+      cuts.push(key(x, y, z));
+      put(x, y, z, "air");
+      Object.assign(bot.entities, { drop: { name: "item", position: new Vec3(x + .5, 65, z + .5),
+        getDroppedItem: () => ({ name: "oak_log" }) } });
+    }
+  });
+  pathfinder(bot);
+  const finder = bot as unknown as Bot;
+  let destination: { x: number; y: number; z: number } | undefined;
+  const getPath = finder.pathfinder.getPathFromTo.bind(finder.pathfinder);
+  finder.pathfinder.getPathFromTo = function* (...args) {
+    for (const result of getPath(...args)) {
+      if (result.result.status === "success") destination = result.result.path.at(-1) ?? finder.entity.position;
+      yield result;
+    }
+  };
+  finder.pathfinder.goto = async () => {
+    assert.ok(destination);
+    finder.entity.position = new Vec3(destination.x + .5, destination.y, destination.z + .5);
+    if (Object.keys(bot.entities).length && finder.entity.position.distanceTo(new Vec3(8.5, 65, .5)) < 1) {
+      items.push({ name: "oak_log", count: 1 });
+      delete (bot.entities as Record<string, unknown>).drop;
+    }
+  };
+  return { bot: finder, tree, cuts, items, queue: () => new SurvivalQueue(finder, db, bounds, allowed, () => true) };
+}
+
+test("1.21.4 registry and pathfinder harvest a natural tree and collect its drop", async () => {
+  const f = fixture();
+  f.tree(8, 0);
+  for (let i = 0; i < 6 && !f.items.length; i++) await f.queue().tick(job);
+  assert.deepEqual(f.cuts, ["8,65,0", "8,66,0", "8,67,0"]);
+  assert.ok(f.items.some(item => item.name === "oak_log"));
+});
+
+test("1.21.4 fixture leaves denied trees and persistent foliage untouched", async () => {
+  const denied = fixture(async p => p[0] !== 8);
+  denied.tree(8, 0);
+  assert.equal(await denied.queue().tick(job), "blocked");
+  assert.deepEqual(denied.cuts, []);
+  const placed = fixture();
+  placed.tree(8, 0, true);
+  assert.equal(await placed.queue().tick(job), "blocked");
+  assert.deepEqual(placed.cuts, []);
+});
+
+test("harvest reports bounded, redacted failure categories", async () => {
+  const cases = ["claim", "claim-error", "path", "sight", "dig", "readback"] as const;
+  for (const scenario of cases) {
+    const reason = scenario === "claim-error" ? "claim" : scenario === "readback" ? "dig" : scenario;
+    const f = fixture(async () => {
+      if (scenario === "claim-error") throw new Error("private diagnostic detail");
+      return scenario !== "claim";
+    });
+    f.tree(8, 0);
+    if (scenario === "path") f.bot.pathfinder.getPathFromTo = function* () {
+      yield { result: { status: "noPath", path: [], cost: 0, time: 0, visitedNodes: 0, generatedNodes: 0 },
+        astarContext: null } as never;
+    };
+    if (scenario === "sight") {
+      f.bot.canSeeBlock = () => false;
+      f.bot.world.raycast = () => ({}) as never;
+    }
+    if (scenario === "dig") f.bot.canDigBlock = () => false;
+    if (scenario === "readback") f.bot.dig = async () => {};
+    const warnings: string[] = [];
+    const original = console.warn;
+    console.warn = (...args) => { warnings.push(args.join(" ")); };
+    try { assert.equal(await f.queue().tick(job), "blocked"); }
+    finally { console.warn = original; }
+    assert.ok(warnings.includes(`Architect harvest failure (${reason})`), warnings.join("\n"));
+    assert.ok(warnings.every(w => !w.includes("8,65,0") && !w.includes("private diagnostic detail")));
+    assert.deepEqual(f.cuts, []);
+  }
+});
