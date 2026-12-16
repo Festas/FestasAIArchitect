@@ -75,6 +75,18 @@ status_report() {
     /^AI_SETTLEMENT_BOUNDS=./ { bounds=1 }
     END { print "custom_settlement_bounds=" (bounds ? "yes" : "no") }
   '
+  # Today's UTC ledger totals (numbers only). Unsettled reservations count conservatively.
+  docker exec -i "$container" node --no-warnings - <<'JS' 2>/dev/null || echo "llm_ledger=unavailable"
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.env.SQLITE_PATH, { readOnly: true });
+const day = new Date().toISOString().slice(0, 10);
+for (const r of db.prepare(`SELECT state, COUNT(*) n,
+  SUM(CASE WHEN state='settled' THEN actual_tokens ELSE reserved_tokens END) t,
+  SUM(CASE WHEN state='settled' THEN actual_microusd ELSE reserved_microusd END) c
+  FROM llm_usage_ledger WHERE utc_day=? GROUP BY state`).all(day))
+  console.log(`llm_today_${r.state}=calls:${r.n} tokens:${r.t} microusd:${r.c}`);
+console.log(`llm_limit=tokens:${process.env.MAX_DAILY_LLM_TOKENS} usd:${process.env.MAX_DAILY_LLM_BUDGET_USD}`);
+JS
   if ! logs="$(bot_logs)"; then
     echo "Could not read the pilot container logs" >&2
     return 1
@@ -97,6 +109,7 @@ status_report() {
     /Architect step (failed|partial)$/ { afail++ }
     /Architect step bridge-unavailable$/ { abridge++ }
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
+    match($0, /Architect progress [0-9]+\/[0-9]+ [a-z_]+$/) { aprog = substr($0, RSTART + 18, RLENGTH - 18) }
     match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
     /Architect snapshot unavailable \([A-Z_]+\)$/ { asnap[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
@@ -120,6 +133,7 @@ status_report() {
       printf "architect_built=%d\narchitect_idle=%d\narchitect_deferred=%d\narchitect_failed=%d\narchitect_bridge_unavailable=%d\n", abuilt, aidle, adefer, afail, abridge
       for (c in acode) printf "architect_code_%s=%d\n", c, acode[c]
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
+      if (aprog != "") printf "architect_progress=%s\n", aprog
       if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
       for (c in asnap) printf "architect_snapshot_%s=%d\n", c, asnap[c]
@@ -176,7 +190,10 @@ case "$action" in
     trap 'rm -f "$cfg/pilot.env.next"' EXIT
     if [[ -e "$cfg/pilot.env" ]]; then
       test -s "$cfg/pilot.env" || { echo "Existing pilot.env is empty"; exit 2; }
-      awk -F= 'NR==FNR { key=$1; sub(/^[ \t]*(export[ \t]+)?/, "", key); sub(/[ \t]+$/, "", key); seen[key]=1; print; next }
+      # Values that were only ever seeded by an older release are replaced by the current default.
+      awk -F= 'NR==FNR { key=$1; sub(/^[ \t]*(export[ \t]+)?/, "", key); sub(/[ \t]+$/, "", key)
+          if (key == "MAX_DAILY_LLM_TOKENS" && $2 == "20000") { print "legacy_default_migrated=" key > "/dev/stderr"; next }
+          seen[key]=1; print; next }
         /^[A-Z0-9_]+=/ && !($1 in seen) { print }' \
         "$cfg/pilot.env" "$release/deploy/chat-pilot.env" > "$env_file"
     else

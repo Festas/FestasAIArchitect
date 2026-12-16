@@ -37,6 +37,7 @@ export class SettlementLoop {
   private nextSurvey = 0;
   private readonly frontier: boolean;
   private lastPublication = 0;
+  private placed = -1;
 
   constructor(private readonly db: BotDatabase, private readonly reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite">, cfg: ArchitectConfig,
     path: string, private readonly model: string, private readonly planner: Planner,
@@ -111,6 +112,13 @@ export class SettlementLoop {
           return "partial";
         }
         const result = await queue.tick(job);
+        const placed = job.blocks.filter(({ position: [x,y,z], state }) =>
+          bot.blockAt?.(bot.entity.position.offset(x-bot.entity.position.x,y-bot.entity.position.y,z-bot.entity.position.z))
+            ?.name === state.slice("minecraft:".length)).length;
+        if (placed !== this.placed) {
+          this.placed = placed;
+          console.info(`Architect progress ${placed}/${job.blocks.length} ${job.purpose.replace(/[^a-z_]/g, "_")}`);
+        }
         if (result !== "completed" || !valid()) return result;
         const site = await inspectSite(this.reader, this.bounds, job.i, job.j, this.local(), true);
         const { success, retry } = inspectBuilt(job,site.land);
