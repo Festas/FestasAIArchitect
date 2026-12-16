@@ -133,6 +133,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Eine einblockige natürliche Böschung am Stammfuß ist zulässig; sie wird nicht abgebaut. Gesetztes Nachbarlaub und Mauern schließen den Stamm weiterhin aus.
    `architect_grove_search_*` unterscheidet leere Holzsuchen von abgelehnten Kandidaten (Reservierung, Abklingzeit oder Baumform); mehrere Gründe pro Suchlauf sind möglich.
    `architect_physical_quarry-*` zeigt, ob der Steinbruch an Werkzeug, Parzellensuche oder Abbau scheitert.
+   `architect_physical_craft-*` unterscheidet Zugang, Rezept, Interaktion und bestätigte Ausgabe. Die gespeicherten Ressourcen-Zähler und Werkbank-/Lager-Flags kommen schreibgeschützt aus SQLite und enthalten keine Koordinaten.
 3. Laufende Aufträge arbeiten ungefähr alle neun Sekunden weiter. `architect_physical_*`
    zählt fehlgeschlagene Versuche nach Ausführungsphase und Fehlerklasse. `architect_progress`
    zählt die aktuell geladenen Blöcke, die mit dem Bauplan übereinstimmen.

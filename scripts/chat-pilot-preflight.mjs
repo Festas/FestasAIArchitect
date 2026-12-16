@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -95,11 +96,19 @@ function validateRemoteStatus(home) {
   mkdirSync(bin);
   mkdirSync(release, { recursive: true });
   writeFileSync(join(release, "docker-compose.chat-pilot.yml"), "");
+  const database = join(home, "status.sqlite");
+  const db = new DatabaseSync(database);
+  db.exec("CREATE TABLE architect_meta (key TEXT, value TEXT)");
+  db.prepare("INSERT INTO architect_meta VALUES (?, ?)").run("survival:v1", JSON.stringify({
+    grove: [{ root: [918281, 65, 918281] }], quarries: [{ cursor: 3 }], crafting_table: [918281, 65, 918281]
+  }));
+  db.close();
   writeFileSync(join(bin, "docker"), `#!/usr/bin/env bash
 case " $* " in
   " info "|" compose version ") exit 0 ;;
   *" ps -a -q bot ") echo pilot-container ;;
   " inspect "*) echo "exited exit=0" ;;
+  " exec -i pilot-container node --no-warnings - ") node --no-warnings - ;;
   *" logs "*)
     cat <<'LOGS'
 bot-1 | Visit https://www.microsoft.com/link and enter code FIXTURE-CODE
@@ -115,7 +124,7 @@ LOGS
 esac
 `, { mode: 0o700 });
   const { stdout } = run("bash", ["scripts/chat-pilot-remote.sh", "status"], {
-    env: { ...safeEnv, HOME: home, PATH: `${bin}:${safeEnv.PATH}` }
+    env: { ...safeEnv, HOME: home, SQLITE_PATH: database, PATH: `${bin}:${safeEnv.PATH}` }
   });
   assert.match(stdout, /^bot_state=exited exit=0$/m);
   assert.match(stdout, /^microsoft_login_prompts=1$/m);
@@ -125,7 +134,10 @@ esac
   assert.match(stdout, /^microsoft_auth_errors=2$/m);
   assert.match(stdout, /^microsoft_oauth_error_expired_token=1$/m);
   assert.match(stdout, /^xbox_xerr_2148916233=1$/m);
-  assert.doesNotMatch(stdout, /FIXTURE-|fixture[.]invalid|microsoft[.]com/);
+  assert.match(stdout, /^architect_grove_registered=1$/m);
+  assert.match(stdout, /^architect_quarry_steps=3$/m);
+  assert.match(stdout, /^architect_workbench_saved=1$/m);
+  assert.doesNotMatch(stdout, /FIXTURE-|fixture[.]invalid|microsoft[.]com|918281/);
 }
 
 function validateRemoteDeploy(home) {

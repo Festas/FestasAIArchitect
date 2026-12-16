@@ -199,12 +199,7 @@ export class SurvivalQueue extends SurvivalActions {
       }
       if (job.purpose === "starter_depot" && !this.state.chest && !skipped.has("bootstrap")) {
         const stock = this.inventory();
-        const table = this.state.crafting_table && this.name(this.state.crafting_table);
-        if (table && table !== "crafting_table") {
-          delete this.state.crafting_table;
-          this.save();
-        }
-        const preparing = !this.state.crafting_table || !this.tool("axe") || !this.tool("pickaxe") || !stock.chest;
+        const preparing = !this.tablePosition() || !this.tool("axe") || !this.tool("pickaxe") || !stock.chest;
         const chestSite = stock.chest ? this.depotSite(targets) : undefined;
         if (preparing || chestSite || !remaining.length) {
           return await this.attempt("bootstrap", async () => {
@@ -416,6 +411,17 @@ export class SurvivalQueue extends SurvivalActions {
     } finally { await chest.close(); }
   }
 
+  private tablePosition() {
+    const position = this.state.crafting_table;
+    const block = position && this.at(position);
+    if (block && block.name !== "crafting_table") {
+      delete this.state.crafting_table;
+      this.save();
+      return;
+    }
+    return position;
+  }
+
   private async supply(item: string, quantity = 1): Promise<void> {
     const inventory = this.inventory();
     const depot = this.state.chest;
@@ -428,19 +434,23 @@ export class SurvivalQueue extends SurvivalActions {
       return;
     }
     if (step) {
-      this.phase = "craft";
-      if (step.table && !this.state.crafting_table) return this.station("crafting_table");
-      const table = step.table ? await this.reach(this.state.crafting_table!) : undefined;
+      this.phase = "craft-access";
+      const position = step.table ? this.tablePosition() : undefined;
+      if (step.table && !position) return this.station("crafting_table");
+      const table = position ? await this.reach(position) : undefined;
       if (table) check(table.name === "crafting_table");
       else await this.permit(coords(this.bot.entity.position));
+      this.phase = "craft-recipe";
       const id = this.bot.registry.itemsByName[step.item]?.id;
       check(id !== undefined);
       const recipe = this.bot.recipesFor(id, null, step.count, table ?? null).find(r =>
         r.requiresTable === step.table && r.result.count * step.batches === step.count &&
         r.delta.filter(d => d.count < 0).every(d => step.ingredients[this.bot.registry.items[d.id].name] === -d.count * step.batches));
       check(recipe);
+      this.phase = "craft-interaction";
       await this.interaction(() => this.bot.craft(recipe, step.batches, table));
       this.live();
+      this.phase = "craft-result";
       check(this.inventory()[step.item] >= (inventory[step.item] ?? 0) + step.count);
       return;
     }
