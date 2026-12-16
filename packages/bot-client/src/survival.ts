@@ -33,6 +33,7 @@ const wood = /^(oak|spruce|birch|acacia|jungle|cherry|dark_oak|pale_oak|mangrove
 const rock = new Set(["cobblestone", "stone", "stone_bricks", "cobbled_deepslate", "deepslate", "granite",
   "diorite", "andesite", "sandstone", "red_sandstone", "tuff", "calcite"]);
 const mineable = new Set(["grass_block", "dirt", "stone", "granite", "diorite", "andesite", "tuff", "coal_ore"]);
+const saplingSoils = new Set(["grass_block", "dirt", "coarse_dirt", "rooted_dirt", "podzol", "moss_block"]);
 const plants: ReadonlySet<string> = CLEARABLE;
 const cube = (name: string) => wood.test(name) || rock.has(name) || name === "dirt";
 const material = (name: string) => cube(name) || name === "torch" || name === "lantern";
@@ -158,7 +159,7 @@ export class SurvivalQueue extends SurvivalActions {
       const saved: Watch | null = JSON.parse(this.db.getArchitectMeta(WATCH) ?? "null");
       this.watch = saved?.job === job.id ? saved : { job: job.id, skipped: [] };
       const skipped = new Set(this.watch.skipped);
-      this.cells = this.db.listArchitectCells().map(({ i, j }) => cellOrigin(i, j));
+      this.cells = this.db.listArchitectCells().filter(c => c.state !== "skipped").map(({ i, j }) => cellOrigin(i, j));
       const targets = new Map<string, string>();
       const remaining: { p: Position; item: string; current: string }[] = [];
       let conflict: { key: string; phase: "occupied" | "unloaded" } | undefined;
@@ -539,7 +540,7 @@ export class SurvivalQueue extends SurvivalActions {
   }
 
   private naturalTree(root: Position, species: string) {
-    if (!["grass_block", "dirt"].includes(this.name(up(root, -1)) ?? "")) return;
+    if (!saplingSoils.has(this.name(up(root, -1)) ?? "")) return;
     let height = 0;
     while (height < 6 && this.name(up(root, height)) === `${species}_log`) {
       const p = up(root, height);
@@ -559,6 +560,7 @@ export class SurvivalQueue extends SurvivalActions {
   }
 
   private async harvest(wanted?: string) {
+    this.phase = "grove";
     const grove = this.state.grove;
     const match = (species: string) => !wanted || wanted === species;
     let attempts = 0;
@@ -585,7 +587,7 @@ export class SurvivalQueue extends SurvivalActions {
     const names = ["oak", "birch", "spruce", "cherry", "acacia", "jungle"].filter(match);
     const matching = names.flatMap(n => this.bot.registry.blocksByName[`${n}_log`]?.id ?? []);
     check(matching.length);
-    for (const point of this.bot.findBlocks({ matching, maxDistance: 40, count: 256 })) {
+    for (const point of this.bot.findBlocks({ matching, maxDistance: 40, count: 1024 })) {
       const root = coords(point);
       if (!this.available(root, 3)) continue;
       const species = this.name(root)?.replace(/_log$/, "");
@@ -604,7 +606,7 @@ export class SurvivalQueue extends SurvivalActions {
       }
       if (attempts >= 4 || grove.length >= 64) break;
     }
-    this.phase = "grove";
+    if (attempts) this.phase = "grove-access";
     throw new Error("No available grove");
   }
 
@@ -667,7 +669,7 @@ export class SurvivalQueue extends SurvivalActions {
       if (task.retryAt && Date.now() < task.retryAt) return false;
       task.retryAt = Date.now() + 60_000;
       this.save();
-      check(["dirt", "grass_block"].includes(this.name(up(root, -1)) ?? ""));
+      check(saplingSoils.has(this.name(up(root, -1)) ?? ""));
       await this.place(root, seed, up(root, -1));
       done();
       return true;
