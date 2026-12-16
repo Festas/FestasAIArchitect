@@ -125,6 +125,7 @@ export class CityArchitect {
 
   private async runStep(botX: number, botZ: number): Promise<StepOutcome> {
     const botCell: [number, number] = [Math.round(botX / CELL_SIZE), Math.round(botZ / CELL_SIZE)];
+    this.log(`Architect bot cell ${botCell[0]},${botCell[1]}${this.inZone(botCell[0], botCell[1]) ? "" : " outside zone"}`);
     const center = this.center();
     if (!center) return this.foundCity(botCell);
     const candidates = this.candidates(center, botCell);
