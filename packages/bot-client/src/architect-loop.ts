@@ -207,6 +207,7 @@ export class CityArchitect {
       survey = await this.survey(x0, z0);
     } catch (error) {
       if (error instanceof SnapshotUnavailable) {
+        this.log(`Architect snapshot unavailable (${error.code})`);
         if (error.code === "UNLOADED") return "not-loaded";
         if (error.code === "BOUNDS") {
           this.record(i, j, { state: "skipped", label: "bounds" });
