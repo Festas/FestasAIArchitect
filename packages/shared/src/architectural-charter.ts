@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { blockNameSchema } from "./blueprints.js";
+import { blockNameSchema, positionSchema } from "./blueprints.js";
 
 export const SettlementEraSchema = z.enum(["PIONEER_CAMP", "EARLY_VILLAGE", "GROWING_TOWN", "MATURE_CITY"]);
 export type SettlementEra = z.infer<typeof SettlementEraSchema>;
@@ -35,3 +35,16 @@ export const ArchitecturalCharterSchema = z.strictObject({
 });
 
 export type ArchitecturalCharter = z.infer<typeof ArchitecturalCharterSchema>;
+
+export const PhysicalProjectSchema = z.strictObject({
+  version: z.literal(1),
+  id: z.uuid(),
+  mode: z.enum(["HYBRID_DEPOT", "AUTONOMOUS_SURVIVAL"]),
+  schematic: z.string().regex(/^[a-z0-9_-]{1,128}$/),
+  purpose: z.string().min(1).max(128),
+  i: z.int(), j: z.int(),
+  origin: positionSchema,
+  blocks: z.array(z.strictObject({ position: positionSchema, state: blockNameSchema })).min(1).max(4096),
+  roads: z.array(positionSchema).min(1).max(100)
+});
+export type PhysicalProject = z.infer<typeof PhysicalProjectSchema>;

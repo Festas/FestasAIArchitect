@@ -72,16 +72,17 @@ Der Executor benutzt Mineflayer/Pathfinder und normale Survival-Spielerinterakti
 
 ## Verifier-Pipeline
 
-Die optionale Gründungsvorschau (`ARCHITECT_CHARTER_PREVIEW=true`) ersetzt in ihrer Bot-Instanz den
-produktiven Raster-Bauzyklus durch einen lesenden Site-Survey. Eine maximal 12×12 Blöcke breite
+Der aktive `SettlementLoop` beginnt bei fehlender Siedlung mit einem Site-Survey. Eine maximal 12×12 Blöcke breite
 Stichprobe am Bot-Standort liefert Biome, Höhenprofil, Wasseranteil sowie beobachtete oberflächennahe
 Holz- und Steinarten. Nur Aggregate ohne Koordinaten gehen an System 2. Der gemeinsame Budget-Ledger
 begrenzt auch diesen Aufruf; das Charter liefert Formparameter und Materialhierarchien statt
 Voxelkoordinaten. Es wird in SQLite gespeichert und steht dem Chat als beschreibender Kontext zur Verfügung.
-Die Vorschau erzeugt keine Bauaufträge und lässt die Deployment-Defaults unverändert.
-
-Epochen-Aufstieg, Katalogauswahl, Werkbankrezepte und Steinbruch-Terrassen sind separat testbare
-Planungsfunktionen. Sie sind noch nicht mit einer laufenden Auftrags- oder Ressourcen-Queue verbunden.
+Der Planer wählt benachbarte Parzellen, Geländeviertel und Bauzwecke anhand des Siedlungsstands.
+Vor der Synthese prüft er Katalogqualität und Abstand. Aus einem begrenzten `BuildingRecipe` entstehen
+lokal ein statisch geprüfter Sponge-v2-Bauplan und ein standortbezogener Auftrag mit Fundament,
+Dachzugang, Straßen und Leuchte. Die Survival-Queue vergleicht den Auftrag bei jedem Schritt mit
+der Welt. Nach dem Bau bewertet sie fünf orthografische Materialansichten aus dem Volumen-Snapshot;
+das ist kein Screenshot und keine Bewertung durch ein Vision-LLM.
 
 Meilenstein 3a liefert ausschließlich lokale Blueprint-Daten und berechnet eine Platzierreihenfolge relativ zu explizit übergebenen Trägerblöcken. Die Kompatibilitätsprüfung verwendet die statische Java-1.21.4-Registry, keine Live-Übersetzung. Ein `BuildSequence`-Resultat bescheinigt weder Erreichbarkeit noch Claims, aktuelle Weltzustände, konkrete Survival-Interaktionen oder Paper-/ViaBackwards-Kompatibilität.
 

@@ -30,11 +30,12 @@ Exponential Backoff mit Jitter und Obergrenze für Reconnects; Bounded Queues, D
 
 ## Harte Kosten- und Ratenlimits
 
-Die Gründungsvorschau reserviert einen Versuch über SQLite mindestens 20 Minuten im Voraus
+Gründung und Rezeptentwurf reservieren gemeinsam über SQLite mindestens 20 Minuten Abstand
 (`PLANNER_INTERVAL_MINUTES`). Bei HTTP 429 wird ein bekannter `PerDay`-Quota-Identifier als
 Tageslimit behandelt (24 Stunden Pause); andere 429 respektieren `Retry-After` und den konfigurierten
-Mindestabstand. Provider-Fehlerdetails werden nicht geloggt. Dieser Cooldown ist für die Vorschau
-implementiert, nicht für eine physische Ressourcen-Queue.
+Mindestabstand. Provider-Fehlerdetails werden nicht geloggt. Die Provider-Sperre gilt auch für Chat.
+Bereits persistierte Survival-Aufträge laufen unabhängig davon mit Lease und `action_claim` weiter.
+Der Bot handelt als Spieler ohne OP. Diese Aktionen sind nicht im `build.apply`-Undo-Journal.
 
 Alle Provider-Aufrufe müssen über ein gemeinsames Gateway und atomare SQLite-Reservierung laufen. `MAX_DAILY_LLM_BUDGET_USD` und `MAX_DAILY_LLM_TOKENS` gelten insgesamt für Chat, Planung, Vision und Retries; UTC-Tag. Beispielwerte in `.env.example` sind Obergrenzen, keine Zusicherung tatsächlicher Rechnungen. Zusätzlich standardmäßig max. 30 Chat-Aufrufe/Minute global und 3/Minute pro Spieler, 1 Planung/20 Minuten, 2 Vision-Läufe pro Projekt plus initiale Prüfung, 2 Repair-Iterationen pro Ursprungsprojekt. Eingabe-/Ausgabetoken und Bildanzahl/-größe je Anfrage begrenzen; Timeouts und Retries zählen ebenfalls.
 

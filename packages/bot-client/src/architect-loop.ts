@@ -100,19 +100,21 @@ export class CityArchitect {
     return this.site;
   }
 
-  async surveyFoundingSite(x: number, z: number): Promise<SiteSurvey> {
+  async surveyFoundingSite(x: number, z: number, minY = -64, maxY = 319): Promise<SiteSurvey> {
     const { minX, maxX, minZ, maxZ } = this.options.zone;
     if (!Number.isFinite(x) || !Number.isFinite(z) || Math.floor(x) < minX || x >= maxX + 1 ||
         Math.floor(z) < minZ || z >= maxZ + 1) throw new Error("Founding site is outside the configured zone");
-    const min: [number, number, number] = [Math.max(minX, Math.floor(x) - 5), -64, Math.max(minZ, Math.floor(z) - 5)];
-    const max: [number, number, number] = [Math.min(maxX, min[0] + 11), 319, Math.min(maxZ, min[2] + 11)];
+    const min: [number, number, number] = [Math.max(minX, Math.floor(x) - 5), minY, Math.max(minZ, Math.floor(z) - 5)];
+    const max: [number, number, number] = [Math.min(maxX, min[0] + 11), maxY, Math.min(maxZ, min[2] + 11)];
     const terrain = await this.snapshot("terrain", min, max, TerrainSnapshotSchema);
     const volume = await this.snapshot("volume", min, max, VolumeSnapshotSchema);
     const bounds = JSON.stringify({ world: this.options.world, min, max });
     const matches = (snapshot: typeof terrain | typeof volume) => JSON.stringify({
       world: snapshot.bounds.world, min: snapshot.bounds.min, max: snapshot.bounds.max
     }) === bounds;
-    if (!matches(terrain) || !matches(volume) || terrain.claimRevision !== volume.claimRevision) {
+    const now = Date.now();
+    if (![terrain, volume].every(s => matches(s) && Date.parse(s.capturedAt) <= now &&
+        Date.parse(s.capturedAt) >= now - 5_000) || terrain.claimRevision !== volume.claimRevision) {
       throw new Error("Founding snapshots do not agree");
     }
     const materials = new Set<string>();
@@ -328,8 +330,8 @@ export class CityArchitect {
     return surveyCell(x0, z0, terrain.columns, volume);
   }
 
-  private async snapshot<T>(
-    operation: "terrain" | "volume",
+  async snapshot<T>(
+    operation: "terrain" | "volume" | "action_claim",
     min: [number, number, number],
     max: [number, number, number],
     schema: { parse(input: unknown): T }

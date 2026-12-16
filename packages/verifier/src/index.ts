@@ -17,6 +17,8 @@ import {
   type VolumeSnapshot,
 } from "@festas/shared";
 
+export { checkRecipe, visionScore } from "./recipe.js";
+
 const uuid = z.uuid();
 const timestamp = z.iso.datetime({ offset: true });
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);

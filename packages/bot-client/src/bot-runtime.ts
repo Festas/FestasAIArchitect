@@ -8,7 +8,8 @@ import { createServerRouteController } from "./server-routing.js";
 import { RedisBridgeClient } from "@festas/shared";
 import { CityArchitect, type ArchitectBridge } from "./architect-loop.js";
 import { RespClient } from "./architect-resp.js";
-import { createCharterPreview } from "./charter-preview.js";
+import { plannerProvider, quotaLimited } from "./architect-provider.js";
+import { SettlementLoop } from "./settlement-loop.js";
 import {
   createBotPresenceController,
   createMineflayerPresenceNavigation,
@@ -28,12 +29,13 @@ export function startBotClient(
   config: BotConfig,
   dependencies: BotRuntimeDependencies = {}
 ): () => Promise<void> {
-  const provider = config.geminiApiKey ? new GeminiProvider(config.geminiApiKey, { disableThinking: true }) : undefined;
-  if (provider && !provider.supportsGatewayModel(config.geminiModel)) {
+  const gemini = config.geminiApiKey ? new GeminiProvider(config.geminiApiKey, { disableThinking: true }) : undefined;
+  if (gemini && !gemini.supportsGatewayModel(config.geminiModel)) {
     throw new Error("Unsupported Gemini chat model");
   }
-  if (config.architect?.charterPreview && !provider) throw new Error("Charter preview requires a Gemini provider");
+  if (config.architect && !gemini) throw new Error("Architect requires a Gemini provider");
   const db = new BotDatabase(config.sqlitePath);
+  const provider = gemini && quotaLimited(db, gemini);
   const chat = new ChatService({
     db,
     provider,
@@ -43,7 +45,8 @@ export function startBotClient(
     dailyTokenBudget: config.dailyTokenBudget,
     inputUsdPerMillion: config.inputUsdPerMillion,
     outputUsdPerMillion: config.outputUsdPerMillion,
-    settlementSummary: () => charterPreview?.summary()
+    settlementSummary: () => settlement?.summary(),
+    positiveFeedback: player => settlement?.feedback(player)
   });
 
   const architectConfig = config.architect;
@@ -71,11 +74,11 @@ export function startBotClient(
     },
     announce: message => { try { bot?.chat(message); } catch { /* Announcements are best-effort. */ } }
   }) : undefined;
-  const charterPreview = architect && architectConfig?.charterPreview && provider
-    ? createCharterPreview(config, architectConfig, db, architect, provider, architectConfig.charterPreview.intervalMs)
+  const settlement = architect && architectConfig && provider
+    ? new SettlementLoop(db, architect, architectConfig, config.sqlitePath, config.geminiModel,
+      plannerProvider(config, db, provider, architectConfig.plannerIntervalMs))
     : undefined;
-  if (charterPreview) console.info("Architect read-only charter preview enabled");
-  else if (architect) console.info("Architect autonomous building enabled");
+  if (settlement) console.info("Architect autonomous settlement enabled");
 
   let bot: Bot | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -149,7 +152,7 @@ export function startBotClient(
       sendCommand: (command) => currentBot.chat(command),
       onConfirmed: () => {
         console.info(`Proxy routing confirmed for target ${config.targetServer}`);
-        presence.start();
+        if (!settlement) presence.start();
         scheduleArchitect(10_000);
       },
       onUnconfirmed: () => console.warn(`Proxy routing was not confirmed for target ${config.targetServer}`)
@@ -164,7 +167,7 @@ export function startBotClient(
     };
     let architectTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleArchitect = (delayMs: number): void => {
-      if (!architect || !architectConfig || stopping || reconnectScheduled) return;
+      if (!settlement || !architectConfig || stopping || reconnectScheduled) return;
       if (architectTimer) clearTimeout(architectTimer);
       architectTimer = setTimeout(() => {
         architectTimer = undefined;
@@ -177,13 +180,12 @@ export function startBotClient(
           scheduleArchitect(architectConfig.intervalMs);
           return;
         }
-        activeArchitectTask = (charterPreview
-          ? charterPreview.step(position.x, position.z)
-          : architect.step(position.x, position.z).then(outcome => console.info(`Architect step ${outcome}`)))
+        activeArchitectTask = settlement.step(currentBot, () => !stopping && !reconnectScheduled && bot === currentBot)
+          .then(outcome => console.info(`Architect step ${outcome}`))
           .catch(() => console.warn("Architect step failed"))
           .finally(() => {
             activeArchitectTask = undefined;
-            scheduleArchitect(architectConfig.intervalMs);
+            scheduleArchitect(settlement.hasJob() ? 5_000 : architectConfig.intervalMs);
           });
       }, delayMs);
     };
@@ -209,7 +211,7 @@ export function startBotClient(
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         const position = currentBot.entity?.position;
-        if (position) {
+        if (position && !settlement?.hasJob()) {
           const nearby = Object.values(currentBot.players)
             .filter((player) => player.username.toLowerCase() !== config.username.toLowerCase() && player.entity)
             .filter((player) => {
@@ -264,7 +266,7 @@ export function startBotClient(
     currentBot.on("respawn", () => {
       if (stopping || reconnectScheduled) return;
       routing.onRespawn();
-      presence.onRespawn();
+      if (!settlement) presence.onRespawn();
     });
 
     currentBot.on("messagestr", (message, position) => routing.onMessage(message, position));

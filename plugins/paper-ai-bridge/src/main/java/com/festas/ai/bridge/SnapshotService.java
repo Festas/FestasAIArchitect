@@ -72,7 +72,9 @@ final class SnapshotService {
                 || chunks > config.maxChunksPerRequest() || terrainColumns > 65_536) {
             throw new SnapshotException("LIMIT", "Requested snapshot exceeds configured size limits");
         }
-        if (!operation.equals("terrain") && !operation.equals("volume") && !operation.equals("claims")) {
+        boolean point = operation.equals("action_claim");
+        if (point && blocks != 1) throw new SnapshotException("LIMIT", "An action claim requires one position");
+        if (!point && !operation.equals("terrain") && !operation.equals("volume") && !operation.equals("claims")) {
             throw new SnapshotException("INTERNAL", "Unsupported bridge operation");
         }
         Instant deadline = Instant.parse(requiredString(request, "deadline"));
@@ -82,7 +84,7 @@ final class SnapshotService {
         String snapshotId = UUID.randomUUID().toString();
         JsonObject snapshot = operation.equals("volume")
                 ? volumeSnapshot(worldName, min, max, captured, snapshotId, deadline)
-                : terrainSnapshot(worldName, min, max, captured, snapshotId, deadline);
+                : terrainSnapshot(worldName, min, max, captured, snapshotId, deadline, point);
         return snapshot;
     }
 
@@ -173,7 +175,7 @@ final class SnapshotService {
     }
 
     private JsonObject terrainSnapshot(
-            String worldName, int[] min, int[] max, CaptureData captured, String snapshotId, Instant deadline
+            String worldName, int[] min, int[] max, CaptureData captured, String snapshotId, Instant deadline, boolean point
     ) throws Exception {
         JsonArray columns = new JsonArray();
         Map<String, Integer> surfaceHeights = new HashMap<>();
@@ -190,7 +192,7 @@ final class SnapshotService {
                     if (waterY == Integer.MIN_VALUE && (material == Material.WATER || material == Material.BUBBLE_COLUMN)) {
                         waterY = y;
                     }
-                    if (material.isSolid()) {
+                    if (point || material.isSolid()) {
                         surfaceY = y;
                         break;
                     }

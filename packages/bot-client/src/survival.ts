@@ -1,0 +1,494 @@
+import type { Bot } from "mineflayer";
+import { planCrafting } from "@festas/city-planner";
+import { planQuarryTerraces } from "@festas/verifier";
+import { SnapshotBoundsSchema, type Position, type SnapshotBounds } from "@festas/shared";
+import { CELL_SIZE, cellOrigin } from "./architect-city.js";
+import type { BotDatabase } from "./database.js";
+import { add, check, coords, inside, sides, SurvivalActions, up } from "./survival-actions.js";
+
+type Job = {
+  id: string; purpose: string; blocks: { position: Position; state: string }[];
+  mode: "HYBRID_DEPOT" | "AUTONOMOUS_SURVIVAL";
+};
+type Result = "pending" | "completed" | "blocked";
+type Tree = { root: Position; species: string; height: number; planted: boolean };
+type Quarry = { parcel: SnapshotBounds; cursor: number; digging?: string };
+type Resources = {
+  bounds: SnapshotBounds;
+  grove: Tree[];
+  quarries: Quarry[];
+  crafting_table?: Position;
+  furnace?: Position;
+  chest?: Position;
+  stored: Record<string, number>;
+};
+const KEY = "survival:v1";
+const wood = /^(oak|spruce|birch|acacia|jungle|cherry|dark_oak|pale_oak|mangrove)_(log|planks)$/;
+const rock = new Set(["cobblestone", "stone", "stone_bricks", "cobbled_deepslate", "deepslate", "granite",
+  "diorite", "andesite", "sandstone", "red_sandstone", "tuff", "calcite"]);
+const mineable = new Set(["grass_block", "dirt", "stone", "granite", "diorite", "andesite", "tuff", "coal_ore"]);
+const ground = new Set(["grass_block", "dirt", "coarse_dirt", "podzol", "stone", "andesite", "granite", "diorite", "sand", "gravel"]);
+const plants = new Set(["short_grass", "fern", "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet",
+  "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy", "cornflower", "lily_of_the_valley"]);
+const cube = (name: string) => wood.test(name) || rock.has(name) || name === "dirt";
+const material = (name: string) => cube(name) || name === "torch" || name === "lantern";
+const near = (p: Position, x: number, z: number, r: number) => Math.abs(p[0] - x) <= r && Math.abs(p[2] - z) <= r;
+const parcelAt = (s: Resources, x: number, z: number) =>
+  s.grove.some(t => near(t.root, x, z, 3)) || [s.crafting_table, s.furnace].some(p => p && near(p, x, z, 0)) ||
+  s.quarries.some(({ parcel: { min, max } }) => min[0] <= x && x <= max[0] && min[2] <= z && z <= max[2]);
+
+function read(db: BotDatabase, raw = db.getArchitectMeta(KEY)): Resources | undefined {
+  if (raw === undefined) return;
+  const s: Resources = JSON.parse(raw);
+  const bounds = SnapshotBoundsSchema.parse(s.bounds);
+  check(s.grove.length <= 64 && s.quarries.length <= 8);
+  for (const t of s.grove) {
+    check(inside(t.root, bounds) && wood.test(`${t.species}_log`) && Number.isInteger(t.height) &&
+      t.height >= 3 && t.height <= 5 && typeof t.planted === "boolean");
+  }
+  for (const { parcel, cursor, digging } of s.quarries) {
+    check(Number.isInteger(cursor) && cursor >= 0 && cursor <= planQuarryTerraces(parcel, bounds).length);
+    check(digging === undefined || mineable.has(digging));
+  }
+  for (const p of [s.crafting_table, s.furnace, s.chest]) if (p !== undefined) check(inside(p, bounds));
+  check(Object.entries(s.stored).every(([name, count]) => material(name) && Number.isSafeInteger(count) && count >= 0 && count <= 1728));
+  return s;
+}
+
+// A site survey probes every column in a cell; validate the same immutable snapshot only once.
+const reservations = new WeakMap<BotDatabase, { raw: string; state: Resources }>();
+export function reserved(db: BotDatabase, x: number, z: number): boolean {
+  try {
+    const raw = db.getArchitectMeta(KEY);
+    if (raw === undefined) return false;
+    const cached = reservations.get(db);
+    if (cached?.raw === raw) return parcelAt(cached.state, x, z);
+    const state = read(db, raw)!;
+    reservations.set(db, { raw, state });
+    return parcelAt(state, x, z);
+  } catch { return true; }
+}
+
+/** One bounded action per call. The job itself is owned by the architect; live blocks are its progress. */
+export class SurvivalQueue extends SurvivalActions {
+  private state!: Resources;
+  private cells: [number, number][] = [];
+  private running = false;
+  private job!: Job;
+
+  constructor(bot: Bot, private readonly db: BotDatabase, bounds: SnapshotBounds,
+    allowed: (p: Position) => Promise<boolean>, active: () => boolean) {
+    super(bot, SnapshotBoundsSchema.parse(bounds), allowed, active);
+  }
+
+  get stock() {
+    try {
+      const items = Object.entries(this.inventory()).filter(([name]) => material(name));
+      return [...items.map(([, n]) => n), ...Object.values(read(this.db)?.stored ?? {})].reduce((a, b) => a + b, 0);
+    } catch { return 0; }
+  }
+
+  private save() { this.db.setArchitectMeta(KEY, JSON.stringify(this.state)); }
+
+  async tick(job: Job): Promise<Result> {
+    if (this.running) return "pending";
+    this.running = true;
+    try {
+      this.live();
+      check(job.id && job.blocks.length && job.blocks.length <= 4096 &&
+        (job.mode === "HYBRID_DEPOT" || job.mode === "AUTONOMOUS_SURVIVAL"));
+      this.job = job;
+      this.state = read(this.db) ?? { bounds: this.bounds, grove: [], quarries: [], stored: {} };
+      check(JSON.stringify(this.state.bounds) === JSON.stringify(this.bounds));
+      this.cells = this.db.listArchitectCells().map(({ i, j }) => cellOrigin(i, j));
+      const targets = new Map<string, string>();
+      const remaining = [];
+      for (const { position: p, state } of job.blocks) {
+        check(inside(p, this.bounds) && !targets.has(String(p)) && !parcelAt(this.state, p[0], p[2]));
+        const item = state.slice("minecraft:".length);
+        check(state.startsWith("minecraft:") && material(item));
+        targets.set(String(p), item);
+        const current = this.name(p);
+        if (current === item) continue;
+        check(current === "air" || current && plants.has(current));
+        remaining.push({ p, item, current });
+      }
+      remaining.sort((a, b) => a.p[1] - b.p[1]);
+      if (await this.tend()) return "pending";
+      if (job.purpose === "starter_depot" && !this.state.chest && await this.bootstrap(targets)) return "pending";
+      if (!remaining.length) {
+        if (this.state.chest && job.mode === "AUTONOMOUS_SURVIVAL") {
+          const buildings = this.db.listArchitectCells().filter(c => c.state === "built").length + 1;
+          const reserve = buildings >= 16 ? 512 : buildings >= 8 ? 256 : buildings >= 3 ? 64 : 0;
+          if (this.stock < reserve) {
+            const logs = this.bot.inventory.items().find(i => wood.test(i.name) && i.name.endsWith("_log"));
+            if (!logs) await this.harvest();
+            else {
+              const planks = logs.name.replace("_log", "_planks");
+              const count = this.inventory()[planks] ?? 0;
+              if (count >= 64) await this.transfer();
+              else await this.supply(planks, count + 1);
+            }
+            return "pending";
+          }
+        }
+        if (this.state.chest) await this.transfer();
+        return "completed";
+      }
+      for (const { p, item, current } of remaining) {
+        if (p[1] > remaining[0].p[1]) break;
+        if (plants.has(current)) {
+          await this.dig(p, current);
+          return "pending";
+        }
+        const support = [up(p, -1), ...sides.map(s => add(p, s))].find(q => {
+          const name = this.name(q);
+          return q[1] < p[1] && ground.has(name ?? "") ||
+            name && cube(name) && targets.get(String(q)) === name && (q[1] < p[1] || cube(item));
+        });
+        if (!support) continue;
+        if (this.inventory()[item]) await this.place(p, item, support);
+        else await this.supply(item);
+        return "pending";
+      }
+      return "blocked";
+    } catch {
+      return "blocked";
+    } finally { this.running = false; }
+  }
+
+  private async bootstrap(targets: Map<string, string>) {
+    const stock = this.inventory();
+    if (!this.state.crafting_table) await this.station("crafting_table");
+    else if (!this.tool("axe")) await this.supply(stock.cobblestone >= 3 ? "stone_axe" : "wooden_axe");
+    else if (!this.tool("pickaxe")) await this.supply(stock.cobblestone >= 3 ? "stone_pickaxe" : "wooden_pickaxe");
+    else if (!stock.chest) await this.supply("chest");
+    else {
+      const p = this.depotSite(targets);
+      const floor = up(p, -1);
+      if (this.job.blocks.some(({ position: q, state }) => q[1] <= floor[1] && `minecraft:${this.name(q)}` !== state)) return false;
+      await this.place(p, "chest", floor);
+      this.state.chest = p;
+      this.save();
+    }
+    return true;
+  }
+
+  private depotSite(targets: Map<string, string>) {
+    const floors = this.job.blocks.map(b => b.position).filter(p =>
+      sides.every(s => cube(targets.get(String(add(p, s))) ?? "")) &&
+      !targets.has(String(up(p))) && !targets.has(String(up(p, 2))) &&
+      this.name(up(p)) === "air" && this.name(up(p, 2)) === "air");
+    const covered = floors.filter(p => [3, 4, 5, 6].some(n => targets.has(String(up(p, n)))));
+    // Prefer an inside wall over a doorway or the central aisle.
+    const floor = covered.find(p => sides.filter(s => targets.has(String(up(add(p, s))))).length === 2) ?? covered[0];
+    check(floor);
+    return up(floor);
+  }
+
+  private async transfer(wanted?: string) {
+    const p = this.state.chest;
+    check(p);
+    const block = await this.reach(p);
+    check(block.name === "chest" && block.getProperties().type === "single" && this.name(up(p)) === "air");
+    const chest = await this.interaction(() => this.bot.openChest(block));
+    try {
+      await this.permit(p);
+      check(this.name(p) === "chest" && this.at(p)?.getProperties().type === "single");
+      if (wanted) {
+        const items = chest.containerItems();
+        const inventory = this.inventory();
+        const available = { ...inventory };
+        for (const { name, count } of items) available[name] = (available[name] ?? 0) + count;
+        const plan = planCrafting(wanted, 1, available);
+        const missing = plan?.flatMap(step => Object.entries(step.ingredients))
+          .find(([name, count]) => (inventory[name] ?? 0) < count && available[name] >= count);
+        const item = items.find(i => i.name === wanted) ?? items.find(i => i.name === missing?.[0]);
+        if (item) {
+          await this.interaction(() => chest.withdraw(item.type, null, item.count));
+          check(this.inventory()[item.name] > (inventory[item.name] ?? 0));
+        }
+      } else {
+        const item = this.bot.inventory.items().find(i => material(i.name) && i.count > 8);
+        if (item && chest.containerItems().length < 27) await this.interaction(() => chest.deposit(item.type, null, item.count - 8));
+      }
+      this.live();
+      this.state.stored = {};
+      for (const { name, count } of chest.containerItems()) {
+        if (material(name)) this.state.stored[name] = (this.state.stored[name] ?? 0) + count;
+      }
+      this.save();
+    } finally { await chest.close(); }
+  }
+
+  private async supply(item: string, quantity = 1): Promise<void> {
+    const inventory = this.inventory();
+    const depot = this.state.chest;
+    const hybrid = this.job.mode === "HYBRID_DEPOT" && this.job.purpose !== "starter_depot";
+    const step = planCrafting(item, quantity, inventory)?.[0];
+    if (!step && (hybrid || depot && this.state.stored[item])) {
+      await this.transfer(item);
+      const refreshed = this.inventory();
+      if (hybrid) check(Object.keys(refreshed).some(name => refreshed[name] > (inventory[name] ?? 0)));
+      return;
+    }
+    if (step) {
+      if (step.table && !this.state.crafting_table) return this.station("crafting_table");
+      const table = step.table ? await this.reach(this.state.crafting_table!) : undefined;
+      if (table) check(table.name === "crafting_table");
+      else await this.permit(coords(this.bot.entity.position));
+      const id = this.bot.registry.itemsByName[step.item]?.id;
+      check(id !== undefined);
+      const recipe = this.bot.recipesFor(id, null, step.count, table ?? null).find(r =>
+        r.requiresTable === step.table && r.result.count * step.batches === step.count &&
+        r.delta.filter(d => d.count < 0).every(d => step.ingredients[this.bot.registry.items[d.id].name] === -d.count * step.batches));
+      check(recipe);
+      await this.interaction(() => this.bot.craft(recipe, step.batches, table));
+      this.live();
+      check(this.inventory()[step.item] >= (inventory[step.item] ?? 0) + step.count);
+      return;
+    }
+    if (item === "torch" && !inventory.coal && !inventory.charcoal) return this.charcoal();
+    if (item === "lantern" && !inventory.torch && (inventory.iron_ingot || inventory.iron_nugget >= 8)) return this.supply("torch");
+    if (item === "furnace" || item === "cobblestone" || item === "dirt") return this.mine();
+    check(wood.test(item) || ["chest", "crafting_table", "torch", "wooden_pickaxe", "wooden_axe", "stone_pickaxe", "stone_axe"].includes(item));
+    if (this.state.chest && !this.tool("axe") && wood.test(item)) {
+      return this.supply(inventory.cobblestone >= 3 ? "stone_axe" : "wooden_axe");
+    }
+    await this.harvest(wood.exec(item)?.[1]);
+  }
+
+  private available([x, y, z]: Position, radius: number, existing = false) {
+    if (!inside([x - radius, y, z - radius], this.bounds) || !inside([x + radius, y, z + radius], this.bounds) ||
+      this.cells.some(([a, b]) => x + radius >= a && x - radius < a + CELL_SIZE && z + radius >= b && z - radius < b + CELL_SIZE) ||
+      this.job.blocks.some(({ position }) => near(position, x, z, radius))) return false;
+    if (!existing) {
+      for (let a = x - radius; a <= x + radius; a++) for (let b = z - radius; b <= z + radius; b++) {
+        if (parcelAt(this.state, a, b)) return false;
+      }
+    }
+    return true;
+  }
+
+  private *sites(radius: number) {
+    const [x, y, z] = coords(this.bot.entity.position);
+    for (let r = 2; r <= 40; r += 2) for (const d of sides) {
+      for (let shift = -r; shift < r; shift += 4) {
+        const p: Position = [x + d[0] * r + d[2] * shift, y, z + d[2] * r - d[0] * shift];
+        if (!this.available(p, radius)) continue;
+        for (let dy = 2; dy >= -4; dy--) {
+          const q = up(p, dy);
+          if (this.name(q) === "grass_block" && this.name(up(q)) === "air") yield q;
+        }
+      }
+    }
+  }
+
+  private async station(item: "crafting_table" | "furnace") {
+    if (!this.inventory()[item]) return this.supply(item);
+    const support = this.sites(0).next().value;
+    check(support);
+    const p = up(support);
+    await this.place(p, item, support);
+    this.state[item] = p;
+    this.save();
+  }
+
+  private async charcoal() {
+    const p = this.state.furnace;
+    if (!p) return this.station("furnace");
+    const block = await this.reach(p);
+    check(block.name === "furnace");
+    const furnace = await this.interaction(() => this.bot.openFurnace(block));
+    try {
+      await this.permit(p);
+      check(this.name(p) === "furnace");
+      if (furnace.outputItem()) {
+        check(furnace.outputItem().name === "charcoal");
+        await this.interaction(() => furnace.takeOutput());
+        return;
+      }
+      const input = furnace.inputItem();
+      check(!input || input.name.endsWith("_log"));
+      if (input && (furnace.fuel > 0 || furnace.fuelItem() || this.at(p)?.getProperties().lit === true)) return;
+      const log = this.bot.inventory.items().find(i => wood.test(i.name) && i.name.endsWith("_log"));
+      const fuel = this.bot.inventory.items().find(i => wood.test(i.name) && i.name.endsWith("_planks")) ?? log;
+      if (!input && log) return await this.interaction(() => furnace.putInput(log.type, null, 1));
+      if (input && fuel) return await this.interaction(() => furnace.putFuel(fuel.type, null, 1));
+    } finally { await furnace.close(); }
+    await this.harvest();
+  }
+
+  private tool(kind: "axe" | "pickaxe") {
+    return this.bot.inventory.items().find(i => new RegExp(`^(wooden|stone|iron|diamond|netherite)_${kind}$`).test(i.name))?.name;
+  }
+
+  private async mine() {
+    const pick = this.tool("pickaxe");
+    if (!pick) return this.supply(this.inventory().cobblestone >= 3 ? "stone_pickaxe" : "wooden_pickaxe");
+    const quarries = this.state.quarries;
+    let quarry = quarries.at(-1);
+    if (!quarry || quarry.cursor === planQuarryTerraces(quarry.parcel, this.bounds).length) {
+      check(quarries.length < 8);
+      let surveyed = 0;
+      for (const [x, y, z] of this.sites(7)) {
+        if (++surveyed > 96) break;
+        if (y - 6 < this.bounds.min[1]) continue;
+        const parcel: SnapshotBounds = { world: this.bounds.world, min: [x - 7, y - 6, z - 7], max: [x + 7, y, z + 7] };
+        const surface = planQuarryTerraces(parcel, this.bounds).filter(p => p[1] === y);
+        const flat = surface
+          .every(p => mineable.has(this.name(p) ?? "") && (this.name(up(p)) === "air" || plants.has(this.name(up(p)) ?? "")));
+        if (!flat) continue;
+        await this.permit(surface[0]);
+        quarry = { parcel, cursor: 0 };
+        quarries.push(quarry);
+        this.save();
+        break;
+      }
+    }
+    check(quarry);
+    const path = planQuarryTerraces(quarry.parcel, this.bounds);
+    const { min, max } = quarry.parcel;
+    check(this.available([(min[0] + max[0]) / 2, max[1], (min[2] + max[2]) / 2], 7, true));
+    const p = path[quarry.cursor];
+    check(p && this.available(p, 0, true));
+    const name = this.name(p);
+    if (name === "air" && quarry.digging) {
+      quarry.cursor++;
+      delete quarry.digging;
+      this.save();
+      await this.collect(p);
+      return;
+    }
+    check(name && mineable.has(name));
+    check(!quarry.digging || quarry.digging === name);
+    const above = this.name(up(p));
+    if (above && plants.has(above)) return this.dig(up(p), above);
+    const safe = () => this.name(up(p)) === "air" && mineable.has(this.name(up(p, -1)) ?? "") &&
+      sides.every(s => {
+        const q = add(p, s);
+        return mineable.has(this.name(q) ?? "") ||
+          this.name(q) === "air" && path.slice(0, quarry.cursor).some(v => String(q) === String(v));
+      });
+    check(safe());
+    quarry.digging = name;
+    this.save();
+    const soil = name === "dirt" || name === "grass_block";
+    await this.dig(p, name, soil ? undefined : pick, safe);
+    quarry.cursor++;
+    delete quarry.digging;
+    this.save();
+    if (!soil) await this.collect(p);
+  }
+
+  private naturalTree(root: Position, species: string) {
+    if (!["grass_block", "dirt"].includes(this.name(up(root, -1)) ?? "")) return;
+    let height = 0;
+    while (height < 6 && this.name(up(root, height)) === `${species}_log`) {
+      const p = up(root, height);
+      if (this.at(p)?.getProperties().axis !== "y" || !this.treeSafe(p, species)) return;
+      height++;
+    }
+    const top = this.at(up(root, height));
+    if (height >= 3 && height <= 5 && top?.name === `${species}_leaves` && top.getProperties().persistent === false) return height;
+  }
+
+  private treeSafe(p: Position, species: string) {
+    return sides.every(s => {
+      const block = this.at(add(p, s));
+      return block && (block.name === "air" || plants.has(block.name) ||
+        block.name === `${species}_leaves` && block.getProperties().persistent === false);
+    });
+  }
+
+  private async harvest(wanted?: string) {
+    const grove = this.state.grove;
+    const match = (species: string) => !wanted || wanted === species;
+    for (const tree of grove) {
+      if (!match(tree.species)) continue;
+      const height = this.naturalTree(tree.root, tree.species);
+      if (height) {
+        tree.height = height;
+        tree.planted = false;
+        this.save();
+        return this.cut(tree);
+      }
+    }
+    check(grove.length < 64);
+    const names = ["oak", "birch", "spruce", "cherry", "acacia", "jungle"].filter(match);
+    const matching = names.map(n => this.bot.registry.blocksByName[`${n}_log`].id);
+    check(matching.length);
+    for (const point of this.bot.findBlocks({ matching, maxDistance: 40, count: 256 })) {
+      const root = coords(point);
+      if (!this.available(root, 3)) continue;
+      const species = this.name(root)?.replace(/_log$/, "");
+      if (!species || !names.includes(species)) continue;
+      const height = this.naturalTree(root, species);
+      if (!height) continue;
+      await this.permit(root);
+      const tree = { root, species, height, planted: false };
+      grove.push(tree);
+      this.save();
+      return this.cut(tree);
+    }
+    throw new Error("No available grove");
+  }
+
+  private async cut(tree: Tree) {
+    const { root, species, height } = tree;
+    check(this.available(root, 3, true));
+    for (let i = 0; i < height; i++) {
+      const p = up(root, i);
+      if (this.name(p) === "air") continue;
+      await this.dig(p, `${species}_log`, this.tool("axe"), () => this.treeSafe(p, species) &&
+        ["air", `${species}_log`, `${species}_leaves`].includes(this.name(up(p)) ?? ""));
+      return;
+    }
+  }
+
+  private async tend() {
+    for (const tree of this.state.grove) {
+      const { root, species, height } = tree;
+      if (!this.at(root)) {
+        check(tree.planted);
+        continue;
+      }
+      const seed = `${species}_sapling`;
+      if (this.name(root) === seed) {
+        if (!tree.planted) { tree.planted = true; this.save(); }
+        continue;
+      }
+      if (tree.planted && this.name(root) === `${species}_log`) continue;
+      check(this.available(root, 3, true));
+      if (!tree.planted && Array.from({ length: height }, (_, i) => this.name(up(root, i))).includes(`${species}_log`)) {
+        await this.cut(tree);
+        return true;
+      }
+      check(this.name(root) === "air");
+      if (this.inventory()[seed]) {
+        check(["dirt", "grass_block"].includes(this.name(up(root, -1)) ?? ""));
+        await this.place(root, seed, up(root, -1));
+        tree.planted = true;
+        this.save();
+        return true;
+      }
+      const drop = Object.values(this.bot.entities).find(e => e.name === "item" &&
+        near(root, e.position.x, e.position.z, 3) && [seed, `${species}_log`].includes(e.getDroppedItem()?.name ?? "") &&
+        this.name(coords(e.position)) === "air" && this.at(up(coords(e.position), -1))?.boundingBox === "block");
+      if (drop) {
+        await this.collect(coords(drop.position));
+        return true;
+      }
+      // Never fell another tree while this grove is missing its replacement.
+      const leaf = this.bot.findBlocks({
+        point: this.vector(root), matching: this.bot.registry.blocksByName[`${species}_leaves`].id,
+        maxDistance: 6, count: 64
+      }).map(coords).find(p => near(root, p[0], p[2], 3) && p[1] > root[1] &&
+        p[1] <= root[1] + height + 1 && this.at(p)?.getProperties().persistent === false);
+      check(leaf);
+      await this.dig(leaf, `${species}_leaves`, undefined, () => this.at(leaf)?.getProperties().persistent === false);
+      return true;
+    }
+    return false;
+  }
+}
