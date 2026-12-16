@@ -42,7 +42,7 @@ require_docker() {
 }
 
 bot_logs() {
-  compose logs --no-color --since 24h bot 2>/dev/null || true
+  compose logs --no-color --since 24h bot 2>/dev/null
 }
 
 status_report() {
@@ -52,20 +52,37 @@ status_report() {
     return
   fi
   echo "release=$(basename "$(readlink -f "$base/current")")"
-  container="$(compose ps -a -q bot 2>/dev/null || true)"
+  if ! container="$(compose ps -a -q bot 2>/dev/null)"; then
+    echo "Could not look up the pilot container" >&2
+    return 1
+  fi
   if [ -z "$container" ]; then
     echo "bot_state=not-created"
     return
   fi
   state="$(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} started={{.State.StartedAt}}' "$container")"
   echo "bot_state=$state"
-  logs="$(bot_logs)"
-  echo "microsoft_login_prompts=$(grep -ci 'microsoft.com/link' <<<"$logs" || true)"
-  echo "route_confirmed=$(grep -c 'Proxy routing confirmed' <<<"$logs" || true)"
-  echo "--- allowlisted bot messages (last 15) ---"
-  grep -E 'Proxy routing (confirmed|was not confirmed)|Minecraft connection ended; reconnecting|failed|must|invalid|could not be read|required' <<<"$logs" \
-    | grep -viE 'microsoft\.com|code|token|key=|password' \
-    | sed -E 's/^[^|]*\| ?//' | tail -n 15 || true
+  if ! logs="$(bot_logs)"; then
+    echo "Could not read the pilot container logs" >&2
+    return 1
+  fi
+
+  # Log lines can contain credentials or server-supplied text. Emit only counters.
+  awk '
+    tolower($0) ~ /microsoft[.]com\/link/ { prompts++ }
+    /Proxy routing confirmed for target / { routed++ }
+    /Proxy routing was not confirmed for target / { unconfirmed++ }
+    /Minecraft connection ended; reconnecting/ { reconnects++ }
+    /Error: (Failed to obtain profile data for |Your account currently does not have an Xbox profile)/ { profile++ }
+    /Error: (Xbox Live authentication failed|Authentication failed, timed out|Failed to acquire authorization code|Failed to request live[.]com device code)/ { auth++ }
+    /Error: (getaddrinfo (ENOTFOUND|EAI_AGAIN)|connect (ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH))/ { network++ }
+    /GEMINI_API_KEY_FILE could not be read/ { keyfile++ }
+    END {
+      printf "microsoft_login_prompts=%d\nroute_confirmed=%d\nroute_unconfirmed=%d\n", prompts, routed, unconfirmed
+      printf "minecraft_reconnects=%d\nminecraft_profile_errors=%d\nmicrosoft_auth_errors=%d\n", reconnects, profile, auth
+      printf "network_connection_errors=%d\ngemini_keyfile_errors=%d\n", network, keyfile
+    }
+  ' <<<"$logs"
 }
 
 case "$action" in

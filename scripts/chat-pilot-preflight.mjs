@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,6 +77,40 @@ function validateCompose(temporarySecret) {
   assert.match(dockerfile, /^USER node$/m);
 }
 
+function validateRemoteStatus(home) {
+  const bin = join(home, "bin");
+  const release = join(home, "festas-ai-architect", "current");
+  mkdirSync(bin);
+  mkdirSync(release, { recursive: true });
+  writeFileSync(join(release, "docker-compose.chat-pilot.yml"), "");
+  writeFileSync(join(bin, "docker"), `#!/usr/bin/env bash
+case " $* " in
+  " info "|" compose version ") exit 0 ;;
+  *" ps -a -q bot ") echo pilot-container ;;
+  " inspect "*) echo "exited exit=0" ;;
+  *" logs "*)
+    cat <<'LOGS'
+bot-1 | Visit https://www.microsoft.com/link and enter code FIXTURE-CODE
+bot-1 | Error: Failed to obtain profile data for FIXTURE-ACCOUNT
+bot-1 | Error: getaddrinfo ENOTFOUND fixture.invalid
+bot-1 | Minecraft connection ended; reconnecting
+bot-1 | failed with private payload FIXTURE-PAYLOAD
+LOGS
+    ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  const { stdout } = run("bash", ["scripts/chat-pilot-remote.sh", "status"], {
+    env: { ...safeEnv, HOME: home, PATH: `${bin}:${safeEnv.PATH}` }
+  });
+  assert.match(stdout, /^bot_state=exited exit=0$/m);
+  assert.match(stdout, /^microsoft_login_prompts=1$/m);
+  assert.match(stdout, /^route_confirmed=0$/m);
+  assert.match(stdout, /^minecraft_profile_errors=1$/m);
+  assert.match(stdout, /^network_connection_errors=1$/m);
+  assert.doesNotMatch(stdout, /FIXTURE-|fixture[.]invalid|microsoft[.]com/);
+}
+
 function main() {
   if (Number(process.versions.node.split(".")[0]) < 22) {
     throw new Error("Node.js 22 or newer is required");
@@ -90,6 +124,7 @@ function main() {
     const temporarySecret = join(temporaryDirectory, "test-key");
     writeFileSync(temporarySecret, "offline-only-not-a-real-key\n", { mode: 0o600 });
     validateCompose(temporarySecret);
+    validateRemoteStatus(temporaryDirectory);
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }

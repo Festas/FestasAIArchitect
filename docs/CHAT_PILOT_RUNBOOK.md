@@ -104,7 +104,7 @@ Der Workflow `Chat pilot on Hetzner` (`.github/workflows/chat-pilot.yml`) automa
 
 - `preflight`: prüft ohne Änderungen, ob Docker und Compose für den Deploy-Benutzer nutzbar sind (rootless oder rootful).
 - `deploy`: überträgt den geprüften Commit nach `~/festas-ai-architect/releases/<sha>`, schreibt `deploy/chat-pilot.env` nach `~/.config/festas-ai/chat-pilot/pilot.env` und das Repository-Secret `GEMINI_API_KEY` per stdin in die geschützte Key-Datei (`0600`), baut und startet nur den Pilot-Service. Weil der Container als `node` läuft (bei Rootless-Docker eine Sub-UID des Deploy-Users), legt `deploy` danach eine Laufzeitkopie `~/.config/festas-ai/chat-pilot/runtime/gemini_api_key` (`0400`) an und übergibt sie per netzwerklosem Einmal-Container (`chown` nur mit `CAP_CHOWN`) an `node`; Compose mountet ausschließlich diese Kopie.
-- `status` / `stop`: zeigt Containerzustand und ausschließlich allowlistete Meldungen bzw. stoppt den Bot ohne Datenverlust.
+- `status` / `stop`: zeigt Containerzustand und feste Diagnosezähler aus den letzten 24 Stunden bzw. stoppt den Bot ohne Datenverlust. Zähler für fehlende Profile, Microsoft-Authentifizierung und Netzwerkfehler zählen nur erkannte Meldungen; eine Null schließt die jeweilige Ursache nicht aus. `route_confirmed` ist kein Nachweis einer aktuellen Survival-Verbindung.
 
 Das Repository ist öffentlich, daher veröffentlicht der Workflow niemals Roh-Logs, Device-Codes, Tokens oder Keys; der Microsoft-Login erscheint nur als Zähler. Den Device-Code liest der Betreiber im interaktiven Host-Terminal:
 
