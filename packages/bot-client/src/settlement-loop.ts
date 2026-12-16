@@ -24,6 +24,8 @@ interface Planner {
 }
 
 type Queue = Pick<SurvivalQueue,"tick"|"stock">;
+const leaseTtl = 30_000;
+const maxPhysicalTurn = 120_000;
 
 export class SettlementLoop {
   private readonly bounds: SnapshotBounds;
@@ -76,20 +78,35 @@ export class SettlementLoop {
     const p = bot.entity.position;
     if (!active() || bot.game.gameMode !== "survival" ||
         !within(this.bounds, [Math.floor(p.x), Math.floor(p.y), Math.floor(p.z)])) return "paused";
-    const lease = this.db.acquireExecutorLease(this.owner, Date.now(), 30_000);
-    if (!lease) return "busy";
-    const valid = () => active() && this.db.isExecutorLeaseValid(lease, Date.now());
+    const started = Date.now();
+    const initialLease = this.db.acquireExecutorLease(this.owner, started, leaseTtl);
+    if (!initialLease) return "busy";
+    let lease = initialLease;
+    let physical = false;
+    const valid = () => {
+      const now = Date.now();
+      if (!active() || now >= started + maxPhysicalTurn || now >= lease.expiresAtMs) return false;
+      if (physical && lease.expiresAtMs - now <= 10_000 && lease.expiresAtMs < started + maxPhysicalTurn) {
+        const renewed = this.db.renewExecutorLease(lease, now, Math.min(leaseTtl, started + maxPhysicalTurn - now));
+        if (!renewed) return false;
+        lease = renewed;
+        console.info("Architect physical lease renewed");
+        return true;
+      }
+      return this.db.isExecutorLeaseValid(lease, now);
+    };
     try {
+      const work = this.db.settlementWork(this.key);
+      physical = Boolean(work);
       if (this.publish && Date.now()-this.lastPublication > 60_000) {
         this.lastPublication = Date.now();
         await this.publish(JSON.stringify({ schemaVersion: 1, updatedAt: new Date().toISOString(),
-          state: this.hasJob() ? "building" : "planning", project: this.state.era() ?? "survey",
+          state: work ? "building" : "planning", project: this.state.era() ?? "survey",
           chronicle: this.state.history() })).catch(() => console.warn("Architect public status unavailable"));
       }
       if (this.frontier && (!await actionAllowed(this.reader,this.bounds,coords(p),"frontier") || !valid())) return "paused";
       const permit = (point: Position) => actionAllowed(this.reader, this.bounds, point);
       const walker = new SurvivalActions(bot,this.bounds,permit,valid);
-      const work = this.db.settlementWork(this.key);
       if (work) {
         const job = PhysicalProjectSchema.parse(JSON.parse(work));
         if (job.mode !== this.mode || !job.blocks.every(b => within(this.bounds,b.position))) return "paused";
@@ -171,7 +188,8 @@ export class SettlementLoop {
           this.placed = placed;
           console.info(`Architect progress ${placed}/${job.blocks.length} ${job.purpose.replace(/[^a-z_]/g, "_")}`);
         }
-        if (result !== "completed" || !valid()) return result;
+        if (result !== "completed") return result;
+        if (!valid()) return "paused";
         const site = await inspectSite(this.reader, this.bounds, job.i, job.j, this.local(), true);
         const { success, retry } = inspectBuilt(job,site.land);
         if (!valid()) return "paused";
