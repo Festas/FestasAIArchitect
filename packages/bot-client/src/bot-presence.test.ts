@@ -51,7 +51,7 @@ test("presence finds a bounded dry route before visiting and looking at an activ
   presence.start();
   await new Promise(resolve => setTimeout(resolve, 5));
 
-  assert.deepEqual(calls, ["shore:8", "site:64", "look"]);
+  assert.deepEqual(calls, ["shore:24", "site:64", "look"]);
   assert.deepEqual(messages, ["Ich schaue mir gerade eine Baustelle an."]);
   presence.stop();
 });
@@ -70,7 +70,7 @@ test("presence stops when no safe dry block exists in the shore-search radius", 
   presence.start();
   await new Promise(resolve => setTimeout(resolve, 5));
 
-  assert.deepEqual(calls, ["shore:8"]);
+  assert.deepEqual(calls, ["shore:24"]);
   assert.deepEqual(messages, []);
   presence.stop();
 });
