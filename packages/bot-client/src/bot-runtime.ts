@@ -217,7 +217,16 @@ export function startBotClient(
         }
         activeArchitectTask = settlement.step(currentBot, active)
           .then(outcome => console.info(`Architect step ${outcome}`))
-          .catch(() => console.warn("Architect step failed"))
+          .catch((error: unknown) => {
+            console.warn("Architect step failed");
+            if (error instanceof SyntaxError) console.warn("Architect failure (invalid-json)");
+            else if (error instanceof Error && error.name === "ZodError") console.warn("Architect failure (invalid-schema)");
+            else if (error instanceof Error && error.message === "Budget exhausted") console.warn("Architect failure (budget)");
+            else if (error instanceof Error && error.message === "Gateway call failed") console.warn("Architect failure (gateway)");
+            else if (error instanceof Error && error.message === "Charter contains unsuitable or unobserved materials") {
+              console.warn("Architect failure (charter-materials)");
+            }
+          })
           .finally(() => {
             activeArchitectTask = undefined;
             if (active()) scheduleArchitect(settlement.hasJob() ? 9_000 : Math.min(90_000, architectConfig.intervalMs), active);

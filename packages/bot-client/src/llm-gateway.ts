@@ -94,7 +94,7 @@ export class BudgetGateway {
       throw new Error("Gemini reasoning is not supported by this gateway");
     }
     const safeRequest = { model: request.model, systemPrompt: request.systemPrompt, userMessage: request.userMessage,
-      maxOutputTokens: request.maxOutputTokens, timeoutMs: request.timeoutMs };
+      maxOutputTokens: request.maxOutputTokens, timeoutMs: request.timeoutMs, responseFormat: request.responseFormat };
     const reservedTokens = l.maxInputTokens + safeRequest.maxOutputTokens;
     const reservedCost = cost(l.maxInputTokens, safeRequest.maxOutputTokens, p);
     let reservation: UsageReservation | undefined;

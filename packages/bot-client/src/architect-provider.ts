@@ -45,7 +45,7 @@ export function plannerProvider(config: BotConfig, db: BotDatabase, provider: LL
     async call(request: LLMTextRequest) {
       const now = Date.now();
       if (!db.reserveCharterSurvey(nextKey, now, now + intervalMs)) throw new Error("Planner interval active");
-      return gateway.call(request);
+      return gateway.call({ ...request, responseFormat: "json" });
     }
   };
 }

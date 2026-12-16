@@ -11,6 +11,7 @@ export interface LLMTextRequest {
   userMessage: string;
   maxOutputTokens: number;
   timeoutMs: number;
+  responseFormat?: "json";
 }
 
 export interface LLMTextResponse {

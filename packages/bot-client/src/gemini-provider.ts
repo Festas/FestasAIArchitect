@@ -28,6 +28,7 @@ export class GeminiProvider implements LLMProvider {
         systemInstruction: { parts: [{ text: request.systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: request.userMessage }] }],
         generationConfig: { maxOutputTokens: request.maxOutputTokens, temperature: 0.7,
+          ...(request.responseFormat === "json" ? { responseMimeType: "application/json" } : {}),
           ...(this.disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}) }
       },
       request.timeoutMs, providerHttpOptions({})

@@ -101,6 +101,7 @@ status_report() {
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
     /Architect snapshot unavailable \([A-Z_]+\)$/ { asnap[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Architect claim check \([a-z-]+\)$/ { claim[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
+    /Architect failure \([a-z-]+\)$/ { afreason[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Architect bridge unavailable \([a-z-]+\)$/ { abcat[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Architect skipped cell \([a-z-]+\)$/ { askip[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Error: (Failed to obtain profile data for |Your account currently does not have an Xbox profile)/ { profile++ }
@@ -123,6 +124,7 @@ status_report() {
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
       for (c in asnap) printf "architect_snapshot_%s=%d\n", c, asnap[c]
       for (c in claim) printf "architect_claim_%s=%d\n", c, claim[c]
+      for (c in afreason) printf "architect_failure_%s=%d\n", c, afreason[c]
       for (c in abcat) printf "architect_bridge_%s=%d\n", c, abcat[c]
       for (c in oauth) printf "microsoft_oauth_error_%s=%d\n", c, oauth[c]
       for (c in xerr) printf "xbox_xerr_%s=%d\n", c, xerr[c]
