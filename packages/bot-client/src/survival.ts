@@ -221,8 +221,13 @@ export class SurvivalQueue extends SurvivalActions {
         });
       const stock = this.inventory();
       const target = remaining.find(t => stock[t.item] > 0 && supportFor(t)) ??
-        remaining.find(t => t.p[1] === remaining[0].p[1] &&
-        (plants.has(t.current) || supportFor(t))) ?? remaining[0];
+        remaining.find(t => plants.has(t.current) || supportFor(t));
+      if (!target) {
+        // Every remaining target is unsupported. Let the authoritative rescan plan bounded repairs.
+        this.phase = "support";
+        this.report(new Error("No supported build targets"));
+        return "completed";
+      }
       const { p, item, current } = target;
       return await this.attempt(String(p), async a => {
         this.phase = "tend";
