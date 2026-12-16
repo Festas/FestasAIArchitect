@@ -62,6 +62,7 @@ status_report() {
   fi
   state="$(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} started={{.State.StartedAt}}' "$container")"
   echo "bot_state=$state"
+  echo "bot_memory=$(docker stats --no-stream --format '{{.MemUsage}} cpu={{.CPUPerc}}' "$container" 2>/dev/null || echo unknown)"
   if ! logs="$(bot_logs)"; then
     echo "Could not read the pilot container logs" >&2
     return 1
