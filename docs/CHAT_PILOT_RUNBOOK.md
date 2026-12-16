@@ -132,7 +132,8 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
 3. Laufende Aufträge arbeiten ungefähr alle neun Sekunden weiter. `architect_physical_*`
    zählt fehlgeschlagene Versuche nach Ausführungsphase und Fehlerklasse. `architect_progress`
    zählt die aktuell geladenen Blöcke, die mit dem Bauplan übereinstimmen.
-   Weicher Bewuchs darf auch am eigenen Standplatz entfernt werden; mit freien Sichtlinien und aktueller Claim-Freigabe.
+   Naher natürlicher Bewuchs wird bei freier Sichtlinie und aktueller Claim-Freigabe zuerst entfernt.
+   Dauerhaft gesetztes Laub bleibt unangetastet.
    Gestützte Baupositionen mit verfügbarem Material haben Vorrang vor neuer Beschaffung.
    Nach einer unterbrochenen Forstpflege setzt der Bot den Bau fort und versucht die Pflege später erneut.
    Beim Starterdepot versucht er höchstens drei Anläufe über begehbare Stellen der geplanten Straße.

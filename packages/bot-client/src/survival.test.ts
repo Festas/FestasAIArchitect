@@ -168,6 +168,32 @@ test("clearing a visible fern at the bot's feet does not require repositioning",
   assert.deepEqual(actions, ["dig"]);
 });
 
+test("clearance prefers nearby natural leaves and preserves persistent foliage", async () => {
+  const { blocks, actions, queue, bot, pos } = setup();
+  blocks.set(65, "oak_leaves");
+  let persistent = true;
+  const blockAt = bot.blockAt;
+  bot.blockAt = (p) => {
+    const block = blockAt(p);
+    if (block?.name === "oak_leaves") block.getProperties = () => ({ persistent });
+    return block;
+  };
+  Object.assign(bot, { canSeeBlock: () => false, world: { raycast: () => null } });
+  assert.equal(await queue().tick(job), "blocked");
+  assert.deepEqual(actions, []);
+  persistent = false;
+  const dig = bot.dig;
+  bot.dig = async (block) => {
+    assert.deepEqual([block.position.x, block.position.y, block.position.z], [2,65,0]);
+    await dig(block);
+  };
+  Object.assign(bot.entity, { position: pos(2,65,0) });
+  const project = { ...job, blocks: [[0,65,0], [2,65,0]].map(p =>
+    ({ position: p as Position, state: "minecraft:oak_planks" })) };
+  assert.equal(await queue().tick(project), "pending");
+  assert.deepEqual(actions, ["dig"]);
+});
+
 test("the approach to a future road stays on existing ground until the road is built", () => {
   const { blocks, bot } = setup();
   const walker = new SurvivalActions(bot, bounds, async () => true, () => true);

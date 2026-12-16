@@ -170,7 +170,7 @@ export class SurvivalActions {
       const b = this.at(p);
       return b && eye.distanceTo(center) <= 4.3 &&
         (clearing || Math.abs(feet.x - target[0] - .5) > .81 || Math.abs(feet.z - target[2] - .5) > .81) &&
-        (this.bot.canSeeBlock(b) || clearing && b.boundingBox === "empty" && unobstructed(eye));
+        (this.bot.canSeeBlock(b) || clearing && CLEARABLE.has(b.name) && unobstructed(eye));
     };
     if (!visible()) {
       const candidates = [];
@@ -209,6 +209,7 @@ export class SurvivalActions {
     if (tool) await this.equip(tool);
     const b = await this.reach(p, p, CLEARABLE.has(expected));
     check(b.name === expected && b.diggable && this.bot.canDigBlock(b) && (!tool || this.bot.heldItem?.name === tool));
+    if (expected.endsWith("_leaves")) check(b.getProperties().persistent === false);
     check(!safe || safe());
     const started = Date.now();
     const guard = setInterval(() => {
