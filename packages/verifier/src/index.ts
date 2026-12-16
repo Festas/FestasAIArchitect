@@ -298,9 +298,15 @@ function blockName(state: string): string {
   return state.split("[", 1)[0]!;
 }
 
+function stateProperties(state: string): string | undefined {
+  const open = state.indexOf("[");
+  if (open < 0) return undefined;
+  const close = state.indexOf("]", open + 1);
+  return close < 0 ? undefined : state.slice(open + 1, close);
+}
+
 function stateProperty(state: string, property: string): string | undefined {
-  const properties = /\[([^\]]*)\]/.exec(state)?.[1];
-  return properties?.split(",").find(entry => entry.startsWith(`${property}=`))?.slice(property.length + 1);
+  return stateProperties(state)?.split(",").find(entry => entry.startsWith(`${property}=`))?.slice(property.length + 1);
 }
 
 function voxelLocalPosition(size: Position, index: number): Position {
@@ -490,7 +496,7 @@ function getSupportPosition(
   supportBlocks: ReadonlySet<string>,
 ): Position | null {
   const name = blockName(state);
-  const facing = /\[([^\]]*)\]/.exec(state)?.[1]?.split(",").find(part => part.startsWith("facing="))?.slice(7);
+  const facing = stateProperties(state)?.split(",").find(part => part.startsWith("facing="))?.slice(7);
   if (facing && (name.includes("_wall_") || name.endsWith("_wall_sign") || name.endsWith("_wall_hanging_sign"))) {
     const direction = pathDirections.find(item => item.facing === facing);
     if (direction) {
