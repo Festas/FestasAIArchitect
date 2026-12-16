@@ -209,11 +209,8 @@ export class CityArchitect {
     } catch (error) {
       if (error instanceof SnapshotUnavailable) {
         this.log(`Architect snapshot unavailable (${error.code})`);
-        if (error.code === "UNLOADED") return "not-loaded";
-        if (error.code === "BOUNDS") {
-          this.record(i, j, { state: "skipped", label: "bounds" });
-          return "skipped";
-        }
+        // BOUNDS means the bridge config does not (yet) cover this zone; never mark cells permanently.
+        if (error.code === "UNLOADED" || error.code === "BOUNDS") return "not-loaded";
         const record = this.record(i, j, { attempts: (this.options.store.getCell(i, j)?.attempts ?? 0) + 1 });
         return record.attempts >= MAX_ATTEMPTS ? "failed" : "retry";
       }
