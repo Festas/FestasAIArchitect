@@ -6,6 +6,7 @@ import { CLEARABLE } from "./project-site.js";
 
 const { goals, Movements, pathfinder } = createRequire(import.meta.url)("mineflayer-pathfinder") as typeof import("mineflayer-pathfinder");
 export const sides: Position[] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
+const faces: Position[] = [...sides, [0, 1, 0], [0, -1, 0]];
 export function add([x, y, z]: Position, [dx, dy, dz]: Position): Position {
   return [x + dx, y + dy, z + dz];
 }
@@ -158,7 +159,22 @@ export class SurvivalActions {
     if (String(coords(this.bot.entity.position)) !== String(p)) throw new Unreachable();
   }
 
-  protected async reach(p: Position, target = p, clearing = false) {
+  private digFace(p: Position, eye: Bot["entity"]["position"]) {
+    const position = this.vector(p);
+    const center = position.offset(.5, .5, .5);
+    const offset = eye.minus(center);
+    for (const [x,y,z] of faces) {
+      if (offset.x*x + offset.y*y + offset.z*z <= .5) continue;
+      const toward = center.offset(x*.49,y*.49,z*.49).minus(eye);
+      const hit = this.bot.world?.raycast(eye, toward.clone().normalize(), toward.norm());
+      // The synchronous implementation returns a Block, not the iterator result in its typings.
+      const point = hit && typeof hit === "object" && "position" in hit ? hit.position : undefined;
+      if (point && typeof point === "object" && "x" in point && "y" in point && "z" in point &&
+        point.x === position.x && point.y === position.y && point.z === position.z) return this.vector([x,y,z]);
+    }
+  }
+
+  protected async reach(p: Position, target = p, mode: "use" | "dig" | "clear" = "use") {
     this.live();
     const center = this.vector(p).offset(.5, .5, .5);
     const unobstructed = (eye: typeof center) => {
@@ -171,18 +187,19 @@ export class SurvivalActions {
       const eye = feet.offset(0, 1.6, 0);
       const b = this.at(p);
       return b && eye.distanceTo(center) <= 4.3 &&
-        (clearing || Math.abs(feet.x - target[0] - .5) > .81 || Math.abs(feet.z - target[2] - .5) > .81) &&
-        (this.bot.canSeeBlock(b) || clearing && CLEARABLE.has(b.name) && unobstructed(eye));
+        (mode !== "use" || Math.abs(feet.x - target[0] - .5) > .81 || Math.abs(feet.z - target[2] - .5) > .81) &&
+        (this.bot.canSeeBlock(b) || mode !== "use" && this.digFace(p, eye) ||
+          mode === "clear" && CLEARABLE.has(b.name) && unobstructed(eye));
     };
     if (!visible()) {
       const candidates = [];
       let blockedSight = false;
       for (let dy = -5; dy <= 1; dy++) for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
-        if (!clearing && dx === 0 && dz === 0) continue;
+        if (mode === "use" && dx === 0 && dz === 0) continue;
         const feet = add(target, [dx, dy, dz]);
         const eye = this.vector(feet).offset(.5, 1.6, .5);
         if (eye.distanceTo(center) <= 4.2 && this.canStand(feet)) {
-          if (unobstructed(eye)) candidates.push(new goals.GoalBlock(...feet));
+          if (unobstructed(eye) || mode !== "use" && this.digFace(p, eye)) candidates.push(new goals.GoalBlock(...feet));
           else blockedSight = true;
         }
       }
@@ -210,16 +227,17 @@ export class SurvivalActions {
 
   protected async dig(p: Position, expected: string, tool?: string, safe?: () => boolean) {
     if (tool) await this.equip(tool);
-    const b = await this.reach(p, p, CLEARABLE.has(expected));
+    const b = await this.reach(p, p, CLEARABLE.has(expected) ? "clear" : "dig");
     try {
       check(b.name === expected && b.diggable && this.bot.canDigBlock(b) && (!tool || this.bot.heldItem?.name === tool));
       if (expected.endsWith("_leaves")) check(b.getProperties().persistent === false);
       check(!safe || safe());
+      const face = this.digFace(p, this.bot.entity.position.offset(0, 1.6, 0));
       const started = Date.now();
       const guard = setInterval(() => {
         try { this.live(); check(Date.now() - started < 10_000); } catch { this.bot.stopDigging(); }
       }, 200);
-      try { await this.interaction(() => this.bot.dig(b)); } finally { clearInterval(guard); }
+      try { await this.interaction(() => face ? this.bot.dig(b, true, face) : this.bot.dig(b)); } finally { clearInterval(guard); }
       this.live();
       check(this.name(p) === "air");
     } catch { throw new DigFailure(); }
