@@ -264,6 +264,47 @@ test("stalled bootstrap and missing supply cannot strand a later stocked target"
   assert.equal(await queue().tick(project), "completed");
 });
 
+test("the bootstrap retries another workbench site on forest ground after a denied claim", async () => {
+  const { db, blocks, actions, bot } = setup();
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [], quarries: [], stored: {}, crafting_table: [12,65,0]
+  }));
+  blocks.set(64, "podzol");
+  const table = { name: "crafting_table", count: 1 };
+  Object.assign(bot, { inventory: { items: () => [table] }, heldItem: table });
+  bot.placeBlock = async (block) => {
+    assert.equal(block.name, "podzol");
+    actions.push("table");
+    blocks.set(block.position.y + 1, "crafting_table");
+  };
+  const project = { ...job, purpose: "starter_depot" };
+  const tick = () => new SurvivalQueue(bot, db, bounds, async ([x,,z]) => x !== 4 || z !== 2, () => true).tick(project);
+  assert.equal(await tick(), "blocked");
+  assert.equal(await tick(), "pending");
+  assert.deepEqual(actions, ["table"]);
+});
+
+test("a crafted chest does not block the depot floor while its placement is still unsupported", async () => {
+  const { db, queue, bot, actions } = setup();
+  const blockAt = bot.blockAt;
+  bot.blockAt = (p) => {
+    const block = blockAt(p);
+    if (block && p.x === -3 && p.y === 65) block.name = "crafting_table";
+    if (block && p.x === 4 && p.y === 64) block.name = "oak_planks";
+    return block;
+  };
+  db.setArchitectMeta("survival:v1", JSON.stringify({
+    bounds, grove: [], quarries: [], stored: {}, crafting_table: [-3,65,0]
+  }));
+  const items = ["oak_planks", "chest", "wooden_axe", "wooden_pickaxe"].map(name => ({ name, count: 1 }));
+  Object.assign(bot, { inventory: { items: () => items }, heldItem: items[0] });
+  const project = { ...job, purpose: "starter_depot", blocks: [
+    { position: [4,64,0] as Position, state: "minecraft:oak_planks" }, job.blocks[1]
+  ] };
+  assert.equal(await queue().tick(project), "pending");
+  assert.deepEqual(actions, ["place"]);
+});
+
 test("a stalled target expires by wall clock across restarted queues", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { queue, actions } = setup();
@@ -477,7 +518,8 @@ test("starter depot registers its own chest on the finished, covered floor", asy
     inventory: { items: () => items },
     blockAt: (position: Parameters<Bot["blockAt"]>[0]) => ({
       position, boundingBox: "block",
-      name: position.y === 64 || position.y === 68 ? "oak_planks" :
+      name: position.x === 12 && position.y === 65 && position.z === 0 ? "crafting_table" :
+        position.y === 64 || position.y === 68 ? "oak_planks" :
         chest && position.x === 0 && position.z === 0 && position.y === 65 ? "chest" : "air"
     }),
     equip: async (item: unknown) => Object.assign(bot, { heldItem: item }),

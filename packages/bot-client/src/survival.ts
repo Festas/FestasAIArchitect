@@ -35,6 +35,7 @@ const wood = /^(oak|spruce|birch|acacia|jungle|cherry|dark_oak|pale_oak|mangrove
 const rock = new Set(["cobblestone", "stone", "stone_bricks", "cobbled_deepslate", "deepslate", "granite",
   "diorite", "andesite", "sandstone", "red_sandstone", "tuff", "calcite"]);
 const mineable = new Set(["grass_block", "dirt", "stone", "granite", "diorite", "andesite", "tuff", "coal_ore"]);
+const quarrySurface = new Set(["grass_block"]);
 const saplingSoils = new Set(["grass_block", "dirt", "coarse_dirt", "rooted_dirt", "podzol", "moss_block"]);
 const plants: ReadonlySet<string> = CLEARABLE;
 const cube = (name: string) => wood.test(name) || rock.has(name) || name === "dirt";
@@ -195,11 +196,17 @@ export class SurvivalQueue extends SurvivalActions {
       }
       if (job.purpose === "starter_depot" && !this.state.chest && !skipped.has("bootstrap")) {
         const stock = this.inventory();
+        const table = this.state.crafting_table && this.name(this.state.crafting_table);
+        if (table && table !== "crafting_table") {
+          delete this.state.crafting_table;
+          this.save();
+        }
         const preparing = !this.state.crafting_table || !this.tool("axe") || !this.tool("pickaxe") || !stock.chest;
-        if (preparing || !remaining.length || remaining[0].p[1] > Math.min(...job.blocks.map(b => b.position[1]))) {
+        const chestSite = stock.chest ? this.depotSite(targets) : undefined;
+        if (preparing || chestSite || !remaining.length) {
           return await this.attempt("bootstrap", async () => {
             this.phase = "bootstrap";
-            if (!await this.tend()) check(await this.bootstrap(targets));
+            if (!await this.tend()) await this.bootstrap(targets);
             return "pending";
           });
         }
@@ -338,26 +345,25 @@ export class SurvivalQueue extends SurvivalActions {
     else if (!this.tool("pickaxe")) await this.supply(stock.cobblestone >= 3 ? "stone_pickaxe" : "wooden_pickaxe");
     else if (!stock.chest) await this.supply("chest");
     else {
-      const p = this.depotSite(targets);
-      const floor = up(p, -1);
-      if (this.job.blocks.some(({ position: q, state }) => q[1] <= floor[1] && `minecraft:${this.name(q)}` !== state)) return false;
-      await this.place(p, "chest", floor);
-      this.state.chest = p;
+      this.phase = "depot-chest";
+      const chestSite = this.depotSite(targets);
+      check(chestSite);
+      await this.place(chestSite, "chest", up(chestSite, -1));
+      this.state.chest = chestSite;
       this.save();
     }
-    return true;
   }
 
   private depotSite(targets: Map<string, string>) {
     const floors = this.job.blocks.map(b => b.position).filter(p =>
+      cube(targets.get(String(p)) ?? "") && this.name(p) === targets.get(String(p)) &&
       sides.every(s => cube(targets.get(String(add(p, s))) ?? "")) &&
       !targets.has(String(up(p))) && !targets.has(String(up(p, 2))) &&
       this.name(up(p)) === "air" && this.name(up(p, 2)) === "air");
     const covered = floors.filter(p => [3, 4, 5, 6].some(n => targets.has(String(up(p, n)))));
     // Prefer an inside wall over a doorway or the central aisle.
     const floor = covered.find(p => sides.filter(s => targets.has(String(up(add(p, s))))).length === 2) ?? covered[0];
-    check(floor);
-    return up(floor);
+    return floor && up(floor);
   }
 
   private async transfer(wanted?: string) {
@@ -407,6 +413,7 @@ export class SurvivalQueue extends SurvivalActions {
       return;
     }
     if (step) {
+      this.phase = "craft";
       if (step.table && !this.state.crafting_table) return this.station("crafting_table");
       const table = step.table ? await this.reach(this.state.crafting_table!) : undefined;
       if (table) check(table.name === "crafting_table");
@@ -444,7 +451,7 @@ export class SurvivalQueue extends SurvivalActions {
     return true;
   }
 
-  private *sites(radius: number) {
+  private *sites(radius: number, footing: ReadonlySet<string> = quarrySurface) {
     const [x, y, z] = coords(this.bot.entity.position);
     for (let r = 2; r <= 40; r += 2) for (const d of sides) {
       for (let shift = -r; shift < r; shift += 4) {
@@ -452,7 +459,7 @@ export class SurvivalQueue extends SurvivalActions {
         if (!this.available(p, radius)) continue;
         for (let dy = 2; dy >= -4; dy--) {
           const q = up(p, dy);
-          if (this.name(q) === "grass_block" && this.name(up(q)) === "air") yield q;
+          if (footing.has(this.name(q) ?? "") && this.name(up(q)) === "air") yield q;
         }
       }
     }
@@ -460,8 +467,15 @@ export class SurvivalQueue extends SurvivalActions {
 
   private async station(item: "crafting_table" | "furnace") {
     if (!this.inventory()[item]) return this.supply(item);
-    const support = this.sites(0).next().value;
-    check(support);
+    this.phase = "station";
+    const candidates: Position[] = [];
+    for (const support of this.sites(0, ground)) {
+      if (this.at(support)?.boundingBox !== "block") continue;
+      candidates.push(support);
+      if (candidates.length === 4) break;
+    }
+    check(candidates.length);
+    const support = candidates[((this.watch.attempt?.turns ?? 1) - 1) % candidates.length];
     const p = up(support);
     await this.place(p, item, support);
     this.state[item] = p;
