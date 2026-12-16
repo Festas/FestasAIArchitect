@@ -227,8 +227,9 @@ export class SurvivalQueue extends SurvivalActions {
             name && cube(name) && targets.get(String(q)) === name && (q[1] < p[1] || cube(item));
         });
       const stock = this.inventory();
-      const target = remaining.find(t => stock[t.item] > 0 && supportFor(t)) ??
-        remaining.find(t => plants.has(t.current) || supportFor(t));
+      const buildable = remaining.filter(t => t.current === "air" && supportFor(t));
+      const target = buildable.find(t => stock[t.item] > 0) ?? buildable[0] ??
+        remaining.find(t => plants.has(t.current));
       if (!target) {
         // Every remaining target is unsupported. Let the authoritative rescan plan bounded repairs.
         this.phase = "support";
