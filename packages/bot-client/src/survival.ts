@@ -4,8 +4,8 @@ import { planQuarryTerraces } from "@festas/verifier";
 import { SnapshotBoundsSchema, type Position, type SnapshotBounds } from "@festas/shared";
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
 import type { BotDatabase } from "./database.js";
-import { CLEARABLE } from "./project-site.js";
-import { add, check, coords, inside, sides, SurvivalActions, Unreachable, up } from "./survival-actions.js";
+import { CLEARABLE, FOUNDATION_GROUND as ground } from "./project-site.js";
+import { add, check, ClaimUnavailable, coords, inside, sides, SurvivalActions, Unreachable, up } from "./survival-actions.js";
 
 type Job = {
   id: string; purpose: string; blocks: { position: Position; state: string }[];
@@ -33,7 +33,6 @@ const wood = /^(oak|spruce|birch|acacia|jungle|cherry|dark_oak|pale_oak|mangrove
 const rock = new Set(["cobblestone", "stone", "stone_bricks", "cobbled_deepslate", "deepslate", "granite",
   "diorite", "andesite", "sandstone", "red_sandstone", "tuff", "calcite"]);
 const mineable = new Set(["grass_block", "dirt", "stone", "granite", "diorite", "andesite", "tuff", "coal_ore"]);
-const ground = new Set(["grass_block", "dirt", "coarse_dirt", "podzol", "stone", "andesite", "granite", "diorite", "sand", "gravel"]);
 const plants: ReadonlySet<string> = CLEARABLE;
 const cube = (name: string) => wood.test(name) || rock.has(name) || name === "dirt";
 const material = (name: string) => cube(name) || name === "torch" || name === "lantern";
@@ -91,6 +90,7 @@ export class SurvivalQueue extends SurvivalActions {
   private running = false;
   private job!: Job;
   private watch!: Watch;
+  private phase = "prepare";
 
   constructor(bot: Bot, private readonly db: BotDatabase, bounds: SnapshotBounds,
     allowed: (p: Position) => Promise<boolean>, active: () => boolean,
@@ -125,7 +125,8 @@ export class SurvivalQueue extends SurvivalActions {
     this.checkpoint();
     this.deadline = a.since + 120_000;
     try { return await run(a); }
-    catch {
+    catch (error) {
+      this.report(error);
       this.live();
       if (++a.failures >= 3) return this.skip(key);
       this.checkpoint();
@@ -133,9 +134,15 @@ export class SurvivalQueue extends SurvivalActions {
     } finally { this.deadline = Infinity; }
   }
 
+  private report(error: unknown) {
+    const reason = error instanceof Unreachable ? "unreachable" : error instanceof ClaimUnavailable ? "claim" : "precondition";
+    console.warn(`Architect survival ${this.phase}-${reason}`);
+  }
+
   async tick(job: Job): Promise<Result> {
     if (this.running) return "pending";
     this.running = true;
+    this.phase = "prepare";
     try {
       this.live();
       check(job.id && job.blocks.length && job.blocks.length <= 4096 &&
@@ -154,7 +161,7 @@ export class SurvivalQueue extends SurvivalActions {
       this.cells = this.db.listArchitectCells().map(({ i, j }) => cellOrigin(i, j));
       const targets = new Map<string, string>();
       const remaining: { p: Position; item: string; current: string }[] = [];
-      let conflict: string | undefined;
+      let conflict: { key: string; phase: "occupied" | "unloaded" } | undefined;
       for (const { position: p, state } of job.blocks) {
         check(inside(p, this.bounds) && !targets.has(String(p)) && !parcelAt(this.state, p[0], p[2]));
         const item = state.slice("minecraft:".length);
@@ -163,7 +170,7 @@ export class SurvivalQueue extends SurvivalActions {
         const current = this.name(p);
         if (current === item || skipped.has(String(p))) continue;
         if (current === "air" || current && plants.has(current)) remaining.push({ p, item, current });
-        else conflict ??= String(p);
+        else conflict ??= { key: String(p), phase: current === undefined ? "unloaded" : "occupied" };
       }
       remaining.sort((a, b) => a.p[1] - b.p[1]);
       if (this.state.scaffold && this.state.scaffold.retryAt <= Date.now()) {
@@ -172,18 +179,23 @@ export class SurvivalQueue extends SurvivalActions {
         await this.cleanup();
         return "pending";
       }
-      if (conflict) return await this.attempt(conflict, async () => { throw new Error("Occupied or unloaded target"); });
+      if (conflict) {
+        this.phase = conflict.phase;
+        return await this.attempt(conflict.key, async () => { throw new Error("Occupied or unloaded target"); });
+      }
       if (job.purpose === "starter_depot" && !this.state.chest && !skipped.has("bootstrap")) {
         const stock = this.inventory();
         const preparing = !this.state.crafting_table || !this.tool("axe") || !this.tool("pickaxe") || !stock.chest;
         if (preparing || !remaining.length || remaining[0].p[1] > Math.min(...job.blocks.map(b => b.position[1]))) {
           return await this.attempt("bootstrap", async () => {
+            this.phase = "bootstrap";
             if (!await this.tend()) check(await this.bootstrap(targets));
             return "pending";
           });
         }
       }
       if (!remaining.length) {
+        this.phase = "reserve";
         const result = skipped.size ? "completed" : await this.attempt("reserve", () => this.reserve());
         if (result === "completed") {
           this.watch = { job: job.id, skipped: [] };
@@ -201,15 +213,22 @@ export class SurvivalQueue extends SurvivalActions {
         (plants.has(t.current) || supportFor(t))) ?? remaining[0];
       const { p, item, current } = target;
       return await this.attempt(String(p), async a => {
+        this.phase = "tend";
         if (await this.tend()) return "pending";
         if (plants.has(current)) {
+          this.phase = "clear";
           await this.dig(p, current);
           return "pending";
         }
+        this.phase = "support";
         const support = supportFor(target);
         check(support);
-        if (!this.inventory()[item]) await this.supply(item);
+        if (!this.inventory()[item]) {
+          this.phase = "supply";
+          await this.supply(item);
+        }
         else {
+          this.phase = "place";
           try { await this.place(p, item, support); }
           catch (error) {
             if (!(error instanceof Unreachable)) throw error;
@@ -233,7 +252,8 @@ export class SurvivalQueue extends SurvivalActions {
         }
         return "pending";
       });
-    } catch {
+    } catch (error) {
+      if (this.phase === "prepare") this.report(error);
       return "blocked";
     } finally { this.running = false; }
   }
@@ -584,6 +604,7 @@ export class SurvivalQueue extends SurvivalActions {
       }
       if (attempts >= 4 || grove.length >= 64) break;
     }
+    this.phase = "grove";
     throw new Error("No available grove");
   }
 

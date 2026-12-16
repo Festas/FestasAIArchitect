@@ -66,6 +66,8 @@ export const CLEARABLE = new Set(["short_grass", "tall_grass", "fern", "large_fe
   "mangrove_leaves", "cherry_leaves", "pale_oak_leaves", "azalea_leaves", "flowering_azalea_leaves"]);
 const free = (name: string | undefined) => name === "minecraft:air" ||
   !!name?.startsWith("minecraft:") && CLEARABLE.has(name.slice(10));
+export const FOUNDATION_GROUND: ReadonlySet<string> = new Set(["grass_block", "dirt", "coarse_dirt",
+  "rooted_dirt", "podzol", "moss_block", "stone", "andesite", "granite", "diorite", "tuff", "sand", "gravel"]);
 
 export type SiteRejection = "footprint" | "slope" | "stair" | "entrance" | "street" | "occupied" | "palette";
 
@@ -98,7 +100,7 @@ function fit(land: CellSurvey, plan: GeneratedPlan, selection: Selection, charte
     if (!column.claimAllowed || column.artificial || column.water || column.ground === undefined) return;
     const y = column.ground;
     const material = land.materialAt(land.originX + x, y, land.originZ + z);
-    if (!material || !/^minecraft:(grass_block|dirt|coarse_dirt|rooted_dirt|podzol|moss_block|stone|andesite|granite|diorite|tuff|sand|gravel)$/.test(material)) return;
+    if (!material?.startsWith("minecraft:") || !FOUNDATION_GROUND.has(material.slice(10))) return;
     return y;
   };
   const clear = (x: number, z: number, from: number, to: number) => {
