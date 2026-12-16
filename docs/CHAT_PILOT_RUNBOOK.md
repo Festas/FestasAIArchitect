@@ -113,7 +113,7 @@ Das Repository ist öffentlich, daher veröffentlicht der Workflow niemals Roh-L
 sudo -iu festas-ai-deploy /home/festas-ai-deploy/festas-ai-architect/current/scripts/chat-pilot-remote.sh login-code
 ```
 
-Preis-/Budgetwerte stehen in `deploy/chat-pilot.env` (Gemini API Standard, geprüft am 2026-12-15; 0,25 USD und 20.000 Tokens pro Tag). Bei Preisänderungen Werte und `LLM_PRICE_TABLE_VERSION` gemeinsam aktualisieren. Docker-Zugriff für den Deploy-Benutzer richtet der Host-Administrator separat ein; fehlt er, bricht `preflight` mit `docker=missing` oder `docker=no-access` ab.
+Preis-/Budgetwerte stehen in `deploy/chat-pilot.env` (Gemini API Standard, geprüft am 2026-12-15; 0,25 USD und 200.000 Tokens pro Tag). Das USD-Limit ist die bindende Kostengrenze; ein Planer-Aufruf reserviert bis zu 8.700 Tokens. Der Deploy ersetzt den früher gesetzten Wert `20000` einmalig, andere Betreiberwerte bleiben erhalten. `status` zeigt Tagesverbrauch (`llm_today_*`) und Baufortschritt (`architect_progress`). Bei Preisänderungen Werte und `LLM_PRICE_TABLE_VERSION` gemeinsam aktualisieren. Docker-Zugriff für den Deploy-Benutzer richtet der Host-Administrator separat ein; fehlt er, bricht `preflight` mit `docker=missing` oder `docker=no-access` ab.
 
 ## 4b. Autonomer Architekt
 
