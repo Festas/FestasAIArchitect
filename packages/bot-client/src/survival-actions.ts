@@ -26,6 +26,8 @@ export class SightUnavailable extends Unreachable {}
 export class ClaimUnavailable extends Error {}
 export class DigFailure extends Error {}
 
+const unsafeFooting = new Set(["water", "lava", "powder_snow"]);
+
 /** The pathfinder can only walk. All mutations go through an explicit live check. */
 export class SurvivalActions {
   protected deadline = Infinity;
@@ -80,7 +82,7 @@ export class SurvivalActions {
     } finally { clearInterval(timer); }
   }
 
-  private async walk(goal: InstanceType<typeof goals.Goal>) {
+  private movements() {
     const bot = this.bot;
     if (!bot.pathfinder) pathfinder(bot);
     const m = new Movements(bot);
@@ -90,12 +92,14 @@ export class SurvivalActions {
     m.maxDropDown = 3;
     m.scafoldingBlocks = [];
     m.placeCost = Infinity;
-    const unsafe = (name: string) => ["water", "lava", "powder_snow"].includes(name);
     m.exclusionAreasStep.push(b => b.position && inside(coords(b.position), this.bounds) &&
-      !unsafe(b.name) ? 0 : 100);
-    let found = false;
-    for (const { result } of bot.pathfinder.getPathFromTo(m, bot.entity.position, goal, {
-      timeout: 1000, tickTimeout: 20, optimizePath: false
+      !unsafeFooting.has(b.name) ? 0 : 100);
+    return m;
+  }
+
+  private async search(m: InstanceType<typeof Movements>, goal: InstanceType<typeof goals.Goal>, range?: number) {
+    for (const { result } of this.bot.pathfinder.getPathFromTo(m, this.bot.entity.position, goal, {
+      timeout: 1000, tickTimeout: 20, optimizePath: false, ...(range === undefined ? {} : { searchRadius: range })
     })) {
       // Pathfinder's declarations omit the intermediate status yielded at the tick deadline.
       if (String(result.status) === "partial") {
@@ -103,13 +107,18 @@ export class SurvivalActions {
         this.live();
         continue;
       }
-      if (result.status !== "success" || result.path.length > 96) throw new Unreachable();
-      check(result.path.every(n => inside(coords(n), this.bounds) && !n.toBreak.length && !n.toPlace.length));
-      if (result.path.some(n => unsafe(this.name(coords(n)) ?? ""))) throw new Unreachable();
-      found = true;
-      break;
+      return result;
     }
-    if (!found) throw new Unreachable();
+    throw new Unreachable();
+  }
+
+  private async walk(goal: InstanceType<typeof goals.Goal>) {
+    const bot = this.bot;
+    const m = this.movements();
+    const result = await this.search(m, goal);
+    if (result.status !== "success" || result.path.length > 96) throw new Unreachable();
+    check(result.path.every(n => inside(coords(n), this.bounds) && !n.toBreak.length && !n.toPlace.length));
+    if (result.path.some(n => unsafeFooting.has(this.name(coords(n)) ?? ""))) throw new Unreachable();
     bot.pathfinder.setMovements(m);
     const start = Date.now();
     let watchdog: ReturnType<typeof setInterval> | undefined;
@@ -140,6 +149,18 @@ export class SurvivalActions {
   }
 
   async travel(p: Position) { await this.stand(p); }
+
+  async travelToward(target: Position) {
+    check(inside(target, this.bounds));
+    const result = await this.search(this.movements(), new goals.GoalBlock(...target), 24);
+    const distance = ([x,y,z]: Position) => Math.hypot(x-target[0], y-target[1], z-target[2]);
+    const initial = distance(coords(this.bot.entity.position));
+    // A search ending at unloaded terrain can still return a path to its best reachable node.
+    const point = result.path.slice(0, 24).map(coords).reverse()
+      .find(p => this.canStand(p) && distance(p) < initial - 1);
+    if (!point) throw new Unreachable();
+    await this.stand(point);
+  }
 
   private passable(p: Position) {
     const block = this.at(p);
