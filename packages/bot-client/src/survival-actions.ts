@@ -21,7 +21,9 @@ export function inside(p: Position, bounds: SnapshotBounds) {
 }
 
 export class Unreachable extends Error {}
+export class SightUnavailable extends Unreachable {}
 export class ClaimUnavailable extends Error {}
+export class DigFailure extends Error {}
 
 /** The pathfinder can only walk. All mutations go through an explicit live check. */
 export class SurvivalActions {
@@ -50,7 +52,7 @@ export class SurvivalActions {
     const start = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (!this.at(p) || await Promise.race([this.allowed(p), new Promise<boolean>(resolve => {
+      if (!this.at(p) || await Promise.race([this.allowed(p).catch(() => false), new Promise<boolean>(resolve => {
         timer = setTimeout(() => resolve(false), Math.min(5000, this.deadline - start));
       })]) !== true || Date.now() - start >= 5000) throw new ClaimUnavailable();
     } finally { clearTimeout(timer); }
@@ -174,20 +176,21 @@ export class SurvivalActions {
     };
     if (!visible()) {
       const candidates = [];
+      let blockedSight = false;
       for (let dy = -5; dy <= 1; dy++) for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
         if (!clearing && dx === 0 && dz === 0) continue;
         const feet = add(target, [dx, dy, dz]);
         const eye = this.vector(feet).offset(.5, 1.6, .5);
-        if (eye.distanceTo(center) <= 4.2 && this.canStand(feet) &&
-          unobstructed(eye)) {
-          candidates.push(new goals.GoalBlock(...feet));
+        if (eye.distanceTo(center) <= 4.2 && this.canStand(feet)) {
+          if (unobstructed(eye)) candidates.push(new goals.GoalBlock(...feet));
+          else blockedSight = true;
         }
       }
-      if (!candidates.length) throw new Unreachable();
+      if (!candidates.length) throw blockedSight ? new SightUnavailable() : new Unreachable();
       await this.walk(new goals.GoalCompositeAny(candidates));
     }
     await this.permit(p);
-    if (!visible()) throw new Unreachable();
+    if (!visible()) throw new SightUnavailable();
     return this.at(p)!;
   }
 
@@ -208,16 +211,18 @@ export class SurvivalActions {
   protected async dig(p: Position, expected: string, tool?: string, safe?: () => boolean) {
     if (tool) await this.equip(tool);
     const b = await this.reach(p, p, CLEARABLE.has(expected));
-    check(b.name === expected && b.diggable && this.bot.canDigBlock(b) && (!tool || this.bot.heldItem?.name === tool));
-    if (expected.endsWith("_leaves")) check(b.getProperties().persistent === false);
-    check(!safe || safe());
-    const started = Date.now();
-    const guard = setInterval(() => {
-      try { this.live(); check(Date.now() - started < 10_000); } catch { this.bot.stopDigging(); }
-    }, 200);
-    try { await this.interaction(() => this.bot.dig(b)); } finally { clearInterval(guard); }
-    this.live();
-    check(this.name(p) === "air");
+    try {
+      check(b.name === expected && b.diggable && this.bot.canDigBlock(b) && (!tool || this.bot.heldItem?.name === tool));
+      if (expected.endsWith("_leaves")) check(b.getProperties().persistent === false);
+      check(!safe || safe());
+      const started = Date.now();
+      const guard = setInterval(() => {
+        try { this.live(); check(Date.now() - started < 10_000); } catch { this.bot.stopDigging(); }
+      }, 200);
+      try { await this.interaction(() => this.bot.dig(b)); } finally { clearInterval(guard); }
+      this.live();
+      check(this.name(p) === "air");
+    } catch { throw new DigFailure(); }
   }
 
   protected async place(p: Position, item: string, support: Position) {
