@@ -96,26 +96,31 @@ test("1.21.4 fixture leaves denied trees and persistent foliage untouched", asyn
 });
 
 test("harvest reports bounded, redacted failure categories", async () => {
-  const cases = ["claim", "path", "sight", "dig"] as const;
-  for (const reason of cases) {
-    const f = fixture(async () => reason !== "claim");
+  const cases = ["claim", "claim-error", "path", "sight", "dig", "readback"] as const;
+  for (const scenario of cases) {
+    const reason = scenario === "claim-error" ? "claim" : scenario === "readback" ? "dig" : scenario;
+    const f = fixture(async () => {
+      if (scenario === "claim-error") throw new Error("private diagnostic detail");
+      return scenario !== "claim";
+    });
     f.tree(8, 0);
-    if (reason === "path") f.bot.pathfinder.getPathFromTo = function* () {
+    if (scenario === "path") f.bot.pathfinder.getPathFromTo = function* () {
       yield { result: { status: "noPath", path: [], cost: 0, time: 0, visitedNodes: 0, generatedNodes: 0 },
         astarContext: null } as never;
     };
-    if (reason === "sight") {
+    if (scenario === "sight") {
       f.bot.canSeeBlock = () => false;
       f.bot.world.raycast = () => ({}) as never;
     }
-    if (reason === "dig") f.bot.canDigBlock = () => false;
+    if (scenario === "dig") f.bot.canDigBlock = () => false;
+    if (scenario === "readback") f.bot.dig = async () => {};
     const warnings: string[] = [];
     const original = console.warn;
     console.warn = (...args) => { warnings.push(args.join(" ")); };
     try { assert.equal(await f.queue().tick(job), "blocked"); }
     finally { console.warn = original; }
     assert.ok(warnings.includes(`Architect harvest failure (${reason})`), warnings.join("\n"));
-    assert.ok(warnings.every(w => !w.includes("8,65,0")));
+    assert.ok(warnings.every(w => !w.includes("8,65,0") && !w.includes("private diagnostic detail")));
     assert.deepEqual(f.cuts, []);
   }
 });
