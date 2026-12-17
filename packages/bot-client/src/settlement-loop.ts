@@ -587,9 +587,12 @@ export class SettlementLoop {
     }
     const plan = generateCastle(recipe, best.rotation);
     // Paper owns claims: every column of the parcel must be buildable for the architect.
-    for (let x = best.ox; x < best.ox + plan.width; x += 30) for (let z = best.oz; z < best.oz + plan.depth; z += 30) {
+    // Tiles stay within the bridge's per-request claim verification bound (2 chunks per tick = 512 columns).
+    const tile = 22;
+    for (let x = best.ox; x < best.ox + plan.width; x += tile) for (let z = best.oz; z < best.oz + plan.depth; z += tile) {
       const min: Position = [x, best.y - 4, z];
-      const max: Position = [Math.min(x + 29, best.ox + plan.width - 1), best.y + 4, Math.min(z + 29, best.oz + plan.depth - 1)];
+      const max: Position = [Math.min(x + tile - 1, best.ox + plan.width - 1), best.y + 4,
+        Math.min(z + tile - 1, best.oz + plan.depth - 1)];
       const terrain = await this.reader.snapshot("terrain", min, max, TerrainSnapshotSchema);
       if (!valid()) return "paused";
       if (terrain.columns.some(column => column.claim !== "allowed")) {
