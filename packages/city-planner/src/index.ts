@@ -17,6 +17,10 @@ export {
   EXPERT_PRINCIPLES, CASTLE_MARGIN
 } from "./castle.js";
 export type { CastleRecipe, CastlePlan, CastleBlock, CastleContext } from "./castle.js";
+export {
+  HouseRecipeSchema, generateHouse, normalizeHouse, synthesizeHouse, fallbackHouse, HOUSE_PLOT, HOUSE_PRINCIPLES
+} from "./house.js";
+export type { HouseRecipe, HousePlan, HouseContext } from "./house.js";
 export { Evolution, type Selection } from "./evolution.js";
 export { CityPlanner } from "./planner.js";
 export type { PlannerOptions, PlannerStore, PlannerTickInput, PlannerTickResult } from "./planner.js";

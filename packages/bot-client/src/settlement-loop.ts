@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { Bot } from "mineflayer";
 import {
-  castleElevations, castleMetrics, EXPERT_PRINCIPLES, fallbackCastle, generateCastle, inventCharter, readRecipe, saveRecipe,
+  castleElevations, castleMetrics, EXPERT_PRINCIPLES, fallbackCastle, fallbackHouse, generateCastle, generateHouse,
+  HOUSE_PLOT, inventCharter, synthesizeHouse, type HouseRecipe, readRecipe, saveRecipe,
   synthesizeCastle, synthesizeRecipe, type CastleRecipe, type GeneratedPlan, type Selection, type SiteSurvey
 } from "@festas/city-planner";
 import {
@@ -20,7 +21,7 @@ import { frontierRoad, inspectBuilt, signLines } from "./frontier.js";
 import { ClaimUnavailable, coords, SurvivalActions, Unreachable, up } from "./survival-actions.js";
 import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.js";
 import {
-  decodeSite, encodeSite, inspectLandmark, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
+  decodeSite, designOf, encodeSite, houseState, inspectLandmark, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
   rotationToward, surveyParcel, type LandmarkState
 } from "./landmark.js";
 
@@ -486,6 +487,11 @@ export class SettlementLoop {
         choice.district = `${district+1} Neu-${charter.name}: ${survey.biomes[0].name.slice(10)}`.slice(0,128);
         delete choice.reuse;
       }
+      // Harbours and outposts keep their waterfront templates; every settlement house is an expert design.
+      if (this.bridgeBuild && !grown) {
+        return this.planHouse(bot, charter, valid, choice, i, j, land.originX, land.originZ, survey,
+          charter.name);
+      }
       const plan = await this.blueprint(choice);
       if (!plan) return "deferred";
       const job = siteProject(land, plan, choice, charter, this.mode,i,j,
@@ -513,6 +519,57 @@ export class SettlementLoop {
     } finally {
       this.db.releaseExecutorLease(lease, Date.now());
     }
+  }
+
+  /**
+   * Expert house: free-tier model picks bounded parameters (deterministic expert fallback), the generator
+   * makes every block, and the phased bridge pipeline levels the plot and builds it.
+   */
+  private async planHouse(bot: Bot, charter: ArchitecturalCharter, valid: () => boolean, choice: Selection,
+    i: number, j: number, ox: number, oz: number, survey: SiteSurvey, town: string): Promise<string> {
+    const cells = this.db.listArchitectCells();
+    const rotation = rotationToward(i, j, cells, 1);
+    const seed = Math.floor(Math.random() * 2_147_483_647);
+    const climate = survey.biomes.slice(0, 2).map(b => b.name).join(", ");
+    let recipe: HouseRecipe | undefined;
+    if (this.planner.ready()) {
+      const neighbours = cells.filter(c => c.state === "built" && Math.abs(c.i - i) + Math.abs(c.j - j) <= 2)
+        .map(c => c.label).slice(0, 6);
+      try {
+        recipe = await synthesizeHouse({ settlement: charter.name, climate, identity: charter.identity,
+          purpose: choice.purpose, era: choice.era, district: choice.district,
+          lessons: this.state.designAdvice().map(a => ({ variant: a.variant, purpose: a.purpose, score: a.score,
+            improve: a.improve })), neighbours }, this.model, request => this.planner.call(request));
+        recipe = { ...recipe, seed };
+        console.info("Architect house designed by model");
+      } catch {
+        console.warn("Architect house design fallback");
+      }
+      if (!valid()) return "paused";
+    }
+    recipe ??= fallbackHouse(seed, choice.purpose, climate, `${charter.name.slice(0, 24)} Haus`);
+    const plan = generateHouse(recipe, rotation, choice.purpose);
+    const offset = Math.floor((CELL_SIZE - HOUSE_PLOT) / 2);
+    const parcel = surveyParcel(bot, plan, ox + offset, oz + offset);
+    if (typeof parcel === "string") {
+      console.info(`Architect skipped cell (${parcel})`);
+      if (parcel !== "unloaded") this.db.putArchitectCell({ i, j, kind: "skipped", label: parcel, jobId: null,
+        attempts: 1, updatedAt: Date.now(), state: "skipped" });
+      return "skipped";
+    }
+    const origin: Position = [ox + offset, parcel.y, oz + offset];
+    const site = encodeSite(parcel.blocks, origin);
+    const state = houseState(plan.recipe, choice.purpose, rotation, i, j, origin, site.length);
+    const job = landmarkJob(state, this.mode, town, decodeSite(site[0] ?? "", origin));
+    this.db.transaction(() => {
+      this.state.start(choice, `expert-${state.id}`, plan.variant, ox, oz);
+      this.db.setArchitectMeta(this.key + "landmark", JSON.stringify(state));
+      site.forEach((chunk, n) => this.db.setArchitectMeta(`${this.key}landmarkSite${n}`, chunk));
+      this.store(job);
+      this.db.setArchitectMeta(this.key + "candidate", "");
+    });
+    console.info(`Architect house queued ${plan.blocks.length + parcel.blocks.length} blocks`);
+    return "house-queued";
   }
 
   private landmarkDue() {
@@ -688,6 +745,7 @@ export class SettlementLoop {
       return "landmark-repair";
     }
     const complete = final.missing.length === 0 && final.unknown === 0;
+    if (state.kind === "house") return this.finishHouse(state, job, complete, final.missing.length);
     const era = this.state.era() ?? "EARLY_VILLAGE";
     const sign = landmarkSign(state);
     const name = state.name.replace(/[^A-Za-z0-9ÄÖÜäöüß -]/g, "").trim();
@@ -717,6 +775,38 @@ export class SettlementLoop {
     }
     console.info(`Architect landmark built ${state.name.replace(/[^A-Za-z0-9 -]/g, "")}`);
     return "landmark-built";
+  }
+
+  private finishHouse(state: LandmarkState, job: PhysicalProject, complete: boolean, missing: number) {
+    const plan = designOf(state);
+    const purpose = state.purpose ?? "residence";
+    const variant = "variant" in plan ? plan.variant : state.name;
+    const completion = Math.max(0, Math.min(1, 1 - missing / Math.max(1, plan.blocks.length)));
+    const era = this.state.era() ?? "EARLY_VILLAGE";
+    this.db.transaction(() => {
+      this.state.finish(complete, completion, 0, true, true);
+      this.db.putArchitectCell({ i: state.i0, j: state.j0, kind: purpose, label: job.schematic, jobId: job.id,
+        attempts: 1, updatedAt: Date.now(), state: complete ? "built" : "partial" });
+      this.db.setSettlementWork(this.key);
+      this.db.setArchitectMeta(this.key + "landmark", "");
+      if (!complete) return;
+      // The critics see base materials of the finished design; the verdict steers the next house.
+      const visible = plan.blocks.map(b => ({ position: b.position, state: "minecraft:" + baseBlock(b.state) }));
+      try {
+        this.db.setArchitectMeta(designViewKey(this.key, `expert-${state.id}`), JSON.stringify(elevations(visible)));
+      } catch { /* Oversized views are simply not critiqued. */ }
+      this.advance("housesSinceLandmark");
+      const lines = signLines(job.town ?? this.state.charter()!.name, era, purpose, this.advance("ordinal") + 1);
+      lines[1] = state.name.replace(/[^A-Za-z0-9ÄÖÜäöüß -]/g, "").slice(0, 15) || lines[1];
+      this.state.remember(`${lines[0]}: ${state.name} (${lines[2]}), ${variant}.`.slice(0, 200));
+      if (this.frontier) {
+        const sign = landmarkSign(state);
+        this.db.setArchitectMeta(this.key + "sign", JSON.stringify({ target: sign.target, feet: sign.feet, lines }));
+        this.db.setArchitectMeta(this.key + "signTries", "0");
+      }
+    });
+    console.info(`Architect house ${complete ? "built" : "partial"} ${variant}`);
+    return complete ? "built" : "partial";
   }
 
   /** Expert jury on the real, live blocks of a finished castle; the verdict steers the next design. */
