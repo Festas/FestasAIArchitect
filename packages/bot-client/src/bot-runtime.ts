@@ -247,7 +247,7 @@ export function startBotClient(
           })
           .finally(() => {
             activeArchitectTask = undefined;
-            if (active()) scheduleArchitect(settlement.hasJob() ? 9_000 : Math.min(90_000, architectConfig.intervalMs), active);
+            if (active()) scheduleArchitect(settlement.hasJob() ? 6_000 : Math.min(90_000, architectConfig.intervalMs), active);
           });
       }, delayMs);
     };

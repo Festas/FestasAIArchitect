@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { validateState } from "./block-states.js";
-import { fallbackHouse, generateHouse, HOUSE_PLOT, normalizeHouse, synthesizeHouse } from "./house.js";
+import { fallbackHouse, generateHouse, HOUSE_PLOT, mutateHouse, normalizeHouse, synthesizeHouse } from "./house.js";
 
 const FACES = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 
@@ -30,4 +30,18 @@ test("civic houses are widened and model recipes are normalized", async () => {
   assert.equal(recipe.name, "Haus am Hang");
   await assert.rejects(synthesizeHouse({ settlement: "A", climate: "t", identity: "x", purpose: "residence",
     era: "EARLY_VILLAGE", district: "d", lessons: [], neighbours: [] }, "m", async () => ({ text: "{\"width\":99}" })));
+});
+
+test("evolution mutates one to three traits of a rated parent and stays buildable", () => {
+  const parent = fallbackHouse(11, "residence", "plains", "Lindenhaus");
+  const traits = ["style", "width", "depth", "floors", "jetty", "ridge", "steep", "porch", "chimney", "frame", "infill", "roof", "garden"] as const;
+  let varied = 0;
+  for (let seed = 100; seed < 130; seed++) {
+    const child = mutateHouse(parent, seed, "residence");
+    const changed = traits.filter(t => child[t] !== parent[t]).length;
+    assert.ok(changed <= 4, "small steps (normalisation may adjust one more trait)");
+    if (changed) varied++;
+    for (const block of generateHouse(child, 0, "residence").blocks) validateState(block.state);
+  }
+  assert.ok(varied >= 25, "children differ from their parent");
 });

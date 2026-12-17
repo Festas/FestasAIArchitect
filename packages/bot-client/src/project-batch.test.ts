@@ -4,7 +4,7 @@ import type { Bot } from "mineflayer";
 import type { Position } from "@festas/shared";
 import { validateBuildApplyRequest } from "@festas/shared";
 import type { CityArchitect } from "./architect-loop.js";
-import { inspectBatch, nearbyBatch, PROJECT_BATCH_MAX_VOLUME, projectBatchRequest } from "./project-batch.js";
+import { inspectBatch, nearbyBatch, sameBlock, PROJECT_BATCH_MAX_VOLUME, projectBatchRequest } from "./project-batch.js";
 
 test("journaled writes use only nearby air from the blueprint and exclude the bot's column", () => {
   const stone = (x: number, y: number, z: number) => ({
@@ -104,4 +104,14 @@ test("sparse landmark batches fit the write and readback bounding volume", () =>
       projectBatchRequest("world", "landmark", batch), PROJECT_BATCH_MAX_VOLUME
     ));
   }
+});
+
+test("terrain targets are organic: soil, air variants and meadow plants satisfy cleared or levelled ground", () => {
+  assert.ok(sameBlock("cave_air", "minecraft:air"));
+  assert.ok(sameBlock("short_grass", "minecraft:air"));
+  assert.ok(sameBlock("minecraft:dirt", "minecraft:grass_block[snowy=false]"));
+  assert.ok(sameBlock("grass_block", "minecraft:dirt"));
+  assert.ok(!sameBlock("oak_log", "minecraft:air"));
+  assert.ok(!sameBlock("dirt", "minecraft:oak_planks"));
+  assert.ok(sameBlock("oak_stairs", "minecraft:oak_stairs[facing=east]"));
 });

@@ -21,6 +21,22 @@ export const NATURAL_TERRAIN = new Set([
     .flatMap(wood => [`${wood}_log`, `${wood}_leaves`])
 ]);
 
+const AIRY = new Set(["air", "cave_air", "void_air"]);
+const SOIL = new Set(["grass_block", "dirt", "coarse_dirt", "rooted_dirt", "podzol", "moss_block", "mycelium"]);
+const MEADOW = /^(short_grass|tall_grass|fern|large_fern|short_dry_grass|tall_dry_grass|leaf_litter|pink_petals|wildflowers|bush|firefly_bush|dandelion|poppy|blue_orchid|allium|azure_bluet|red_tulip|orange_tulip|white_tulip|pink_tulip|oxeye_daisy|cornflower|lily_of_the_valley|moss_carpet)$/;
+
+/**
+ * Whether the observed block fulfils a target. Terrain targets are organic: any soil satisfies grass or dirt,
+ * and cleared space may keep air variants or low meadow plants. Built blocks must match their base name.
+ */
+export function sameBlock(actual: string, target: string) {
+  const a = actual.replace(/^minecraft:/, "").split("[")[0], t = baseBlock(target);
+  if (a === t) return true;
+  if (t === "air") return AIRY.has(a) || MEADOW.test(a);
+  if (t === "grass_block" || t === "dirt") return SOIL.has(a);
+  return false;
+}
+
 /** Blocks that need their supporting wall or post in place first; they go after structure on the same level. */
 const DECOR = /(lantern|banner|torch|_sign)$/;
 
@@ -29,7 +45,7 @@ export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot
   const distance = ([x,y,z]: Position) => Math.hypot(x+.5-feet.x, y+.5-feet.y, z+.5-feet.z);
   const writable = ({position: [x,y,z], state}: Blocks[number]) => {
     const name = bot.blockAt(feet.offset(x-feet.x,y-feet.y,z-feet.z))?.name;
-    return name !== undefined && name !== baseBlock(state) && (name === "air" || NATURAL_TERRAIN.has(name));
+    return name !== undefined && !sameBlock(name, state) && (AIRY.has(name) || NATURAL_TERRAIN.has(name));
   };
   const open = blocks.filter(b => distance(b.position) <= reach && !skip.has(String(b.position)) && writable(b));
   const structural = Math.min(...open.filter(b => !DECOR.test(baseBlock(b.state))).map(b => b.position[1]));
@@ -112,7 +128,7 @@ export async function inspectBatch(reader: Reader, world: string, blocks: Blocks
   const height = max[1]-min[1]+1, depth = max[2]-min[2]+1;
   const actual = blocks.map(({position: [x,y,z]}) =>
     snap.palette[snap.indices[((x-min[0])*depth + z-min[2])*height + y-min[1]]]?.split("[")[0]);
-  if (actual.every((state,i) => state === "minecraft:" + baseBlock(blocks[i].state))) return "confirmed";
+  if (actual.every((state,i) => state !== undefined && sameBlock(state, blocks[i].state))) return "confirmed";
   if (actual.every((state,i) => state === (before[i] ?? "minecraft:air"))) return "unchanged";
   console.warn("Architect bridge readback mismatch");
   return "unknown";

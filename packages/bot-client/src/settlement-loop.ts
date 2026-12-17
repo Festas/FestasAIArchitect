@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { Bot } from "mineflayer";
 import {
-  castleElevations, castleMetrics, EXPERT_PRINCIPLES, fallbackCastle, fallbackHouse, generateCastle, generateHouse,
+  castleElevations, castleMetrics, EXPERT_PRINCIPLES, fallbackCastle, fallbackHouse, generateCastle, generateHouse, mutateHouse,
   FACING, generateStreet, HOUSE_PLOT, inventCharter, layoutTown, nextStreetToward, reviewTown, SIDE_STEP, streetDistances,
   streetLinks, synthesizeHouse, synthesizeTownNames, townMap, townPlots, TownPlanSchema, type HouseRecipe, type StreetRecipe,
   type TownCell, type TownPlan, type TownPlot, type TownStreet, readRecipe, saveRecipe,
@@ -24,12 +24,23 @@ import { ClaimUnavailable, coords, SurvivalActions, Unreachable, up } from "./su
 import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.js";
 import {
   decodeSite, demolishState, designOf, encodeSite, houseState, streetState, surveyStreet, inspectLandmark, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
-  rotationToward, surveyParcel, type LandmarkState
+  rotationToward, surveyParcel, type Apron, type LandmarkState
 } from "./landmark.js";
 
 /** Cells that carry streets, plazas, parks or a running demolition rather than a building. */
 const INFRASTRUCTURE = new Set(["landmark", "street", "plaza", "park", "demolition", "skipped"]);
 const cellKey = (i: number, j: number) => `${i},${j}`;
+const PHASE_WORDS: Record<string, string> = {
+  site: "ich forme das Gelände", structure: "jetzt ziehe ich die Wände hoch", roof: "der Dachstuhl kommt",
+  details: "Fensterläden, Laternen und Feinschliff", garden: "zum Schluss der Garten",
+  walls: "die Ringmauer wächst", towers: "die Türme steigen", keep: "der Bergfried entsteht", court: "der Burghof wird belebt",
+  paving: "ich pflastere die Straße", furniture: "Laternen und Bänke", green: "Bäume und Beete"
+};
+/** Name of the design phase a pipeline state is in ("site" for terraforming). */
+function designPhaseName(state: LandmarkState) {
+  if (state.phase < state.siteChunks) return "site";
+  try { return designOf(state).phases[state.phase - state.siteChunks]?.name ?? ""; } catch { return ""; }
+}
 
 interface Planner {
   ready(): boolean;
@@ -210,6 +221,7 @@ export class SettlementLoop {
             this.db.setArchitectMeta(batchKey, JSON.stringify({
               project: job.id, positions: blocks.map(b => String(b.position)), deadline: Date.parse(request.deadline), before
             }));
+            await this.gesture(bot, blocks.map(b => b.position));
             const result = await this.reader.applyProjectBatch(request);
             if (!valid()) return "paused";
             if (result.status === "completed") {
@@ -324,7 +336,7 @@ export class SettlementLoop {
           }
         }
         // Landmarks are only ever placed through the guarded bridge, never gathered by hand.
-        if (job.landmark) return "landmark-building";
+        if (job.landmark) return await this.inspectWalk(bot, job, walker) ? "landmark-inspecting" : "landmark-building";
         const action = async (point: Position, material: string, lines?: string[]) => {
           if (!valid()) return false;
           if (distance(point, coords(bot.entity.position)) > 5) {
@@ -546,6 +558,7 @@ export class SettlementLoop {
     const seed = Math.floor(Math.random() * 2_147_483_647);
     const climate = survey.biomes.slice(0, 2).map(b => b.name).join(", ");
     let recipe: HouseRecipe | undefined;
+    const ranked = this.rankedGenomes();
     if (this.planner.ready()) {
       const neighbours = cells.filter(c => c.state === "built" && Math.abs(c.i - i) + Math.abs(c.j - j) <= 2)
         .map(c => c.label).slice(0, 6);
@@ -553,7 +566,9 @@ export class SettlementLoop {
         recipe = await synthesizeHouse({ settlement: charter.name, climate, identity: charter.identity,
           purpose: choice.purpose, era: choice.era, district: choice.district,
           lessons: this.state.designAdvice().map(a => ({ variant: a.variant, purpose: a.purpose, score: a.score,
-            improve: a.improve })), neighbours }, this.model, request => this.planner.call(request));
+            improve: a.improve })), neighbours,
+          exemplars: [...ranked.slice(0, 3), ...ranked.slice(3).slice(-2)].map(({ recipe: { seed: _s, name: _n, schemaVersion: _v, ...traits }, score }) =>
+            ({ recipe: traits, score })) }, this.model, request => this.planner.call(request));
         recipe = { ...recipe, seed };
         console.info("Architect house designed by model");
       } catch {
@@ -561,10 +576,16 @@ export class SettlementLoop {
       }
       if (!valid()) return "paused";
     }
+    if (!recipe && ranked.length >= 2 && Math.random() < 0.75) {
+      // Tournament over the three best-rated houses, then a small mutation: learning without a model call.
+      const parent = ranked[Math.floor(Math.random() * Math.min(3, ranked.length))];
+      recipe = mutateHouse(parent.recipe, seed, choice.purpose, `${parent.recipe.name.slice(0, 30)} II`);
+      console.info(`Architect house evolved from score ${parent.score}`);
+    }
     recipe ??= fallbackHouse(seed, choice.purpose, climate, `${charter.name.slice(0, 24)} Haus`);
     const plan = generateHouse(recipe, rotation, choice.purpose);
     const offset = Math.floor((CELL_SIZE - HOUSE_PLOT) / 2);
-    const parcel = surveyParcel(bot, plan, ox + offset, oz + offset, tolerateSigns);
+    const parcel = surveyParcel(bot, plan, ox + offset, oz + offset, tolerateSigns, this.apron([[i, j]]));
     if (typeof parcel === "string") {
       console.info(`Architect skipped cell (${parcel})`);
       if (parcel !== "unloaded") this.db.putArchitectCell({ i, j, kind: "skipped", label: parcel, jobId: null,
@@ -583,7 +604,83 @@ export class SettlementLoop {
       this.db.setArchitectMeta(this.key + "candidate", "");
     });
     console.info(`Architect house queued ${plan.blocks.length + parcel.blocks.length} blocks`);
+    this.say(bot, `Neues Projekt: ${state.name} (${plan.recipe.style === "timber" ? "Fachwerk" : plan.recipe.style === "stone" ? "Stein" : "Backstein"}, ${plan.recipe.floors} Etage${plan.recipe.floors > 1 ? "n" : ""}). Zuerst forme ich das Gelände.`);
     return "house-queued";
+  }
+
+  /** Face the batch and swing the arm, so watchers see the bot build rather than blocks appearing from nowhere. */
+  private async gesture(bot: Bot, targets: Position[]) {
+    if (!targets.length || typeof bot.lookAt !== "function") return;
+    const c = targets.reduce((a, p) => [a[0] + p[0], a[1] + p[1], a[2] + p[2]], [0, 0, 0]).map(v => v / targets.length);
+    const feet = bot.entity.position;
+    try {
+      await bot.lookAt(feet.offset(c[0] + .5 - feet.x, c[1] + .5 - feet.y, c[2] + .5 - feet.z), false);
+      bot.swingArm?.("right");
+    } catch { /* Cosmetic only. */ }
+  }
+
+  /**
+   * While a phase waits on stubborn blocks, walk to a vantage point near what is still missing and look it over:
+   * that brings the blocks into reach for the next batch and shows the bot inspecting its work.
+   */
+  private async inspectWalk(bot: Bot, job: PhysicalProject, walker: SurvivalActions) {
+    const key = this.key + "inspectAt";
+    if (Number(this.db.getArchitectMeta(key) ?? 0) > Date.now()) return false;
+    this.db.setArchitectMeta(key, String(Date.now() + 45_000));
+    const missing = inspectLandmark(bot, job.blocks).missing;
+    const focus = missing[Math.floor(Math.random() * missing.length)]?.position ?? job.origin;
+    const spots = [[3, 0], [-3, 0], [0, 3], [0, -3], [4, 4], [-4, 4], [4, -4], [-4, -4]]
+      .flatMap(([dx, dz]) => {
+        const stance = [0, -1, 1, -2, 2].map(dy => [focus[0] + dx, focus[1] + dy, focus[2] + dz] as Position)
+          .map(point => walker.roadStance(point)).find(point => point !== undefined);
+        return stance ? [stance] : [];
+      });
+    const spot = spots[Math.floor(Math.random() * spots.length)];
+    try {
+      if (spot) await walker.travelToward(spot);
+      await this.gesture(bot, [focus]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A phase with only a few stubborn blocks left moves on quickly; a final rescan and repair follow anyway. */
+  private stallLimit(missing: number, total: number) {
+    return missing <= Math.max(4, total * 0.03) ? 3 * 60_000 : 10 * 60_000;
+  }
+
+  /** Organic slope around a plot that never touches streets, other buildings or reserved groves and quarries. */
+  private apron(own: [number, number][]): Apron {
+    const mine = new Set(own.map(([i, j]) => `${i},${j}`));
+    const used = new Set(this.db.listArchitectCells().filter(c => c.state !== "skipped").map(c => `${c.i},${c.j}`));
+    const cell = (v: number) => Math.floor((v + CELL_SIZE / 2) / CELL_SIZE);
+    return { width: 4, keep: (x, z) => {
+      const id = `${cell(x)},${cell(z)}`;
+      return !mine.has(id) && used.has(id) || reserved(this.db, x, z);
+    } };
+  }
+
+  private genomes(): { id: string; purpose: string; recipe: HouseRecipe }[] {
+    try { return JSON.parse(this.db.getArchitectMeta(this.key + "houseGenomes") ?? "[]"); } catch { return []; }
+  }
+
+  /** Finished houses ranked by critic score plus player likes: the fitness of the house evolution. */
+  private rankedGenomes() {
+    const genomes = this.genomes();
+    const scores = this.state.scores(genomes.map(g => g.id));
+    return genomes.flatMap(g => {
+      const rated = scores.get(g.id);
+      return rated ? [{ ...g, score: rated.score + Math.min(3, rated.likes) }] : [];
+    }).sort((a, b) => b.score - a.score);
+  }
+
+  /** Short in-character progress notes in chat so watchers can follow along; at most one every three minutes. */
+  private say(bot: Bot, message: string) {
+    const key = this.key + "saidAt";
+    if (Number(this.db.getArchitectMeta(key) ?? 0) > Date.now()) return;
+    this.db.setArchitectMeta(key, String(Date.now() + 3 * 60_000));
+    try { bot.chat(message.replace(/[^\p{L}\p{N} .,:;!?()'’–-]/gu, "").slice(0, 200)); } catch { /* Best effort. */ }
   }
 
   private landmarkDue() {
@@ -647,7 +744,9 @@ export class SettlementLoop {
         bad.add(`${i0},${j0}`);
         continue;
       }
-      const parcel = surveyParcel(bot, plan, ox, oz);
+      const own: [number, number][] = [];
+      for (let a = 0; a < LANDMARK_CELLS; a++) for (let b = 0; b < LANDMARK_CELLS; b++) own.push([i0 + a, j0 + b]);
+      const parcel = surveyParcel(bot, plan, ox, oz, false, this.apron(own));
       if (typeof parcel === "string") {
         reasons.push(parcel);
         if (parcel !== "unloaded") bad.add(`${i0},${j0}`);
@@ -726,7 +825,7 @@ export class SettlementLoop {
         console.info(`Architect progress ${placed}/${job.blocks.length} landmark ${job.landmark!.phase + 1}/${job.landmark!.phases}`);
       }
       if (placed < job.blocks.length) return;
-    } else if (placed < job.blocks.length && now - (saved.at ?? now) < 15 * 60_000) return;
+    } else if (placed < job.blocks.length && now - (saved.at ?? now) < this.stallLimit(job.blocks.length - placed, job.blocks.length)) return;
     if (placed < job.blocks.length) console.warn(`Architect landmark phase stalled ${placed}/${job.blocks.length}`);
     let state: LandmarkState | undefined;
     try { state = JSON.parse(this.db.getArchitectMeta(this.key + "landmark") || "null") ?? undefined; } catch { state = undefined; }
@@ -742,6 +841,7 @@ export class SettlementLoop {
         // A missing platform phase is skipped; the castle phases still follow.
         next.phase = next.siteChunks;
       }
+      this.say(bot, `${state.name}: ${PHASE_WORDS[designPhaseName(next)] ?? "nächster Bauabschnitt"} (${next.phase + 1}/${next.phases}).`);
       this.db.transaction(() => {
         this.db.setArchitectMeta(this.key + "landmark", JSON.stringify(next));
         if (state.kind !== "demolish") this.db.setArchitectMeta(`${this.key}landmarkSite${state.phase}`, "");
@@ -763,7 +863,7 @@ export class SettlementLoop {
       return "landmark-repair";
     }
     const complete = final.missing.length === 0 && final.unknown === 0;
-    if (state.kind === "house") return this.finishHouse(state, job, complete, final.missing.length);
+    if (state.kind === "house") return this.finishHouse(bot, state, job, complete, final.missing.length);
     if (state.kind === "street") return this.finishStreet(state, job, complete);
     if (state.kind === "demolish") return this.finishDemolition(state, final.missing.length);
     const era = this.state.era() ?? "EARLY_VILLAGE";
@@ -797,7 +897,7 @@ export class SettlementLoop {
     return "landmark-built";
   }
 
-  private finishHouse(state: LandmarkState, job: PhysicalProject, complete: boolean, missing: number) {
+  private finishHouse(bot: Bot, state: LandmarkState, job: PhysicalProject, complete: boolean, missing: number) {
     const plan = designOf(state);
     const purpose = state.purpose ?? "residence";
     const variant = plan.variant ?? state.name;
@@ -818,6 +918,8 @@ export class SettlementLoop {
       this.advance("housesSinceLandmark");
       this.advance("townWorks");
       this.db.setArchitectMeta(`${this.key}house:${state.i0},${state.j0}`, JSON.stringify(state));
+      this.db.setArchitectMeta(this.key + "houseGenomes", JSON.stringify([...this.genomes(),
+        { id: `expert-${state.id}`, purpose, recipe: state.recipe as HouseRecipe }].slice(-40)));
       const lines = signLines(job.town ?? this.state.charter()!.name, era, purpose, this.advance("ordinal") + 1);
       lines[1] = state.name.replace(/[^A-Za-z0-9ÄÖÜäöüß -]/g, "").slice(0, 15) || lines[1];
       this.state.remember(`${lines[0]}: ${state.name} (${lines[2]}), ${variant}.`.slice(0, 200));
@@ -828,6 +930,7 @@ export class SettlementLoop {
       }
     });
     console.info(`Architect house ${complete ? "built" : "partial"} ${variant}`);
+    if (complete) this.say(bot, `${state.name} ist fertig – schaut es euch an! Als Nächstes plane ich weiter.`);
     return complete ? "built" : "partial";
   }
 
@@ -1101,12 +1204,19 @@ export class SettlementLoop {
   private async reviewTownStep(bot: Bot, plan: TownPlan, cells: TownCell[], charter: ArchitecturalCharter, valid: () => boolean) {
     const works = Number(this.db.getArchitectMeta(this.key + "townWorks") ?? 0);
     const last = Number(this.db.getArchitectMeta(this.key + "townReviewedAt") ?? 0);
-    if (works - last < 6 || !this.planner.ready()) return undefined;
+    if (works - last < 4 || !this.planner.ready()) return undefined;
     this.db.setArchitectMeta(this.key + "townReviewedAt", String(works));
     const origin: [number, number] = [plan.plaza[0] - plan.radius, plan.plaza[1] - plan.radius];
-    const scores = new Map(this.state.designAdvice().map(a => [a.variant, a.score]));
-    const items = cells.filter(c => c.state === "built" && Math.abs(c.i - plan.plaza[0]) <= plan.radius && Math.abs(c.j - plan.plaza[1]) <= plan.radius)
-      .slice(0, 60).map(c => ({ cell: cellKey(c.i, c.j), kind: c.kind, score: scores.get(c.kind) }));
+    const near = cells.filter(c => c.state === "built" && Math.abs(c.i - plan.plaza[0]) <= plan.radius && Math.abs(c.j - plan.plaza[1]) <= plan.radius)
+      .slice(0, 60);
+    const labels = new Map(this.db.listArchitectCells().map(c => [cellKey(c.i, c.j), c.label]));
+    const expertId = (c: TownCell) => /^house-/.test(labels.get(cellKey(c.i, c.j)) ?? "") ? `expert-${labels.get(cellKey(c.i, c.j))!.slice(6)}` : undefined;
+    const scores = this.state.scores(near.flatMap(c => expertId(c) ?? []));
+    const items = near.map(c => {
+      const id = expertId(c);
+      const legacy = !id && !INFRASTRUCTURE.has(c.kind);
+      return { cell: cellKey(c.i, c.j), kind: c.kind, score: id ? scores.get(id)?.score : legacy ? 2 : undefined, ...(legacy ? { legacy: true } : {}) };
+    });
     let review;
     try {
       review = await reviewTown({ map: townMap(plan, cells), origin, items, names: plan.names }, this.model, request => this.planner.call(request));
