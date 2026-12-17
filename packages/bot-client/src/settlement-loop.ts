@@ -131,7 +131,9 @@ export class SettlementLoop {
           if (Date.now() < batch.deadline) return "bridge-review";
           const before = batch.positions.map((key,i) => batch.before?.[i]);
           const ordered = batch.positions.map(key => blocks.find(b => String(b.position) === key)!);
-          const outcome = await inspectBatch(this.reader, this.bounds.world, ordered, batch.deadline, before);
+          // An unloaded or unavailable readback counts as unknown, so the batch expires instead of looping.
+          const outcome = await inspectBatch(this.reader, this.bounds.world, ordered, batch.deadline, before)
+            .catch(() => "unknown" as const);
           if (!valid()) return "bridge-review";
           if (outcome === "unknown") {
             // Never let an unverifiable batch block the queue; the site readback catches any leftovers.
