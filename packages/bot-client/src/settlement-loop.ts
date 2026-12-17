@@ -133,7 +133,11 @@ export class SettlementLoop {
           const ordered = batch.positions.map(key => blocks.find(b => String(b.position) === key)!);
           // An unloaded or unavailable readback counts as unknown, so the batch expires instead of looping.
           const outcome = await inspectBatch(this.reader, this.bounds.world, ordered, batch.deadline, before)
-            .catch(() => "unknown" as const);
+            .catch((error: unknown) => {
+              const code = error instanceof SnapshotUnavailable ? error.code : "other";
+              console.warn(`Architect bridge readback error (${code})`);
+              return "unknown" as const;
+            });
           if (!valid()) return "bridge-review";
           if (outcome === "unknown") {
             // Never let an unverifiable batch block the queue; the site readback catches any leftovers.

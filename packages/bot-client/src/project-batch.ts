@@ -87,11 +87,15 @@ export async function inspectBatch(reader: Reader, world: string, blocks: Blocks
   const age = Date.now() - captured;
   if (snap.bounds.world !== world || !snap.bounds.min.every((v,i) => v === min[i]) ||
       !snap.bounds.max.every((v,i) => v === max[i]) || captured < notBefore ||
-      !(age >= 0 && age <= 5000)) return "unknown";
+      !(age >= 0 && age <= 5000)) {
+    console.warn("Architect bridge readback stale");
+    return "unknown";
+  }
   const height = max[1]-min[1]+1, depth = max[2]-min[2]+1;
   const actual = blocks.map(({position: [x,y,z]}) =>
     snap.palette[snap.indices[((x-min[0])*depth + z-min[2])*height + y-min[1]]]?.split("[")[0]);
   if (actual.every((state,i) => state === blocks[i].state)) return "confirmed";
   if (actual.every((state,i) => state === (before[i] ?? "minecraft:air"))) return "unchanged";
+  console.warn("Architect bridge readback mismatch");
   return "unknown";
 }
