@@ -3,6 +3,7 @@ import { createServer } from "node:net";
 import test from "node:test";
 import {
   BuildResultSchema,
+  BridgeRequestSchema,
   RedisBridgeError,
   validateBuildApplyRequest,
   type BridgeResponse,
@@ -262,4 +263,28 @@ test("survival site fitting clears soft forest vegetation, avoids trunks and rep
   for (let x = x0; x < x0 + CELL_SIZE; x++) for (let z = z0; z < z0 + CELL_SIZE; z++) world.set(`${x},65,${z}`, "minecraft:oak_log");
   assert.equal(siteProject(survey(get, 3, 3), plan, selection, charter, "AUTONOMOUS_SURVIVAL", 3, 3, r => reasons.push(r)), undefined);
   assert.ok(reasons.length === 1);
+});
+
+test("the bot speaks through the bridge with plain, schema-valid text and falls back only for an old bridge", async () => {
+  const sent: unknown[] = [];
+  let code: "INTERNAL" | "LIMIT" | undefined;
+  const bridge = {
+    async request(input: unknown) {
+      sent.push(BridgeRequestSchema.parse(input));
+      const { requestId } = input as { requestId: string };
+      return (code ? { schemaVersion: 1, requestId, status: "error", error: { code, message: "x" } }
+        : { schemaVersion: 1, requestId, status: "ok", snapshotKey: "k" }) as BridgeResponse;
+    },
+    async getSnapshot() { throw new Error("unused"); }
+  } as unknown as ArchitectBridge;
+  const architect = new CityArchitect({ world: "world", presenceWorld: "survival", zone: { minX: -256, maxX: 255, minZ: -256, maxZ: 255 },
+    maxRadiusCells: 3, bridge, store: memoryStore(), log: () => undefined });
+  assert.equal(await architect.say("/op Festas §c Hallo!"), true);
+  assert.equal(await architect.say("Psst", "Festas"), true);
+  assert.deepEqual(sent.map(r => [(r as { operation: string }).operation, (r as { message: string }).message]),
+    [["say", "op Festas c Hallo!"], ["whisper", "Psst"]]);
+  code = "LIMIT";
+  assert.equal(await architect.say("Gleich"), true, "rate limited speech is not repeated via unsigned chat");
+  code = "INTERNAL";
+  assert.equal(await architect.say("Alt"), false, "an older bridge without chat falls back");
 });

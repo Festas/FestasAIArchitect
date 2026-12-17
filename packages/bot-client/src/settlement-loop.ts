@@ -92,7 +92,7 @@ export class SettlementLoop {
   private placed = -1;
 
   constructor(private readonly db: BotDatabase, private readonly reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite"> &
-    Partial<Pick<CityArchitect, "applyProjectBatch">>, cfg: ArchitectConfig,
+    Partial<Pick<CityArchitect, "applyProjectBatch" | "say">>, cfg: ArchitectConfig,
     path: string, private readonly model: string, private readonly planner: Planner,
     private readonly publish?: (payload: string) => Promise<void>) {
     const { minX, maxX, minZ, maxZ } = cfg.zone;
@@ -680,7 +680,9 @@ export class SettlementLoop {
     const key = this.key + "saidAt";
     if (Number(this.db.getArchitectMeta(key) ?? 0) > Date.now()) return;
     this.db.setArchitectMeta(key, String(Date.now() + 3 * 60_000));
-    try { bot.chat(message.replace(/[^\p{L}\p{N} .,:;!?()'’–-]/gu, "").slice(0, 200)); } catch { /* Best effort. */ }
+    const text = message.replace(/[^\p{L}\p{N} .,:;!?()'’–-]/gu, "").slice(0, 200);
+    void (this.reader.say?.(text) ?? Promise.resolve(false))
+      .then(spoken => { if (!spoken) bot.chat(text); }).catch(() => undefined);
   }
 
   private landmarkDue() {
