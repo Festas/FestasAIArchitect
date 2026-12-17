@@ -20,7 +20,7 @@ import { frontierRoad, inspectBuilt, signLines } from "./frontier.js";
 import { ClaimUnavailable, coords, SurvivalActions, Unreachable, up } from "./survival-actions.js";
 import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.js";
 import {
-  decodeSite, encodeSite, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
+  decodeSite, encodeSite, inspectLandmark, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
   rotationToward, surveyParcel, type LandmarkState
 } from "./landmark.js";
 
@@ -518,7 +518,8 @@ export class SettlementLoop {
   private landmarkDue() {
     if (this.db.getArchitectMeta(this.key + "landmark")) return false;
     if (Number(this.db.getArchitectMeta(this.key + "landmarkRetryAt") ?? 0) > Date.now()) return false;
-    const count = Number(this.db.getArchitectMeta(this.key + "landmarkCount") ?? 0);
+    const count = Number(this.db.getArchitectMeta(this.key + "landmarkCount") ?? 0) +
+      Number(this.db.getArchitectMeta(this.key + "landmarkPartial") ?? 0);
     const houses = this.db.listArchitectCells().filter(c => c.state === "built" && c.kind !== "landmark").length;
     return count === 0 ? houses >= 1 : Number(this.db.getArchitectMeta(this.key + "housesSinceLandmark") ?? 0) >= 3;
   }
@@ -637,13 +638,9 @@ export class SettlementLoop {
 
   /** Track live progress of the current landmark phase; advance when done or stalled for 15 minutes. */
   private landmarkProgress(bot: Bot, job: PhysicalProject) {
-    const p = bot.entity.position;
-    const loaded = job.blocks.map(({ position: [x,y,z], state }) => {
-      const block = bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z));
-      return block ? block.name === baseBlock(state) : undefined;
-    });
-    if (loaded.some(seen => seen === undefined)) return;
-    const placed = loaded.filter(Boolean).length;
+    const phase = inspectLandmark(bot, job.blocks);
+    if (phase.unknown) return;
+    const placed = job.blocks.length - phase.missing.length;
     const key = this.key + "landmarkProgress";
     const saved: { id?: string; placed?: number; at?: number } = JSON.parse(this.db.getArchitectMeta(key) || "{}");
     const now = Date.now();
@@ -678,16 +675,27 @@ export class SettlementLoop {
       });
       return "landmark-phase";
     }
+    // Revisit earlier stalled phases after adjacent blocks have provided support.
+    const final = inspectLandmark(bot, landmarkBlocks(state));
+    if (final.missing.length && !job.repair) {
+      const repair = PhysicalProjectSchema.parse({
+        ...job, id: crypto.randomUUID(), repair: 1, blocks: final.missing.slice(0, 4096)
+      });
+      this.db.transaction(() => {
+        this.db.setSettlementWork(this.key);
+        this.store(repair);
+      });
+      return "landmark-repair";
+    }
+    const complete = final.missing.length === 0 && final.unknown === 0;
     const era = this.state.era() ?? "EARLY_VILLAGE";
-    const ordinal = this.advance("landmarkCount") + 1;
     const sign = landmarkSign(state);
     const name = state.name.replace(/[^A-Za-z0-9ÄÖÜäöüß -]/g, "").trim();
-    const lines = [name.slice(0, 15) || "Burg", name.slice(15, 30) || `Wahrzeichen ${ordinal}`,
-      era.replaceAll("_", " ").slice(0, 15), "Erbaut vom KI"];
     this.db.transaction(() => {
+      const ordinal = this.advance(complete ? "landmarkCount" : "landmarkPartial") + 1;
       for (let a = 0; a < LANDMARK_CELLS; a++) for (let b = 0; b < LANDMARK_CELLS; b++) {
         this.db.putArchitectCell({ i: state.i0 + a, j: state.j0 + b, kind: "landmark", label: job.schematic, jobId: job.id,
-          attempts: 1, updatedAt: Date.now(), state: "built" });
+          attempts: 1, updatedAt: Date.now(), state: complete ? "built" : "partial" });
       }
       this.db.setSettlementWork(this.key);
       this.db.setArchitectMeta(this.key + "landmark", "");
@@ -695,12 +703,18 @@ export class SettlementLoop {
       this.db.setArchitectMeta(this.key + "landmarkReview", JSON.stringify(state));
       this.db.setArchitectMeta(this.key + "landmarks", JSON.stringify([...this.landmarkHistory(),
         { name: state.name, recipe: state.recipe, reviews: [] }].slice(-12)));
-      this.state.remember(`${state.name} vollendet: ${state.lore}`.slice(0, 240));
-      if (this.frontier) {
+      this.state.remember(`${state.name} ${complete ? "vollendet" : "teilweise errichtet"}: ${state.lore}`.slice(0, 240));
+      if (this.frontier && complete) {
+        const lines = [name.slice(0, 15) || "Burg", name.slice(15, 30) || `Wahrzeichen ${ordinal}`,
+          era.replaceAll("_", " ").slice(0, 15), "Erbaut vom KI"];
         this.db.setArchitectMeta(this.key+"sign",JSON.stringify({ target: sign.target, feet: sign.feet, lines }));
         this.db.setArchitectMeta(this.key+"signTries","0");
       }
     });
+    if (!complete) {
+      console.warn(`Architect landmark partial (${final.missing.length} missing, ${final.unknown} unknown)`);
+      return "landmark-partial";
+    }
     console.info(`Architect landmark built ${state.name.replace(/[^A-Za-z0-9 -]/g, "")}`);
     return "landmark-built";
   }

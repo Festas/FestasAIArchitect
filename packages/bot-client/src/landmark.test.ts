@@ -5,7 +5,7 @@ import { fallbackCastle, generateCastle } from "@festas/city-planner";
 import { PhysicalProjectSchema, type Position } from "@festas/shared";
 import { MODEL_POOL, takeModelSlot } from "./architect-provider.js";
 import { BotDatabase, type ArchitectCellRow } from "./database.js";
-import { decodeSite, encodeSite, landmarkJob, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
+import { decodeSite, encodeSite, inspectLandmark, landmarkJob, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
 import { nearbyBatch } from "./project-batch.js";
 
 const cell = (i: number, j: number, state: ArchitectCellRow["state"] = "built"): ArchitectCellRow =>
@@ -20,6 +20,16 @@ function world(at: (x: number, y: number, z: number) => string | undefined) {
       return name === undefined ? null : { name };
     } } as unknown as Bot;
 }
+
+test("landmark readback distinguishes missing blocks eligible for repair from unloaded chunks", () => {
+  const design = [
+    { position: [1, 65, 0] as Position, state: "minecraft:oak_stairs[facing=east]" },
+    { position: [2, 65, 0] as Position, state: "minecraft:cobblestone" },
+    { position: [3, 65, 0] as Position, state: "minecraft:oak_planks" }
+  ];
+  const bot = world(x => x === 1 ? "oak_stairs" : x === 2 ? "air" : undefined);
+  assert.deepEqual(inspectLandmark(bot, design), { missing: [design[1]], unknown: 1 });
+});
 
 test("landmark parcels sit beside the settlement and face their gate toward it", () => {
   const cells = [cell(0, 0), cell(1, 0), cell(0, 1, "pending")];

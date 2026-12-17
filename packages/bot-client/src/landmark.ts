@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
 import { generateCastle, type CastlePlan, type CastleRecipe } from "@festas/city-planner";
-import type { PhysicalProject, Position } from "@festas/shared";
+import { baseBlock, type PhysicalProject, type Position } from "@festas/shared";
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
 import type { ArchitectCellRow } from "./database.js";
 import { NATURAL_TERRAIN } from "./project-batch.js";
@@ -187,4 +187,17 @@ export function landmarkBlocks(state: Pick<LandmarkState, "recipe" | "rotation" 
   const [ox, oy, oz] = state.origin;
   return generateCastle(state.recipe, state.rotation).blocks
     .map(b => ({ position: [ox + b.position[0], oy + b.position[1], oz + b.position[2]] as Position, state: b.state }));
+}
+
+export function inspectLandmark(bot: Bot, design: PhysicalProject["blocks"]) {
+  const p = bot.entity.position;
+  const missing: PhysicalProject["blocks"] = [];
+  let unknown = 0;
+  for (const block of design) {
+    const [x,y,z] = block.position;
+    const actual = bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z));
+    if (!actual) unknown++;
+    else if (actual.name !== baseBlock(block.state)) missing.push(block);
+  }
+  return { missing, unknown };
 }
