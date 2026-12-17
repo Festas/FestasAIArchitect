@@ -153,3 +153,26 @@ test("demolition clears above ground, restores meadow at ground level and fills 
   assert.equal(job.purpose, "demolition");
   assert.deepEqual(job.roads, [[3, 64, 3]]);
 });
+
+test("organic terraforming eases the plot edge into the hill instead of leaving a cliff", () => {
+  const plan = { width: 10, depth: 10 };
+  // Plot ground at 64, a hill rising to 70 east of the plot, a tree at x=12 and a kept street at x=-1..-4.
+  const hill = (x: number) => x >= 10 ? 70 : 64;
+  const terrain = world((x, y, z) => {
+    if (x === 12 && z === 2 && y > 70 && y <= 74) return "oak_log";
+    return y <= hill(x) ? "grass_block" : "air";
+  });
+  const site = surveyParcel(terrain, plan, 0, 0, false, { width: 4, keep: x => x < 0 });
+  assert.ok(typeof site === "object");
+  const tops = new Map<string, number>();
+  for (const b of site.blocks) if (b.state.startsWith("minecraft:grass_block")) tops.set(`${b.position[0]},${b.position[2]}`, b.position[1]);
+  const row = [10, 11, 12, 13].map(x => tops.get(`${x},5`));
+  assert.ok(row.every(h => h === undefined || (h >= 64 && h <= 70)), "slope stays between platform and hill");
+  assert.ok((tops.get("10,5") ?? 70) < 70, "the cut next to the plot is lowered");
+  const defined = row.filter((h): h is number => h !== undefined);
+  assert.ok(defined.every((h, n) => n === 0 || h >= defined[n - 1]), "the slope rises steadily");
+  assert.ok(!site.blocks.some(b => b.position[0] < 0), "kept columns stay untouched");
+  assert.ok(!site.blocks.some(b => b.position[0] === 12 && b.position[2] === 2), "trees stay standing");
+  const chunks = encodeSite(site.blocks, [0, 64, 0]);
+  assert.deepEqual(chunks.flatMap(chunk => decodeSite(chunk, [0, 64, 0])), site.blocks, "meadow plants survive encoding");
+});

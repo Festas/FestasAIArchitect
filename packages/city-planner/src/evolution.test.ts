@@ -106,6 +106,8 @@ test("design reviews survive restart, reject commands and influence reuse indepe
   assert.equal(restarted.designAdvice()[0].improve, "depth");
   assert.equal(restarted.reviewTarget()?.id, "depot");
   assert.equal(new Evolution(db, "elsewhere").designAdvice().length, 0);
+  assert.deepEqual([...restarted.scores(["house", "depot", "missing"])], [["house", { score: 3, likes: 0 }]]);
+  assert.equal(new Evolution(db, "elsewhere").scores(["house"]).size, 0);
 });
 
 test("job rollbacks and failed confirmations leave the original project resumable", t => {

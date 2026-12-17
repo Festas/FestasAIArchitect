@@ -7,7 +7,7 @@ import {
 import { baseBlock, type PhysicalProject, type Position } from "@festas/shared";
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
 import type { ArchitectCellRow } from "./database.js";
-import { NATURAL_TERRAIN } from "./project-batch.js";
+import { NATURAL_TERRAIN, sameBlock } from "./project-batch.js";
 
 /** A landmark occupies a 3x3 block of settlement cells. */
 export const LANDMARK_CELLS = 3;
@@ -92,7 +92,22 @@ export function parcelOrigin(i0: number, j0: number, plan: Pick<CastlePlan, "wid
  * Read the parcel from the client's loaded chunks and plan a level platform: fill hollows with dirt and grass,
  * cut knolls and trees down to the median ground. Any player block or water in the footprint rejects the parcel.
  */
-export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">, ox: number, oz: number, tolerateSigns = false):
+export interface Apron {
+  /** Width of the blended slope around the plot. */
+  width: number;
+  /** Columns that must stay untouched (streets, neighbouring buildings, foreign claims). */
+  keep: (x: number, z: number) => boolean;
+}
+
+const MEADOW_PLANTS = ["short_grass", "short_grass", "short_grass", "fern", "dandelion", "poppy", "oxeye_daisy", "azure_bluet", "cornflower"];
+const noise = (x: number, z: number, salt: number) => {
+  let h = Math.imul(x, 374_761_393) ^ Math.imul(z, 668_265_263) ^ Math.imul(salt, 2_147_483_647);
+  h = Math.imul(h ^ (h >>> 13), 1_274_126_177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4_294_967_296;
+};
+
+export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">, ox: number, oz: number, tolerateSigns = false,
+  apron?: Apron):
   { y: number; blocks: { position: Position; state: string }[] } | "unloaded" | "artificial" | "water" | "steep" | "costly" {
   const feet = bot.entity.position;
   const at = (x: number, y: number, z: number) => bot.blockAt(feet.offset(x - feet.x, y - feet.y, z - feet.z));
@@ -137,12 +152,62 @@ export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">
       }
     }
   }
+  if (apron) blocks.push(...blend(at, plan, ox, oz, y, top, bottom, apron));
   if (blocks.length > MAX_SITE_BLOCKS) return "costly";
   return { y, blocks };
 }
 
+/**
+ * Organic terraforming: instead of a cliff at the plot edge, the ground eases from the platform back to the
+ * natural terrain along a noisy smoothstep slope. Trees, water, player builds and kept columns are left alone,
+ * and fresh slopes get a sprinkle of meadow plants so they read as grown rather than cut.
+ */
+function blend(at: (x: number, y: number, z: number) => { name: string } | null, plan: Pick<CastlePlan, "width" | "depth">,
+  ox: number, oz: number, y: number, top: number, bottom: number, apron: Apron) {
+  const placed = new Map<string, { position: Position; state: string }>();
+  const out = { push: (block: { position: Position; state: string }) => placed.set(String(block.position), block) };
+  const w = apron.width;
+  for (let x = ox - w; x < ox + plan.width + w; x++) for (let z = oz - w; z < oz + plan.depth + w; z++) {
+    const d = Math.max(ox - x, x - (ox + plan.width - 1), oz - z, z - (oz + plan.depth - 1));
+    if (d <= 0 || apron.keep(x, z)) continue;
+    let ground: number | undefined;
+    let wooded = false;
+    for (let h = top; h >= bottom; h--) {
+      const name = at(x, h, z)?.name;
+      if (name === undefined) break;
+      if (EMPTY.has(name) || MEADOW_PLANTS.includes(name)) continue;
+      if (/_log$|_leaves$/.test(name)) { wooded = true; break; }
+      if (GROUND.has(name)) ground = h;
+      break;
+    }
+    if (ground === undefined || wooded || Math.abs(ground - y) > MAX_STEP) continue;
+    const t = Math.min(1, (d + (noise(x, z, 1) - 0.5) * 0.9) / (w + 1));
+    const f = t <= 0 ? 0 : t * t * (3 - 2 * t);
+    const target = Math.round(y + (ground - y) * f);
+    if (target === ground) continue;
+    if (target < ground) {
+      for (let h = target + 1; h <= ground + 1; h++) {
+        const name = at(x, h, z)?.name;
+        if (name && !EMPTY.has(name)) out.push({ position: [x, h, z], state: "minecraft:air" });
+      }
+    } else {
+      for (let h = ground + 1; h < target; h++) out.push({ position: [x, h, z], state: "minecraft:dirt" });
+      const above = at(x, target + 1, z)?.name;
+      if (above && !EMPTY.has(above)) out.push({ position: [x, target + 1, z], state: "minecraft:air" });
+    }
+    out.push({ position: [x, target, z], state: "minecraft:grass_block[snowy=false]" });
+    const sprout = noise(x, z, 2);
+    if (sprout < 0.22) {
+      out.push({ position: [x, target + 1, z], state: "minecraft:" + MEADOW_PLANTS[Math.floor(noise(x, z, 3) * MEADOW_PLANTS.length)] });
+    }
+  }
+  return [...placed.values()].sort((a, b) => a.position[1] - b.position[1]);
+}
+
 type SiteBlock = { position: Position; state: string };
-const SITE_CODES: Record<string, string> = { a: "minecraft:air", d: "minecraft:dirt", g: "minecraft:grass_block[snowy=false]" };
+const SITE_CODES: Record<string, string> = { a: "minecraft:air", d: "minecraft:dirt", g: "minecraft:grass_block[snowy=false]",
+  s: "minecraft:short_grass", f: "minecraft:fern", y: "minecraft:dandelion", r: "minecraft:poppy", o: "minecraft:oxeye_daisy",
+  b: "minecraft:azure_bluet", c: "minecraft:cornflower" };
 
 /** Platform blocks as compact origin-relative phases ("dx.dy.dz" + a|d|g), each well below the 64 KiB meta limit. */
 export function encodeSite(site: SiteBlock[], origin: Position): string[] {
@@ -165,7 +230,7 @@ export function decodeSite(chunk: string, origin: Position): SiteBlock[] {
 /** The deterministic plan of a landmark or expert house; the only place recipes become blocks. */
 type DesignBlock = { position: Position; state: string };
 export interface DesignPlan {
-  blocks: DesignBlock[]; phases: { blocks: DesignBlock[] }[]; stances: Position[]; gate: Position;
+  blocks: DesignBlock[]; phases: { name?: string; blocks: DesignBlock[] }[]; stances: Position[]; gate: Position;
   sign: { target: Position; feet: Position }; width: number; depth: number; height: number; variant?: string;
 }
 
@@ -300,7 +365,7 @@ export function inspectLandmark(bot: Bot, design: PhysicalProject["blocks"]) {
     const [x,y,z] = block.position;
     const actual = bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z));
     if (!actual) unknown++;
-    else if (actual.name !== baseBlock(block.state)) missing.push(block);
+    else if (!sameBlock(actual.name, block.state)) missing.push(block);
   }
   return { missing, unknown };
 }

@@ -18,7 +18,7 @@ export {
 } from "./castle.js";
 export type { CastleRecipe, CastlePlan, CastleBlock, CastleContext } from "./castle.js";
 export {
-  HouseRecipeSchema, generateHouse, normalizeHouse, synthesizeHouse, fallbackHouse, HOUSE_PLOT, HOUSE_PRINCIPLES
+  HouseRecipeSchema, generateHouse, normalizeHouse, synthesizeHouse, fallbackHouse, mutateHouse, HOUSE_PLOT, HOUSE_PRINCIPLES
 } from "./house.js";
 export type { HouseRecipe, HousePlan, HouseContext } from "./house.js";
 export { Evolution, type Selection } from "./evolution.js";

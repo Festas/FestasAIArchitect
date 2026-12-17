@@ -165,6 +165,21 @@ export class Evolution {
       .run(this.scope, id, Date.now(), JSON.stringify(checked));
   }
 
+  /** Critic score (1..10) and player likes per design id; unreviewed designs are absent. */
+  scores(ids: readonly string[]) {
+    const result = new Map<string, { score: number; likes: number }>();
+    const query = this.db.prepare(`SELECT verdict, positive_feedback FROM design_reviews
+      JOIN blueprint_metrics USING(scope,id) WHERE scope=? AND id=?`);
+    for (const id of ids) {
+      const row = query.get(this.scope, id);
+      if (!row) continue;
+      try {
+        result.set(id, { score: critique.parse(JSON.parse(String(row.verdict))).score, likes: Number(row.positive_feedback) });
+      } catch { /* A malformed verdict simply does not count. */ }
+    }
+    return result;
+  }
+
   designAdvice() {
     return this.db.prepare(`SELECT variant, purpose, positive_feedback, verdict FROM design_reviews
       JOIN blueprint_metrics USING(scope,id) WHERE scope=? AND deprecated=0 ORDER BY reviewed_at DESC LIMIT 4`)
