@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
-import { generateCastle, type CastlePlan, type CastleRecipe } from "@festas/city-planner";
+import {
+  generateCastle, generateHouse, type CastlePlan, type CastleRecipe, type HouseRecipe
+} from "@festas/city-planner";
 import { baseBlock, type PhysicalProject, type Position } from "@festas/shared";
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
 import type { ArchitectCellRow } from "./database.js";
@@ -26,7 +28,13 @@ export interface LandmarkState {
   id: string;
   name: string;
   lore: string;
-  recipe: CastleRecipe;
+  /** Absent on castles queued before houses used this pipeline. */
+  kind?: "castle" | "house";
+  recipe: CastleRecipe | HouseRecipe;
+  /** Settlement purpose of a house (residence, workshop, civic ...). */
+  purpose?: string;
+  /** Size of the parcel in settlement cells (3 for castles, 1 for houses). */
+  cells?: number;
   rotation: CastlePlan["rotation"];
   i0: number; j0: number;
   origin: Position;
@@ -61,11 +69,12 @@ export function landmarkSites(cells: ArchitectCellRow[], bad: ReadonlySet<string
 }
 
 /** Rotate the gate (generated facing south) toward the settlement centre. */
-export function rotationToward(i0: number, j0: number, cells: ArchitectCellRow[]): CastlePlan["rotation"] {
+export function rotationToward(i0: number, j0: number, cells: ArchitectCellRow[], span = LANDMARK_CELLS): CastlePlan["rotation"] {
   const built = cells.filter(c => c.state === "built");
   const ci = built.reduce((s, c) => s + c.i, 0) / Math.max(1, built.length);
   const cj = built.reduce((s, c) => s + c.j, 0) / Math.max(1, built.length);
-  const dx = ci - (i0 + 1), dz = cj - (j0 + 1);
+  const mid = (span - 1) / 2;
+  const dx = ci - (i0 + mid), dz = cj - (j0 + mid);
   if (Math.abs(dz) >= Math.abs(dx)) return dz >= 0 ? 0 : 180;
   return dx > 0 ? 270 : 90;
 }
@@ -149,17 +158,31 @@ export function decodeSite(chunk: string, origin: Position): SiteBlock[] {
   }) : [];
 }
 
+/** The deterministic plan of a landmark or expert house; the only place recipes become blocks. */
+export function designOf(state: Pick<LandmarkState, "kind" | "recipe" | "rotation" | "purpose">) {
+  return state.kind === "house"
+    ? generateHouse(state.recipe as HouseRecipe, state.rotation, state.purpose)
+    : generateCastle(state.recipe as CastleRecipe, state.rotation);
+}
+
 export function landmarkState(recipe: CastleRecipe, rotation: CastlePlan["rotation"], i0: number, j0: number,
   origin: Position, siteChunks: number, now = Date.now()): LandmarkState {
   const plan = generateCastle(recipe, rotation);
-  return { id: randomUUID(), name: plan.recipe.name, lore: plan.recipe.lore, recipe: plan.recipe, rotation, i0, j0, origin,
-    siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
+  return { id: randomUUID(), kind: "castle", cells: LANDMARK_CELLS, name: plan.recipe.name, lore: plan.recipe.lore,
+    recipe: plan.recipe, rotation, i0, j0, origin, siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
+}
+
+export function houseState(recipe: HouseRecipe, purpose: string, rotation: CastlePlan["rotation"], i: number, j: number,
+  origin: Position, siteChunks: number, now = Date.now()): LandmarkState {
+  const plan = generateHouse(recipe, rotation, purpose);
+  return { id: randomUUID(), kind: "house", cells: 1, purpose, name: plan.recipe.name, lore: plan.variant,
+    recipe: plan.recipe, rotation, i0: i, j0: j, origin, siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
 }
 
 /** The physical job for the landmark's current phase, in world coordinates; platform phases pass their blocks. */
 export function landmarkJob(state: LandmarkState, mode: PhysicalProject["mode"], town: string,
   site: SiteBlock[] = []): PhysicalProject {
-  const plan = generateCastle(state.recipe, state.rotation);
+  const plan = designOf(state);
   const [ox, oy, oz] = state.origin;
   const world = (p: Position): Position => [ox + p[0], oy + p[1], oz + p[2]];
   const blocks = state.phase < state.siteChunks
@@ -167,8 +190,10 @@ export function landmarkJob(state: LandmarkState, mode: PhysicalProject["mode"],
     : plan.phases[state.phase - state.siteChunks].blocks.map(b => ({ position: world(b.position), state: b.state }));
   const stances = plan.stances.length ? plan.stances : [plan.gate];
   return {
-    version: 1, id: randomUUID(), mode, schematic: `landmark-${state.id.slice(0, 8)}`, purpose: "landmark",
-    town: town.slice(0, 60), i: state.i0 + 1, j: state.j0 + 1, origin: state.origin,
+    version: 1, id: randomUUID(), mode, schematic: `${state.kind ?? "castle"}-${state.id.slice(0, 8)}`,
+    purpose: state.kind === "house" ? (state.purpose ?? "residence").slice(0, 128) : "landmark",
+    town: town.slice(0, 60), i: state.i0 + Math.floor((state.cells ?? LANDMARK_CELLS) / 2),
+    j: state.j0 + Math.floor((state.cells ?? LANDMARK_CELLS) / 2), origin: state.origin,
     landmark: { id: state.id, name: state.name.slice(0, 48), phase: state.phase, phases: state.phases },
     blocks, roads: stances.slice(0, 100).map(world)
   };
@@ -176,16 +201,16 @@ export function landmarkJob(state: LandmarkState, mode: PhysicalProject["mode"],
 
 /** Lore sign beside the approach, in world coordinates. */
 export function landmarkSign(state: LandmarkState) {
-  const plan = generateCastle(state.recipe, state.rotation);
+  const plan = designOf(state);
   const [ox, oy, oz] = state.origin;
   const world = (p: Position): Position => [ox + p[0], oy + p[1], oz + p[2]];
   return { target: world(plan.sign.target), feet: world(plan.sign.feet) };
 }
 
 /** Design blocks of the finished castle in world coordinates. */
-export function landmarkBlocks(state: Pick<LandmarkState, "recipe" | "rotation" | "origin">) {
+export function landmarkBlocks(state: Pick<LandmarkState, "kind" | "recipe" | "rotation" | "origin" | "purpose">) {
   const [ox, oy, oz] = state.origin;
-  return generateCastle(state.recipe, state.rotation).blocks
+  return designOf(state).blocks
     .map(b => ({ position: [ox + b.position[0], oy + b.position[1], oz + b.position[2]] as Position, state: b.state }));
 }
 

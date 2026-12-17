@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Bot } from "mineflayer";
-import { fallbackCastle, generateCastle } from "@festas/city-planner";
+import { fallbackCastle, fallbackHouse, generateCastle } from "@festas/city-planner";
 import { PhysicalProjectSchema, type Position } from "@festas/shared";
 import { MODEL_POOL, takeModelSlot } from "./architect-provider.js";
 import { BotDatabase, type ArchitectCellRow } from "./database.js";
-import { decodeSite, encodeSite, inspectLandmark, landmarkJob, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
+import { decodeSite, designOf, encodeSite, houseState, inspectLandmark, landmarkJob, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
 import { nearbyBatch } from "./project-batch.js";
 
 const cell = (i: number, j: number, state: ArchitectCellRow["state"] = "built"): ArchitectCellRow =>
@@ -103,4 +103,14 @@ test("each pooled model keeps its own minimum gap and daily cap", () => {
   assert.equal(takeModelSlot(db, model, t0 + 600_000), false, "daily cap reached");
   assert.equal(takeModelSlot(db, model, Date.parse("2026-12-21T00:01:00Z")), true, "new UTC day");
   assert.equal(takeModelSlot(db, MODEL_POOL.architect[1], t0), true, "caps are per model");
+});
+
+test("expert houses run through the phased pipeline on one parcel with their own purpose", () => {
+  const state = houseState(fallbackHouse(9, "civic", "plains", "Rathaus"), "civic", 90, 4, -2, [100, 64, 200], 1);
+  assert.equal(state.kind, "house");
+  assert.equal(state.phases, 1 + designOf(state).phases.length);
+  const job = PhysicalProjectSchema.parse(landmarkJob({ ...state, phase: 1 }, "HYBRID_DEPOT", "Ort"));
+  assert.equal(job.purpose, "civic");
+  assert.ok(job.schematic.startsWith("house-"));
+  assert.ok(job.blocks.length > 0 && job.blocks.every(b => b.position[0] >= 100 && b.position[0] < 119));
 });

@@ -126,3 +126,30 @@ test("gateway requires an explicitly thinking-disabled supported Gemini model", 
     await assert.rejects(disabled.generateText(geminiRequest));
   } finally { globalThis.fetch = original; db.close(); }
 });
+
+test("planning uses the free key first and the paid designer only when the free tier fails", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const free: string[] = [], paid: string[] = [];
+  let freeFails = false;
+  const provider = quotaLimited(db, { async generateText(req) {
+    free.push(req.model);
+    if (freeFails) throw new ProviderQuotaError("daily", 0);
+    return { text: "{}", inputTokens: 10, outputTokens: 2 };
+  } });
+  const pool = { async generateText(req: { model: string }) {
+    paid.push(req.model);
+    return { text: "{}", inputTokens: 10, outputTokens: 2 };
+  } };
+  const config = { geminiModel: "gemini-3.5-flash-lite", priceTableVersion: "v1",
+    inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 250000, dailyTokenBudget: 200000 };
+  const studio = () => plannerProvider(config, db, provider, 60_000, pool);
+  await studio().call({ ...request, maxOutputTokens: 100 });
+  assert.deepEqual([free.length, paid.length], [1, 0]);
+  t.mock.timers.tick(60_000);
+  freeFails = true;
+  const response = await studio().call({ ...request, maxOutputTokens: 100 });
+  assert.equal(paid.length, 1);
+  assert.equal((response as { model?: string }).model, paid[0]);
+});

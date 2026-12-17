@@ -43,7 +43,8 @@ Die einzelnen `build.apply`-Pakete des Siedlungsloops bestehen aus einer Y-Schic
 ihre Bounding-Box auf 512 Blöcke, auch wenn die Zielpositionen weit auseinanderliegen.
 Blöcke dürfen volle Blockzustände tragen (`minecraft:oak_stairs[facing=north,half=bottom,shape=straight]`);
 Vergleiche mit der Welt nutzen nur den Basisnamen. Das optionale Feld `landmark` (`id`, `name`, `phase`, `phases`)
-markiert eine Burgphase; den Gesamtplan (Rezept, Rotation, Ursprung, Plattform) hält `architect_meta` unter `<scope>landmark`.
+markiert eine Phase eines Experten-Bauwerks (Burg `landmark-<id>` oder Haus `house-<id>`); den Gesamtplan (`kind`, Rezept, Rotation,
+Ursprung, Plattform) hält `architect_meta` unter `<scope>landmark`. Es läuft immer nur ein solches Bauwerk gleichzeitig.
 Nach der letzten Phase prüft der Bot die geplanten Burgblöcke live. Fehlende Blöcke bekommen
 höchstens einen Reparaturauftrag; bleiben Blöcke fehlend oder unbestätigt, gilt die Burg als Teilbau.
 Der Katalog enthält `.schem` und JSON-Manifest mit gemeinsamer SHA-256-Kennung.
