@@ -128,7 +128,7 @@ JS
     match($0, /Architect bridge confirmed [0-9]+$/) { bridge_confirmed += substr($0, RSTART + 27, RLENGTH - 27) }
     /Architect bridge readback expired$/ { bridge_expired++ }
     /Architect bridge relocated$/ { relocated++ }
-    match($0, /Architect bridge readback (stale|mismatch|error \([A-Za-z_]+\))$/) { readback[substr($0, RSTART + 26, RLENGTH - 26)]++ }
+    match($0, /Architect bridge readback (stale|mismatch|distance (near|far)|error \([A-Za-z_]+\))$/) { readback[substr($0, RSTART + 26, RLENGTH - 26)]++ }
     match($0, /Architect build denied [a-z-]+$/) { denied[substr($0, RSTART + 23, RLENGTH - 23)]++ }
     /Architect bridge relocation denied$/ { relocation_denied++ }
     /Architect untouched quarry released$/ { quarry_released++ }

@@ -136,7 +136,12 @@ export class SettlementLoop {
             .catch((error: unknown) => {
               const code = error instanceof SnapshotUnavailable ? error.code : "other";
               console.warn(`Architect bridge readback error (${code})`);
-              return "unknown" as const;
+              const [x,y,z] = ordered[0].position;
+              console.warn(`Architect bridge readback distance ${Math.hypot(x-p.x,y-p.y,z-p.z) <= 48 ? "near" : "far"}`);
+              // Server-sent client chunks are the fallback evidence when Paper cannot read the volume back.
+              const seen = ordered.every(({position: [x,y,z], state}) =>
+                "minecraft:" + bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name === state);
+              return seen ? "confirmed" as const : "unknown" as const;
             });
           if (!valid()) return "bridge-review";
           if (outcome === "unknown") {
@@ -400,6 +405,11 @@ export class SettlementLoop {
       if (error instanceof SnapshotUnavailable) {
         console.warn(`Architect snapshot unavailable (${error.code})`);
         if (error.reason) console.warn(`Architect claim check (${error.reason})`);
+        const work = error.code === "UNLOADED" ? this.db.settlementWork(this.key) : undefined;
+        if (work) {
+          const [x,y,z] = PhysicalProjectSchema.parse(JSON.parse(work)).roads[0];
+          if (await this.relocate(bot, [x,y+1,z])) return "bridge-relocated";
+        }
         return "bridge-unavailable";
       }
       throw error;
