@@ -24,6 +24,8 @@ Bauzone, WorldBorder, Claim `ALLOWED`, maximal 192 Blöcke Horizontaldistanz und
 Im WorldBorder-Modus braucht jeder Bridge-Block wie beim Setzen von Hand einen nicht-flüssigen Nachbarn an
 irgendeiner Seite (Dachüberstände, Stürze). Lehnt Paper einen Batch ab (`architect_bridge_denied_<grund>`),
 sendet der Bot 5 Minuten lang Einzelblöcke; ein einzeln abgelehnter Block pausiert 3 Minuten, bis Nachbarn stehen.
+Kann Paper einen Batch nicht zurücklesen, gelten vom Server an den Client gesendete Chunks als Nachweis;
+meldet Paper `UNLOADED`, versetzt die Bridge den Bot an die erste Straße des Auftrags zurück.
 Batches wachsen nur von bestehenden oder zuvor im Batch gesetzten Nachbarn aus.
 
 Der Pilot startet nur `bot` über `docker-compose.chat-pilot.yml`. Er verwendet ein eigenes Compose-Projekt, ein eigenes persistentes `/data`-Volume und ein automatisch angelegtes projektlokales Netzwerk. Er bindet weder Paper-Bridge noch Redis ein, veröffentlicht keine Ports und führt keine Bauaktionen aus. Nicht das bestehende Compose-Projekt oder dessen `minecraft-internal`-Netzwerk verwenden. Der Chat hat weiterhin keine Aktions-Tools; Spielerwünsche bleiben unverbindliche Vorschläge.

@@ -100,7 +100,7 @@ test("an unloaded batch readback expires instead of blocking the guarded Paper q
   const db = new BotDatabase(":memory:");
   t.after(() => db.close());
   t.mock.timers.enable({ apis: ["Date"] });
-  const { bot } = setup();
+  const { bot, blocks } = setup();
   const key = `town:${createHash("sha256").update(JSON.stringify(bounds)).digest("hex").slice(0,32)}:`;
   const id = crypto.randomUUID();
   db.setSettlementWork(key, JSON.stringify({
@@ -123,6 +123,12 @@ test("an unloaded batch readback expires instead of blocking the guarded Paper q
   t.mock.timers.tick(61_000);
   await loop.step(bot, () => true).catch(() => undefined);
   assert.equal(db.getArchitectMeta(key + "bridgePending"), "");
+  // When the client already sees the written block, that evidence confirms the batch at once.
+  blocks.set(66, "oak_planks");
+  db.setArchitectMeta(key + "bridgePending", JSON.stringify({
+    project: id, positions: [String(job.blocks[0].position)], deadline: Date.now() - 1
+  }));
+  assert.equal(await loop.step(bot, () => true), "bridge-confirmed");
 });
 
 test("founding and starter depot survive restart; a daily 429 does not suspend physical work", async t => {
