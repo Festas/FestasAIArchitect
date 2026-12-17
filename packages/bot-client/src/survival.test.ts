@@ -96,6 +96,35 @@ test("guarded Paper construction bypasses material gathering and reconciles a lo
   assert.deepEqual(actions, []);
 });
 
+test("an unloaded batch readback expires instead of blocking the guarded Paper queue", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({ apis: ["Date"] });
+  const { bot } = setup();
+  const key = `town:${createHash("sha256").update(JSON.stringify(bounds)).digest("hex").slice(0,32)}:`;
+  const id = crypto.randomUUID();
+  db.setSettlementWork(key, JSON.stringify({
+    ...job, id, version: 1, schematic: "depot", purpose: "starter_depot", origin: [0,65,0], roads: [[0,65,0]], i: 0, j: 0
+  }));
+  db.setArchitectMeta(key + "bridgePending", JSON.stringify({
+    project: id, positions: [String(job.blocks[0].position)], deadline: Date.now() - 1
+  }));
+  const reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite" | "applyProjectBatch"> = {
+    async surveyFoundingSite() { throw new Error("unexpected planning"); },
+    async applyProjectBatch() { throw new Error("unexpected write"); },
+    async snapshot() { throw new Error("UNLOADED"); }
+  };
+  const loop = new SettlementLoop(db, reader, {
+    world: "world", zone: { minX: -50, maxX: 50, minZ: -50, maxZ: 50 }, minY: 50, maxY: 100,
+    maxRadiusCells: 2, intervalMs: 0, plannerIntervalMs: 1200000, resourceMode: "HYBRID_DEPOT",
+    bridgeBuild: true, redisHost: "", redisPort: 0, redisUsername: "", redisPassword: ""
+  }, ":memory:", "model", { ready: () => false, async call() { throw new Error("unexpected planning"); } });
+  assert.equal(await loop.step(bot, () => true), "bridge-review");
+  t.mock.timers.tick(61_000);
+  await loop.step(bot, () => true).catch(() => undefined);
+  assert.equal(db.getArchitectMeta(key + "bridgePending"), "");
+});
+
 test("founding and starter depot survive restart; a daily 429 does not suspend physical work", async t => {
   const directory = `.town-test-${crypto.randomUUID()}`;
   mkdirSync(directory);
