@@ -6,7 +6,7 @@ import { SettlementEraSchema } from "@festas/shared";
 import { quotaLimited } from "./architect-provider.js";
 import type { CityArchitect } from "./architect-loop.js";
 import { ProviderQuotaError } from "./llm-http.js";
-import { SettlementLoop } from "./settlement-loop.js";
+import { designViewKey, SettlementLoop } from "./settlement-loop.js";
 import { actionAllowed } from "./project-site.js";
 import assert from "node:assert/strict";
 import type { Bot } from "mineflayer";
@@ -55,6 +55,17 @@ function setup() {
   const queue = (allowed = true) => new SurvivalQueue(bot, db, bounds, async () => allowed, () => true);
   return { db, blocks, actions, queue, bot, pos };
 }
+
+test("confirmed views round-trip in SQLite without truncating generated IDs or mixing towns", t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const town = `town:${"a".repeat(32)}:`;
+  const id = `generated-${"b".repeat(64)}`;
+  db.setArchitectMeta(designViewKey(town, id), "front");
+  assert.equal(db.getArchitectMeta(designViewKey(town, id)), "front");
+  assert.ok(!db.getArchitectMeta(designViewKey(town, id.slice(0,-1)+"c")));
+  assert.ok(!db.getArchitectMeta(designViewKey("another", id)));
+});
 
 test("guarded Paper construction bypasses material gathering and reconciles a lost reply after restart", async t => {
   const db = new BotDatabase(":memory:");

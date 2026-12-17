@@ -30,6 +30,10 @@ type Queue = Pick<SurvivalQueue,"tick"|"stock">;
 const leaseTtl = 30_000;
 const maxPhysicalTurn = 120_000;
 
+export function designViewKey(scope: string, schematic: string) {
+  return createHash("sha256").update(JSON.stringify(["view-v1", scope, schematic])).digest("hex");
+}
+
 export class SettlementLoop {
   private readonly bounds: SnapshotBounds;
   private readonly state;
@@ -332,7 +336,7 @@ export class SettlementLoop {
         if (!valid()) return "paused";
         if (success && !job.route && this.bridgeBuild) {
           const visible = design.filter(({position: [a,b,c], state}) => site.land.materialAt(x+a,y+b,z+c) === state);
-          if (visible.length) this.db.setArchitectMeta(this.key+"view:"+job.schematic, JSON.stringify(elevations(visible)));
+          if (visible.length) this.db.setArchitectMeta(designViewKey(this.key,job.schematic), JSON.stringify(elevations(visible)));
         }
         this.finish(job, success, score, queue.stock, connected);
         return success ? "built" : "partial";
@@ -375,7 +379,7 @@ export class SettlementLoop {
         const target = this.state.reviewTarget();
         if (target) {
           const { id, ...metrics } = target;
-          const view = this.db.getArchitectMeta(this.key+"view:"+id);
+          const view = this.db.getArchitectMeta(designViewKey(this.key,id));
           let projection;
           try {
             projection = view ? JSON.parse(view) : elevations(readRecipe(this.directory,id).blocks);
