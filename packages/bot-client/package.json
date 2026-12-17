@@ -13,7 +13,8 @@
     "@festas/shared": "1.0.0",
     "@festas/verifier": "1.0.0",
     "mineflayer": "4.39.1",
-    "mineflayer-pathfinder": "2.4.5"
+    "mineflayer-pathfinder": "2.4.5",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.12"

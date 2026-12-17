@@ -18,7 +18,8 @@ export function validateTextRequest(request: LLMTextRequest): void {
       typeof request.systemPrompt !== "string" || typeof request.userMessage !== "string" ||
       Buffer.byteLength(request.systemPrompt, "utf8") + Buffer.byteLength(request.userMessage, "utf8") > 1_000_000 ||
       !Number.isSafeInteger(request.maxOutputTokens) || request.maxOutputTokens < 1 || request.maxOutputTokens > 100_000 ||
-      !Number.isSafeInteger(request.timeoutMs) || request.timeoutMs < 1 || request.timeoutMs > 120_000) {
+      !Number.isSafeInteger(request.timeoutMs) || request.timeoutMs < 1 || request.timeoutMs > 120_000 ||
+      (request.grounding !== undefined && typeof request.grounding !== "boolean")) {
     throw new Error("Invalid provider request");
   }
 }

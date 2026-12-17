@@ -89,12 +89,14 @@ export class BudgetGateway {
         Buffer.byteLength(request.systemPrompt, "utf8") + Buffer.byteLength(request.userMessage, "utf8") +
           Buffer.byteLength(request.model, "utf8") + 1024 > l.maxInputTokens ||
         !isPositiveInt(request.maxOutputTokens, l.maxOutputTokens) ||
-        !isPositiveInt(request.timeoutMs, l.maxTimeoutMs)) throw new Error("Invalid gateway request");
+        !isPositiveInt(request.timeoutMs, l.maxTimeoutMs) ||
+        (request.grounding !== undefined && typeof request.grounding !== "boolean")) throw new Error("Invalid gateway request");
     if (this.provider instanceof GeminiProvider && !this.provider.supportsGatewayModel(request.model)) {
       throw new Error("Gemini reasoning is not supported by this gateway");
     }
     const safeRequest = { model: request.model, systemPrompt: request.systemPrompt, userMessage: request.userMessage,
-      maxOutputTokens: request.maxOutputTokens, timeoutMs: request.timeoutMs, responseFormat: request.responseFormat };
+      maxOutputTokens: request.maxOutputTokens, timeoutMs: request.timeoutMs, responseFormat: request.responseFormat,
+      ...(request.grounding === true ? { grounding: true } : {}) };
     const reservedTokens = l.maxInputTokens + safeRequest.maxOutputTokens;
     const reservedCost = cost(l.maxInputTokens, safeRequest.maxOutputTokens, p);
     let reservation: UsageReservation | undefined;
@@ -124,14 +126,17 @@ export class BudgetGateway {
           Buffer.byteLength(result.text, "utf8") > l.maxResponseBytes ||
           !isCount(result.inputTokens) || !isCount(result.outputTokens) ||
           result.inputTokens === 0 || result.outputTokens === 0 ||
-          result.inputTokens > l.maxInputTokens || result.outputTokens > safeRequest.maxOutputTokens) {
+          result.inputTokens > l.maxInputTokens || result.outputTokens > safeRequest.maxOutputTokens ||
+          (result.sources !== undefined && (!safeRequest.grounding || !Array.isArray(result.sources) || result.sources.length > 5 ||
+            result.sources.some(source => typeof source !== "string" || source.length > 200)))) {
         throw new Error("Invalid provider response");
       }
       const actual = cost(result.inputTokens, result.outputTokens, p);
       if (actual > reservedCost || !this.ledger.settleUsage(id, actual, result.inputTokens + result.outputTokens)) {
         throw new Error("Settlement failed");
       }
-      return { text: result.text, inputTokens: result.inputTokens, outputTokens: result.outputTokens };
+      return { text: result.text, inputTokens: result.inputTokens, outputTokens: result.outputTokens,
+        ...(result.sources?.length ? { sources: [...result.sources] } : {}) };
     } catch (error) {
       if (typeof id === "string" && id) {
         try { this.ledger.markUsageUnknown(id); } catch { /* An unsettled reservation remains charged. */ }

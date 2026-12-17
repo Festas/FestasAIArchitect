@@ -44,7 +44,12 @@ Die Gestaltungskritik hat einen separaten persistenten Mindestabstand in Höhe d
 Gemini 3.1 Flash Lite und 2.5 Flash Lite wechseln sich ab (mindestens 20 bzw. 90 Minuten pro Modell).
 Die Kalkulation `studio-lite-ceiling-v1` reserviert konservativ 0,30/2,50 USD pro Million
 Eingabe-/Ausgabetokens, nicht als Zusage eines Tarifs. Gleiches Tagesbudget und gemeinsame
-429-Sperre wie beim Hauptmodell. Keine Web- oder Servertools. Nach Fehlern bleibt das betroffene
+429-Sperre wie beim Hauptmodell. Keine Servertools; einzige Ausnahme ist die Bau-Recherche:
+Nur mit separatem Free-Tier-Key, höchstens alle 45 Minuten (eigener Schlüssel `studio:research`),
+nie während einer 429-Sperre und nie über den Tier-1-Pool darf `gemini-2.5-flash-lite` mit
+`google_search`-Grounding antworten (Reservierung inklusive bis zu 16.000 Eingabetokens für
+Suchergebnisse). Funktionsaufrufe bleiben verboten; Ergebnisse sind untrusted und werden nur als
+bereinigte, begrenzte Gestaltungsprinzipien gespeichert. Nach Fehlern bleibt das betroffene
 Modell für Kritiken 24 Stunden gesperrt; das Hauptmodell ist Reserve. `llm_model_*` zeigt
 abgerechnete bzw. ungeklärte Anfragen pro UTC-Tag.
 Bei einem Gateway-Fehler des Hauptplaners kann der nächste reguläre Planungsaufruf

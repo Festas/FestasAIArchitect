@@ -6,6 +6,22 @@ export const REASONING_MODELS = new Set([
   "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview"
 ]);
 
+const sourceText = (value: unknown) => typeof value === "string"
+  ? value.replace(/https?:\/\/\S*/gi, "").replace(/[^\p{L}\p{N} .,:;'()&+-]/gu, "").replace(/\s+/g, " ").trim().slice(0, 80) : "";
+
+/** Up to five plain source titles from grounding metadata; URIs and everything else are dropped. */
+function groundingSources(metadata: unknown): string[] {
+  const chunks = object(metadata)?.groundingChunks;
+  const sources: string[] = [];
+  if (!Array.isArray(chunks)) return sources;
+  for (const chunk of chunks.slice(0, 20)) {
+    const title = sourceText(object(object(chunk)?.web)?.title);
+    if (title && !sources.includes(title)) sources.push(title);
+    if (sources.length === 5) break;
+  }
+  return sources;
+}
+
 export class GeminiProvider implements LLMProvider {
   private readonly disableThinking: boolean;
 
@@ -30,14 +46,17 @@ export class GeminiProvider implements LLMProvider {
     const model = this.disableThinking && request.model === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : request.model;
     const minimalThinking = model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite";
     const reasoning = REASONING_MODELS.has(model);
+    const grounding = request.grounding === true;
     const result = object(await postJson(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       { "x-goog-api-key": this.apiKey },
       {
         systemInstruction: { parts: [{ text: request.systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: request.userMessage }] }],
+        // Search grounding is the only tool ever offered; JSON mode is not combinable with tools on lite models.
+        ...(grounding ? { tools: [{ google_search: {} }] } : {}),
         generationConfig: { maxOutputTokens: request.maxOutputTokens, temperature: 0.7,
-          ...(request.responseFormat === "json" ? { responseMimeType: "application/json" } : {}),
+          ...(request.responseFormat === "json" && !grounding ? { responseMimeType: "application/json" } : {}),
           ...(this.disableThinking && !reasoning ? {
             thinkingConfig: minimalThinking ? { thinkingLevel: "MINIMAL" } : { thinkingBudget: 0 }
           } : {}) }
@@ -52,25 +71,31 @@ export class GeminiProvider implements LLMProvider {
     const output = usage?.candidatesTokenCount;
     const thoughts = usage?.thoughtsTokenCount ?? 0;
     const total = usage?.totalTokenCount;
+    const toolUse = usage?.toolUsePromptTokenCount ?? 0;
     if (candidate?.finishReason !== "STOP" || !Array.isArray(parts) || parts.length < 1 ||
         !tokenCount(input) || !tokenCount(output) || !tokenCount(thoughts) || !tokenCount(total) ||
         (this.disableThinking && !minimalThinking && !reasoning && thoughts !== 0) ||
-        !Number.isSafeInteger(input + output + thoughts) || total < input + output + thoughts ||
-        (usage?.cachedContentTokenCount != null && (!tokenCount(usage.cachedContentTokenCount) || usage.cachedContentTokenCount > input)) ||
-        (usage?.toolUsePromptTokenCount != null && usage.toolUsePromptTokenCount !== 0)) {
+        !tokenCount(toolUse) || (!grounding && toolUse !== 0) ||
+        !Number.isSafeInteger(input + toolUse + output + thoughts) || total < input + toolUse + output + thoughts ||
+        (usage?.cachedContentTokenCount != null && (!tokenCount(usage.cachedContentTokenCount) || usage.cachedContentTokenCount > input))) {
       throw new Error("Invalid Gemini response");
     }
     const texts: string[] = [];
     for (const part of parts) {
       const item = object(part);
       if (!item || typeof item.text !== "string" || item.thought === true ||
-          item.functionCall != null || item.functionResponse != null || item.inlineData != null) {
+          item.functionCall != null || item.functionResponse != null || item.inlineData != null ||
+          item.executableCode != null || item.codeExecutionResult != null) {
         throw new Error("Invalid Gemini response");
       }
       texts.push(item.text);
     }
     const text = texts.join("").trim();
     if (!text) throw new Error("Invalid Gemini response");
-    return { text, inputTokens: input, outputTokens: total - input };
+    // Search results fed back to the model are billed as input.
+    const inputTokens = input + toolUse;
+    if (!grounding) return { text, inputTokens, outputTokens: total - inputTokens };
+    const sources = groundingSources(candidate?.groundingMetadata);
+    return { text, inputTokens, outputTokens: total - inputTokens, ...(sources.length ? { sources } : {}) };
   }
 }

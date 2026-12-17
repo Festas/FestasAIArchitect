@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { LLMTextRequest, Position } from "@festas/shared";
 import { finalize, FLOWERS, Grid, hash, type Dir, type Props, type VoxelBlock } from "./voxel-kit.js";
+import { furnish, Furnisher, ladderShaft, quads, runner, type Room, type RoomKind } from "./interior.js";
 
 /**
  * Deterministic expert house generator. A plot of PLOT x PLOT blocks holds a timber-framed, stone or brick
@@ -296,8 +297,28 @@ export function generateHouse(input: HouseRecipe, rotation: 0 | 90 | 180 | 270 =
     }
   }
 
+  // ---- Interior: a ladder between storeys, then a purpose-aware program per floor -----------------
+  g.group = "interior";
+  const rooms: Room[] = [...Array(r.floors).keys()].map(f => ({
+    x0: x0 + 1, x1: x1 - 1, z0: rect(f).z0 + 1, z1: rect(f).z1 - 1, floor: 4 * f, ceiling: 4 * f + 4
+  }));
+  const furnishers = rooms.map((room, f) => new Furnisher(g, room, seed + 101 * f, r.frame));
+  for (const f of furnishers) for (let z = f.room.z0; z <= f.room.z1; z++) f.reserve(cx, z);
+  // The ladder climbs on the side opposite the first (kitchen / workshop) quarter, front first.
+  const program = houseProgram(purpose, r.floors);
+  const mirror = hash(seed, 62) < 0.5;
+  ladderShaft(g, rooms, mirror ? x0 + 1 : x1 - 1, mirror ? "west" : "east",
+    [...Array(zf - zb - 1).keys()].map(i => zf - 1 - i), furnishers);
+  furnishers.forEach((f, floor) => {
+    const parts = quads(f.room, cx);
+    const kinds = program[floor];
+    furnish(f, parts.map((q, i) => [q, kinds[mirror ? i ^ 1 : i]]), seed + 7 * floor);
+    runner(f, cx, floor === 0 ? f.pick(["red_carpet", "brown_carpet", "green_carpet"] as const, 63) : "brown_carpet");
+    if (r.width >= 11) for (const q of parts) f.hangingLight(q.xs[Math.min(2, q.xs.length - 1)], q.zs[q.zs.length - 1]);
+  });
+
   const fin = finalize(g, rotation, P, P);
-  const phases = fin.phases(["structure", "roof", "details", "garden"], 3_800);
+  const phases = fin.phases(["structure", "roof", "details", "garden", "interior"], 3_800);
   const stances = ([[cx, P - 3], [cx - 3, P - 3], [cx + 3, P - 3], [2, 2]] as [number, number][])
     .map(([x, z]) => fin.rot(x, z)).filter(([x, z]) => !fin.at(x, 1, z) && !fin.at(x, 2, z)).map(([x, z]) => [x, 0, z] as Position);
   const [gx, gz] = fin.rot(cx, P - 1), [tx, tz] = fin.rot(cx + 3, P - 2), [fx, fz] = fin.rot(cx + 3, P - 3);
@@ -307,10 +328,29 @@ export function generateHouse(input: HouseRecipe, rotation: 0 | 90 | 180 | 270 =
     gate: [gx, 0, gz], sign: { target: [tx, 1, tz], feet: [fx, 1, fz] }, variant };
 }
 
+/** Rooms per floor in quarter order back-left, back-right, front-left, front-right (mirrored by seed). */
+function houseProgram(purpose: string, floors: number): RoomKind[][] {
+  const kind = /workshop|starter_depot|harbor|smith/.test(purpose) ? "workshop" : /civic|tavern|hall/.test(purpose) ? "civic"
+    : /warehouse|outpost|depot|storage/.test(purpose) ? "warehouse" : "residence";
+  const programs: Record<typeof kind, RoomKind[][]> = {
+    residence: floors === 1 ? [["kitchen", "bedroom", "dining", "living"]]
+      : [["kitchen", "dining", "living", "dining"], ["bedroom", "bedroom", "library", "living"], ["library", "bedroom", "living", "bedroom"]],
+    workshop: floors === 1 ? [["workshop", "kitchen", "storage", "bedroom"]]
+      : [["workshop", "workshop", "storage", "workshop"], ["bedroom", "kitchen", "living", "dining"], ["storage", "bedroom", "library", "living"]],
+    civic: [["bar", "tavern", "tavern", "tavern"], ["library", "tavern", "living", "library"], ["bedroom", "bedroom", "bedroom", "living"]],
+    warehouse: [["storage", "storage", "workshop", "storage"], ["storage", "storage", "living", "storage"], ["bedroom", "storage", "kitchen", "dining"]]
+  };
+  return programs[kind];
+}
+
 export interface HouseContext {
   settlement: string; climate: string; identity: string; purpose: string; era: string; district: string;
   lessons: { variant: string; purpose: string; score?: number; improve?: string }[];
   neighbours: string[];
+  /** Researched building practices (untrusted evidence). */
+  practices?: string[];
+  /** The story chapter this house tells, so its form fits the tale. */
+  story?: string;
   /** Earlier house recipes with their critic score: build on the best, move away from the worst. */
   exemplars?: { recipe: Omit<HouseRecipe, "seed" | "name" | "schemaVersion">; score: number }[];
 }

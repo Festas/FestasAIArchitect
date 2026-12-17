@@ -431,8 +431,14 @@ final class BuildService {
         validateDesiredState(state);
     }
 
-    private static boolean isSafeSimpleTile(String material) {
-        return material.endsWith("_sign") || material.endsWith("_wall_sign")
+    /** Storage-free, redstone-free workstations used as interior furniture. */
+    static final Set<String> FURNITURE_WORKSTATIONS = Set.of(
+            "minecraft:crafting_table", "minecraft:cartography_table", "minecraft:fletching_table",
+            "minecraft:smithing_table", "minecraft:loom", "minecraft:stonecutter", "minecraft:grindstone",
+            "minecraft:anvil", "minecraft:cauldron");
+
+    static boolean isSafeSimpleTile(String material) {
+        return FURNITURE_WORKSTATIONS.contains(material) || material.endsWith("_sign") || material.endsWith("_wall_sign")
                 || material.endsWith("_banner") || material.endsWith("_wall_banner")
                 || material.endsWith("_torch") || material.endsWith("_lantern")
                 || material.endsWith("_door") || material.endsWith("_trapdoor")

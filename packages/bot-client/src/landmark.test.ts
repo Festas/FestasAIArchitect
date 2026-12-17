@@ -176,3 +176,15 @@ test("organic terraforming eases the plot edge into the hill instead of leaving 
   const chunks = encodeSite(site.blocks, [0, 64, 0]);
   assert.deepEqual(chunks.flatMap(chunk => decodeSite(chunk, [0, 64, 0])), site.blocks, "meadow plants survive encoding");
 });
+
+test("cathedrals and gardens run through the same phased 3x3 landmark pipeline", async () => {
+  const { fallbackCathedral, fallbackGarden } = await import("@festas/city-planner");
+  for (const [kind, recipe] of [["cathedral", fallbackCathedral(3, "Dom", "plains")], ["garden", fallbackGarden(1, "Garten", "plains")]] as const) {
+    const state = landmarkState(recipe, 90, 0, 0, [0, 64, 0], 1, Date.now(), kind);
+    assert.equal(state.kind, kind);
+    assert.equal(state.phases, 1 + designOf(state).phases.length);
+    const job = PhysicalProjectSchema.parse(landmarkJob({ ...state, phase: 1 }, "HYBRID_DEPOT", "Ort"));
+    assert.ok(job.schematic.startsWith(`${kind}-`));
+    assert.ok(job.blocks.length > 0 && job.blocks.length <= 4_000);
+  }
+});

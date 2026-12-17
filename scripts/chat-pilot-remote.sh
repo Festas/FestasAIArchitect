@@ -111,6 +111,14 @@ for (const r of db.prepare("SELECT key, value FROM architect_meta WHERE key LIKE
   if (r.key.endsWith("landmarkCount")) console.log(`architect_landmarks_built=${Number(r.value) || 0}`);
   else if (r.value) { try { const l = JSON.parse(r.value); console.log(`architect_landmark_phase=${l.phase + 1}/${l.phases}`); } catch {} }
 }
+// Learned building practices (counts only; principle text is untrusted web evidence).
+for (const r of db.prepare("SELECT value FROM architect_meta WHERE key LIKE 'town:%:knowledge'").all()) {
+  try {
+    const topics = Object.values(JSON.parse(r.value).topics ?? {});
+    const n = topics.reduce((sum, t) => sum + (Array.isArray(t?.principles) ? t.principles.length : 0), 0);
+    console.log(`architect_knowledge=topics:${topics.length} principles:${n}`);
+  } catch {}
+}
 JS
   # Model IDs only (generateContent-capable); never the key or any response body.
   docker exec -i "$container" node --no-warnings - <<'JS' 2>/dev/null || echo "gemini_models=unavailable"
