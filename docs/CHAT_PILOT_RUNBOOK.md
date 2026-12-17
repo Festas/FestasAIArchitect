@@ -168,6 +168,26 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Nach einer unterbrochenen Forstpflege setzt der Bot den Bau fort und versucht die Pflege später erneut.
    Beim Starterdepot versucht er höchstens drei Anläufe über begehbare Stellen der geplanten Straße.
 
+### Lokale Untersuchung eines Zugriffs
+
+Wenn Statuszähler die Ursache nicht belegen, kann ein ausdrücklich freigegebener lokaler Test-Harness
+`captureNavigation(bot, target, "dig")` aus `packages/bot-client/dist/navigation-capture.js` vor
+dem Zugriff aufrufen; für einen `use`-Zugriff das Ziel des Sichttests verwenden. Die Funktion ist
+nicht automatisch im Pilot aktiviert und verbindet sich nicht selbst. Vorher `npm run build` ausführen.
+Die Aufnahme kann im privaten Speicher des Harness bleiben oder dort mit `writeFile` und
+`{ mode: 0o600, flag: "wx" }` in einem privaten Verzeichnis gespeichert werden. Kein Chat, Log,
+Issue oder automatischer Upload; Gelände und Inventar können auch ohne absolute Koordinaten
+identifizierend sein. Nur autorisierte Ausschnitte erfassen, Zugriff beschränken und danach löschen.
+
+Mit `await replayNavigation(JSON.parse(captureJson))` aus demselben Modul wird eine gespeicherte,
+vertrauenswürdige Aufnahme offline untersucht. Für einen Rohstoffgang sind getrennte Aufnahmen
+vor/nach Abbau bzw. Pickup möglich; `stock` zeigt nur die vier im Vertrag genannten Inventarzahlen.
+Die Suche simuliert weder Bewegung noch Pickup oder Platzierung und nimmt Claims als erlaubt an.
+Insbesondere bildet `use` keinen vom Sichtziel verschiedenen Platzierungsblock ab. Keine Aufnahme
+oder Replay-Ausgabe ist eine Aktionsfreigabe. Schema, Grenzen und Interpretation stehen unter
+„Lokale Navigationsaufnahme v1“ in `DATA_CONTRACTS.md`. Produktionsabnahme erfordert weiterhin
+steigende Platzierungszahlen und autoritatives Paper-Readback.
+
 `ARCHITECT_FRONTIER=true` vergrößert den Horizont auf die aktuelle Paper-WorldBorder, sofern
 keine engeren `AI_SETTLEMENT_BOUNDS` gesetzt sind. Paper schützt mindestens 256 Blöcke um den Spawn.
 Ohne verlässliche Freigabe bleiben Weltänderungen gesperrt. Die Routing-Schleife wiederholt den
