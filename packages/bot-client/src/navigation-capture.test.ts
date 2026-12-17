@@ -18,7 +18,7 @@ function world(origin: number, wall = false): Bot {
     blockAt(p: { x: number; y: number; z: number }) {
       const x = Math.floor(p.x) - origin, y = Math.floor(p.y), z = Math.floor(p.z) - origin;
       const name = x === 0 && y === 65 && z === 0 ? "oak_log" :
-        wall && x === -3 && y >= 65 && y <= 68 ? "stone" : y === 64 ? "grass_block" : "air";
+        wall && x === -3 && y >= 60 && y <= 70 ? "stone" : y === 64 ? "grass_block" : "air";
       return Block.fromStateId(registry.blocksByName[name].defaultState, 0);
     }
   } as unknown as Bot;
@@ -51,5 +51,5 @@ test("capture rejects missing chunks and replay rejects malformed or oversized i
 test("replay does not claim that a path exists through a sealed wall", async () => {
   const capture = captureNavigation(world(0, true), [0, 65, 0], "dig");
   const result = await replayNavigation(capture);
-  assert.notEqual(result.outcome, "visible");
+  assert.equal(result.outcome, "unreachable");
 });
