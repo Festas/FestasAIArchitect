@@ -214,6 +214,9 @@ JS
     }
     match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
+    match($0, /Architect landmark [a-z]+( [a-z]+)?( \([a-z,]+\))?/) { k = substr($0, RSTART + 19, RLENGTH - 19); gsub(/[ (),]+/, "_", k); sub(/_$/, "", k); alm[k]++ }
+    match($0, /Architect progress [0-9]+\/[0-9]+ landmark [0-9]+\/[0-9]+$/) { alprog = substr($0, RSTART + 19, RLENGTH - 19); gsub(/ /, ":", alprog) }
+    match($0, /Architect model [a-z]+ gemini-[0-9a-z.-]+( unavailable \([a-z-]+\))?$/) { k = substr($0, RSTART + 16, RLENGTH - 16); gsub(/[ ()]+/, "_", k); sub(/_$/, "", k); amodel[k]++ }
     /Architect snapshot unavailable \([A-Z_]+\)$/ { asnap[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Architect claim check \([a-z-]+\)$/ { claim[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     /Architect failure \([a-z-]+\)$/ { afreason[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
@@ -254,6 +257,9 @@ JS
       for (c in job_return_failure) printf "architect_job_return_%s=%d\n", c, job_return_failure[c]
       if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
+      for (c in alm) printf "architect_landmark_%s=%d\n", c, alm[c]
+      if (alprog != "") printf "architect_landmark_progress=%s\n", alprog
+      for (c in amodel) printf "architect_model_%s=%d\n", c, amodel[c]
       for (c in asnap) printf "architect_snapshot_%s=%d\n", c, asnap[c]
       for (c in claim) printf "architect_claim_%s=%d\n", c, claim[c]
       for (c in aschema) { k = c; gsub(/ /, ":", k); printf "architect_schema_%s=%d\n", k, aschema[c] }
