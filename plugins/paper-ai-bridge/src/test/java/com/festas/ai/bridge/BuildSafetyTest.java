@@ -181,7 +181,7 @@ public final class BuildSafetyTest {
         return new BridgeConfig("127.0.0.1", 6379, "", "", false, 0, "festas:ai", "test",
                 "survival", live, 256, -16, 31, 0, 127, -16, 31, 16, 2, 65_536, 1, 5_000, 30, 18.0,
                 false, null, false, 262_144, 64, 300_000, List.of("minecraft:stone", "minecraft:oak_sign"),
-                List.of("minecraft:grass_block", "minecraft:short_grass"), true,
+                List.of("minecraft:grass_block", "minecraft:short_grass"), true, 6,
                 new BridgeZone("survival", -16, 31, 0, 127, -16, 31));
     }
 

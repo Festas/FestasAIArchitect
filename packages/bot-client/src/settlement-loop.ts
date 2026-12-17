@@ -40,6 +40,8 @@ export class SettlementLoop {
   private nextSurvey = 0;
   private readonly frontier: boolean;
   private readonly bridgeBuild: boolean;
+  private readonly bridgeReach: number;
+  private narrowUntil = 0;
   private lastPublication = 0;
   private placed = -1;
 
@@ -52,6 +54,7 @@ export class SettlementLoop {
     const scope = createHash("sha256").update(JSON.stringify(this.bounds)).digest("hex").slice(0, 32);
     this.frontier = cfg.frontier === true;
     this.bridgeBuild = cfg.bridgeBuild === true;
+    this.bridgeReach = cfg.bridgeReach ?? 5;
     if (this.frontier) {
       this.bounds.min = [-29_999_984,cfg.minY,-29_999_984];
       this.bounds.max = [29_999_984,cfg.maxY,29_999_984];
@@ -117,31 +120,45 @@ export class SettlementLoop {
         const batchKey = this.key + "bridgePending";
         const pending = this.db.getArchitectMeta(batchKey);
         if (pending) {
-          const batch: { project: string; positions: string[]; deadline: number } = JSON.parse(pending);
-          if (batch.project !== job.id || Date.now() < batch.deadline) return "bridge-review";
+          const batch: { project: string; positions: string[]; deadline: number; before?: string[] } = JSON.parse(pending);
           const blocks = job.blocks.filter(b => batch.positions.includes(String(b.position)));
-          if (blocks.length !== batch.positions.length || !blocks.length) return "bridge-review";
-          const outcome = await inspectBatch(this.reader, this.bounds.world, blocks, batch.deadline);
-          if (outcome === "unknown" || !valid()) return "bridge-review";
+          if (batch.project !== job.id || blocks.length !== batch.positions.length || !blocks.length) {
+            this.db.setArchitectMeta(batchKey, "");
+            return "bridge-review";
+          }
+          if (Date.now() < batch.deadline) return "bridge-review";
+          const before = batch.positions.map((key,i) => batch.before?.[i]);
+          const ordered = batch.positions.map(key => blocks.find(b => String(b.position) === key)!);
+          const outcome = await inspectBatch(this.reader, this.bounds.world, ordered, batch.deadline, before);
+          if (!valid()) return "bridge-review";
+          if (outcome === "unknown") {
+            // Never let an unverifiable batch block the queue; the site readback catches any leftovers.
+            if (Date.now() < batch.deadline + 60_000) return "bridge-review";
+            console.warn("Architect bridge readback expired");
+          }
           this.db.setArchitectMeta(batchKey, "");
           if (outcome === "confirmed") {
             this.db.setArchitectMeta(this.key + "bridgeCursor", "0");
             console.info(`Architect bridge confirmed ${blocks.length}`);
             return "bridge-confirmed";
           }
-          console.warn("Architect bridge readback unchanged");
+          if (outcome === "unchanged") console.warn("Architect bridge readback unchanged");
         } else if (this.bridgeBuild && !executor && this.reader.applyProjectBatch && valid()) {
           const cursor = this.key + "bridgeCursor";
-          const blocks = nearbyBatch(bot, job.blocks, this.advance("bridgeCursor"));
+          const blocks = nearbyBatch(bot, job.blocks, this.advance("bridgeCursor"), p, this.reach());
           if (blocks.length) {
             const request = projectBatchRequest(this.bounds.world, job.id, blocks);
+            const before = blocks.map(({position: [x,y,z]}) => bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name)
+              .map(name => name === undefined ? undefined : "minecraft:" + name);
             this.db.setArchitectMeta(batchKey, JSON.stringify({
-              project: job.id, positions: blocks.map(b => String(b.position)), deadline: Date.parse(request.deadline)
+              project: job.id, positions: blocks.map(b => String(b.position)), deadline: Date.parse(request.deadline), before
             }));
             const result = await this.reader.applyProjectBatch(request);
             if (!valid()) return "paused";
             if (result.status === "completed") return "bridge-written";
             console.warn(`Architect build ${result.worldState === "unchanged" ? "deferred" : "partial"} (${result.error.code})`);
+            // An older bridge without build.reach rejects distant targets; fall back to arm's length.
+            if (result.error.code === "BOUNDS" && this.reach() > 5) this.narrowUntil = Date.now() + 10 * 60_000;
             if (result.worldState !== "unchanged") return "bridge-review";
             this.db.setArchitectMeta(batchKey, "");
             if (result.error.code === "PAUSED") return "paused";
@@ -181,7 +198,7 @@ export class SettlementLoop {
           const candidates = positions
             .filter(point => distance(point, here) >= 2)
             .map(point => ({ point, count: nearbyBatch(bot, job.blocks, 0,
-              p.offset(point[0] + .5 - p.x, point[1] - p.y, point[2] + .5 - p.z)).length }))
+              p.offset(point[0] + .5 - p.x, point[1] - p.y, point[2] + .5 - p.z), this.reach()).length }))
             .filter(candidate => candidate.count > 0)
             .sort((a,b) => b.count - a.count || distance(a.point, here) - distance(b.point, here));
           if (candidates.length) {
@@ -396,6 +413,10 @@ export class SettlementLoop {
           this.db.setArchitectMeta(this.key+"signTries","0");
         }
       });
+  }
+
+  private reach() {
+    return Date.now() < this.narrowUntil ? 5 : this.bridgeReach;
   }
 
   private advance(name: string) {

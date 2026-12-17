@@ -47,3 +47,28 @@ test("only fresh Paper volume evidence confirms blocks of a submitted batch", as
   capturedAt = new Date(0).toISOString();
   assert.equal(await inspectBatch(reader, "world", blocks, 0), "unknown");
 });
+
+test("an extended bridge reach also writes over natural terrain but never over other blocks", () => {
+  const plank = (x: number) => ({ position: [x,64,0] as Position, state: "minecraft:oak_planks" });
+  const names: Record<number, string> = { 10: "grass_block", 20: "short_grass", 30: "chest", 40: "oak_planks", 60: "air" };
+  const bot = {
+    entity: { position: { x: .5, y: 65, z: .5, offset: (x: number) => x + .5 } },
+    blockAt: (x: number) => ({ name: names[x] })
+  } as unknown as Bot;
+  const blocks = [plank(10), plank(20), plank(30), plank(40), plank(60)];
+  assert.deepEqual(nearbyBatch(bot, blocks, 0), []);
+  assert.deepEqual(nearbyBatch(bot, blocks, 0, bot.entity.position, 47), [blocks[0], blocks[1]]);
+});
+
+test("readback treats the recorded terrain as unchanged", async () => {
+  const blocks = [{ position: [1,64,0] as Position, state: "minecraft:oak_planks" }];
+  const capturedAt = new Date().toISOString();
+  const reader: Pick<CityArchitect, "snapshot"> = {
+    async snapshot(_op, min, max, schema) {
+      return schema.parse({ schemaVersion: 1, snapshotId: crypto.randomUUID(), claimRevision: "a",
+        bounds: {world: "world", min, max}, capturedAt, indices: [0], palette: ["minecraft:grass_block[snowy=false]"] });
+    }
+  };
+  assert.equal(await inspectBatch(reader, "world", blocks, 0), "unknown");
+  assert.equal(await inspectBatch(reader, "world", blocks, 0, ["minecraft:grass_block"]), "unchanged");
+});

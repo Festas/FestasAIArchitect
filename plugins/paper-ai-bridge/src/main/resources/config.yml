@@ -40,6 +40,8 @@ build:
   max-volume: 262144
   max-blocks-per-tick: 64
   timeout-ms: 300000
+  # Max distance (blocks) between the online bot and each build.apply target; 1..96.
+  reach: 6
   allowed-materials:
     - minecraft:stone
     - minecraft:cobblestone
