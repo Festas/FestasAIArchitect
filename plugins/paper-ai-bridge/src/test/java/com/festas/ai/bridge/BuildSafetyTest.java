@@ -19,6 +19,25 @@ public final class BuildSafetyTest {
         undoJournalPersistsBeforeAndAfterStatesAndPause();
         blockEntriesNeedNoSchemaVersion();
         ownBuildsAreReplaceableOnlyWhenOwnedAndAllowlisted();
+        botChatIsPlainTextOnly();
+        furnitureWorkstationsButNoRedstone();
+    }
+
+    private static void furnitureWorkstationsButNoRedstone() {
+        check(BuildService.isSafeSimpleTile("minecraft:crafting_table"), "crafting table is furniture");
+        check(BuildService.isSafeSimpleTile("minecraft:anvil"), "anvil is furniture");
+        check(!BuildService.isSafeSimpleTile("minecraft:oak_pressure_plate"), "pressure plates stay denied");
+        check(!BuildService.isSafeSimpleTile("minecraft:lever"), "levers stay denied");
+        check(!BuildService.isSafeSimpleTile("minecraft:composter"), "composter stays denied");
+    }
+
+    private static void botChatIsPlainTextOnly() {
+        check(SnapshotService.safeChat("Ich baue gerade das Rathaus – schau vorbei!"), "plain German sentence");
+        check(!SnapshotService.safeChat("/op Festas"), "commands are refused");
+        check(!SnapshotService.safeChat("\u00a7challo"), "colour codes are refused");
+        check(!SnapshotService.safeChat("siehe https://x.y"), "links are refused");
+        check(!SnapshotService.safeChat(" "), "blank is refused");
+        check(!SnapshotService.safeChat("a".repeat(241)), "length is bounded");
     }
 
     private static void ownBuildsAreReplaceableOnlyWhenOwnedAndAllowlisted() {

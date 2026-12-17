@@ -102,7 +102,7 @@ export function startBotClient(
       putCell: record => db.putArchitectCell(record),
       listCells: () => db.listArchitectCells()
     },
-    announce: message => { try { bot?.chat(message); } catch { /* Announcements are best-effort. */ } }
+    announce: message => { void speak(message); }
   }) : undefined;
   const settlement = architect && architectConfig && provider
     ? new SettlementLoop(db, architect, architectConfig, config.sqlitePath, config.geminiModel,
@@ -113,6 +113,14 @@ export function startBotClient(
   if (settlement) console.info("Architect autonomous settlement enabled");
 
   let bot: Bot | undefined;
+  /** Bridge chat first (Paper enforces signed chat); plain client chat only while the bridge cannot speak. */
+  const speak = async (text: string, to?: string) => {
+    if (architect && await architect.say(text, to)) return;
+    try {
+      if (to) bot?.whisper(to, text);
+      else bot?.chat(text);
+    } catch { /* Chat is best-effort. */ }
+  };
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
   let stopping = false;
@@ -173,7 +181,7 @@ export function startBotClient(
       targetServer: config.targetServer,
       getActiveJob: () => active() ? architect?.activeSite() ?? db.getActiveExecutorJob() : undefined,
       navigation: lazyNavigation,
-      sendStatus: (message) => { if (active()) currentBot.chat(message); },
+      sendStatus: (message) => { if (active()) void speak(message); },
       sendRescueCommand: () => { if (active()) currentBot.chat("/spawn"); }
     });
     let presence: ReturnType<typeof startPresence> | undefined;
@@ -305,8 +313,7 @@ export function startBotClient(
       const playerUuid = player?.uuid ?? `name:${username.toLowerCase()}`;
       await chat.handle(playerUuid, username, message, (text) => {
         if (!active()) return;
-        if (privateMessage) currentBot.whisper(username, text);
-        else currentBot.chat(text);
+        void speak(text, privateMessage ? username : undefined);
       });
     };
 

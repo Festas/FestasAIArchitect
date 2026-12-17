@@ -343,6 +343,24 @@ export class CityArchitect {
     return surveyCell(x0, z0, terrain.columns, volume);
   }
 
+  /**
+   * Speaks through Paper's server-side chat (no client chat signature needed behind ViaBackwards).
+   * Returns false when the bridge cannot speak yet so callers can fall back to client chat.
+   */
+  async say(message: string, to?: string): Promise<boolean> {
+    const text = message.replace(/[^\p{L}\p{N} .,:;!?()'’"„“–-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 240);
+    if (!text) return true;
+    try {
+      const response = await this.options.bridge.request({
+        schemaVersion: 1, requestId: randomUUID(), deadline: new Date(this.now() + 4_000).toISOString(),
+        operation: to ? "whisper" : "say", message: text, ...(to ? { to } : {})
+      });
+      return response.status !== "error" || response.error.code !== "INTERNAL";
+    } catch {
+      return false;
+    }
+  }
+
   async snapshot<T>(
     operation: "terrain" | "volume" | "action_claim" | "frontier" | "assist" | "inscribe" | "relocate",
     min: [number, number, number],
