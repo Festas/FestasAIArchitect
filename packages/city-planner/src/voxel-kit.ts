@@ -127,3 +127,62 @@ export function finalize(g: Grid, rotation: 0 | 90 | 180 | 270, width: number, d
   const dims = turns % 2 ? { width: full.D, depth: full.W } : { width: full.W, depth: full.D };
   return { rot, at, blocks, phases, ...dims, height: Math.max(...blocks.map(b => b.position[1])) + 1 };
 }
+
+/** Smooth seeded value noise in [0,1); `scale` is the feature size in blocks. */
+export function noise2(seed: number, x: number, z: number, scale: number) {
+  const fx = x / scale, fz = z / scale;
+  const x0 = Math.floor(fx), z0 = Math.floor(fz);
+  const s = (t: number) => t * t * (3 - 2 * t);
+  const u = s(fx - x0), v = s(fz - z0);
+  const a = hash(seed, x0, z0), b = hash(seed, x0 + 1, z0), c = hash(seed, x0, z0 + 1), d = hash(seed, x0 + 1, z0 + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+
+const FACES: [number, number, number][] = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]];
+/**
+ * Lowest-first order in which every block touches the ground (y=0) or a block placed before it, so hanging
+ * lanterns, canopy undersides and spans anchored on either end stay attached when placed without physics.
+ */
+export function supportOrder<T extends VoxelBlock>(blocks: readonly T[], placed: Set<string>): T[] {
+  const out: T[] = [];
+  let pending = [...blocks];
+  const take = (b: T) => { out.push(b); placed.add(String(b.position)); };
+  while (pending.length) {
+    const next: T[] = [];
+    for (const b of pending) {
+      const [x, y, z] = b.position;
+      if (y === 0 || FACES.some(([dx, dy, dz]) => placed.has(`${x + dx},${y + dy},${z + dz}`))) take(b);
+      else next.push(b);
+    }
+    if (next.length === pending.length) { next.forEach(take); break; }
+    pending = next;
+  }
+  return out;
+}
+
+/** Phases in group order, each internally support-ordered and split into chunks of at most `max` blocks. */
+export function supportedPhases(fin: ReturnType<typeof finalize>, order: readonly string[], max: number) {
+  const placed = new Set<string>();
+  const result: { name: string; blocks: VoxelBlock[] }[] = [];
+  for (const part of fin.phases(order, Number.MAX_SAFE_INTEGER)) {
+    const ordered = supportOrder(part.blocks, placed);
+    for (let i = 0; i < ordered.length; i += max) result.push({ name: part.name, blocks: ordered.slice(i, i + max) });
+  }
+  return result;
+}
+
+/** Drop cells that are not face-connected to the ground (y=0), e.g. leaf fragments cut off by clipping. */
+export function pruneFloating(g: Grid) {
+  const reached = new Set<string>();
+  const queue: VoxelCell[] = [];
+  for (const [key, c] of g.cells) if (c.y === 0) { reached.add(key); queue.push(c); }
+  while (queue.length) {
+    const c = queue.pop()!;
+    for (const [dx, dy, dz] of FACES) {
+      const key = `${c.x + dx},${c.y + dy},${c.z + dz}`;
+      const o = g.cells.get(key);
+      if (o && !reached.has(key)) { reached.add(key); queue.push(o); }
+    }
+  }
+  for (const key of [...g.cells.keys()]) if (!reached.has(key)) g.cells.delete(key);
+}

@@ -22,6 +22,16 @@ export {
 } from "./house.js";
 export type { HouseRecipe, HousePlan, HouseContext } from "./house.js";
 export { INTERIOR_MATERIALS } from "./interior.js";
+export {
+  GardenRecipeSchema, generateGarden, normalizeGarden, synthesizeGarden, fallbackGarden, plantTree, GARDEN_PRINCIPLES, GARDEN_MATERIALS,
+  GARDEN_WATER_MATERIALS
+} from "./garden.js";
+export type { GardenRecipe, GardenPlan, GardenOptions, GardenContext, TreeKind } from "./garden.js";
+export {
+  CathedralRecipeSchema, generateCathedral, normalizeCathedral, synthesizeCathedral, fallbackCathedral, CATHEDRAL_PRINCIPLES,
+  CATHEDRAL_MATERIALS, CATHEDRAL_STAINED_MATERIALS
+} from "./cathedral.js";
+export type { CathedralRecipe, CathedralPlan, CathedralOptions, CathedralContext } from "./cathedral.js";
 export { Evolution, type Selection } from "./evolution.js";
 export { CityPlanner } from "./planner.js";
 export type { PlannerOptions, PlannerStore, PlannerTickInput, PlannerTickResult } from "./planner.js";
