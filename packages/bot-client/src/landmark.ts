@@ -30,7 +30,7 @@ export interface LandmarkState {
   rotation: CastlePlan["rotation"];
   i0: number; j0: number;
   origin: Position;
-  site: { position: Position; state: string }[];
+  /** Platform phases are stored compactly under separate keys (see encodeSite). */
   siteChunks: number;
   phase: number;
   phases: number;
@@ -128,21 +128,42 @@ export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">
   return { y, blocks };
 }
 
-export function landmarkState(recipe: CastleRecipe, rotation: CastlePlan["rotation"], i0: number, j0: number,
-  origin: Position, site: LandmarkState["site"], now = Date.now()): LandmarkState {
-  const plan = generateCastle(recipe, rotation);
-  const siteChunks = Math.ceil(site.length / SITE_PHASE);
-  return { id: randomUUID(), name: plan.recipe.name, lore: plan.recipe.lore, recipe: plan.recipe, rotation, i0, j0, origin,
-    site, siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
+type SiteBlock = { position: Position; state: string };
+const SITE_CODES: Record<string, string> = { a: "minecraft:air", d: "minecraft:dirt", g: "minecraft:grass_block[snowy=false]" };
+
+/** Platform blocks as compact origin-relative phases ("dx.dy.dz" + a|d|g), each well below the 64 KiB meta limit. */
+export function encodeSite(site: SiteBlock[], origin: Position): string[] {
+  const code = Object.fromEntries(Object.entries(SITE_CODES).map(([k, v]) => [v, k]));
+  const chunks: string[] = [];
+  for (let i = 0; i < site.length; i += SITE_PHASE) {
+    chunks.push(site.slice(i, i + SITE_PHASE).map(({ position: [x, y, z], state }) =>
+      `${x - origin[0]}.${y - origin[1]}.${z - origin[2]}${code[state] ?? "a"}`).join(","));
+  }
+  return chunks;
 }
 
-/** The physical job for the landmark's current phase, in world coordinates. */
-export function landmarkJob(state: LandmarkState, mode: PhysicalProject["mode"], town: string): PhysicalProject {
+export function decodeSite(chunk: string, origin: Position): SiteBlock[] {
+  return chunk ? chunk.split(",").map(entry => {
+    const [x, y, z] = entry.slice(0, -1).split(".").map(Number);
+    return { position: [origin[0] + x, origin[1] + y, origin[2] + z] as Position, state: SITE_CODES[entry.slice(-1)] ?? SITE_CODES.a };
+  }) : [];
+}
+
+export function landmarkState(recipe: CastleRecipe, rotation: CastlePlan["rotation"], i0: number, j0: number,
+  origin: Position, siteChunks: number, now = Date.now()): LandmarkState {
+  const plan = generateCastle(recipe, rotation);
+  return { id: randomUUID(), name: plan.recipe.name, lore: plan.recipe.lore, recipe: plan.recipe, rotation, i0, j0, origin,
+    siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
+}
+
+/** The physical job for the landmark's current phase, in world coordinates; platform phases pass their blocks. */
+export function landmarkJob(state: LandmarkState, mode: PhysicalProject["mode"], town: string,
+  site: SiteBlock[] = []): PhysicalProject {
   const plan = generateCastle(state.recipe, state.rotation);
   const [ox, oy, oz] = state.origin;
   const world = (p: Position): Position => [ox + p[0], oy + p[1], oz + p[2]];
   const blocks = state.phase < state.siteChunks
-    ? state.site.slice(state.phase * SITE_PHASE, (state.phase + 1) * SITE_PHASE)
+    ? site
     : plan.phases[state.phase - state.siteChunks].blocks.map(b => ({ position: world(b.position), state: b.state }));
   const stances = plan.stances.length ? plan.stances : [plan.gate];
   return {

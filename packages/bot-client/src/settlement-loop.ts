@@ -20,7 +20,7 @@ import { frontierRoad, inspectBuilt, signLines } from "./frontier.js";
 import { ClaimUnavailable, coords, SurvivalActions, Unreachable, up } from "./survival-actions.js";
 import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.js";
 import {
-  LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
+  decodeSite, encodeSite, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
   rotationToward, surveyParcel, type LandmarkState
 } from "./landmark.js";
 
@@ -560,7 +560,7 @@ export class SettlementLoop {
     const bad = new Set<string>(JSON.parse(this.db.getArchitectMeta(badKey) ?? "[]"));
     const cells = this.db.listArchitectCells();
     let best: { i0: number; j0: number; rotation: 0 | 90 | 180 | 270; ox: number; oz: number; y: number;
-      blocks: LandmarkState["site"] } | undefined;
+      blocks: PhysicalProject["blocks"] } | undefined;
     const reasons: string[] = [];
     for (const [i0, j0] of landmarkSites(cells, bad).slice(0, 6)) {
       const rotation = rotationToward(i0, j0, cells);
@@ -616,14 +616,17 @@ export class SettlementLoop {
       }
     }
     this.db.setArchitectMeta(this.key + "landmarkClaimTries", "0");
-    const state = landmarkState(recipe, best.rotation, best.i0, best.j0, [best.ox, best.y, best.oz], best.blocks);
-    const job = landmarkJob(state, this.mode, charter.name);
+    const origin: Position = [best.ox, best.y, best.oz];
+    const site = encodeSite(best.blocks, origin);
+    const state = landmarkState(recipe, best.rotation, best.i0, best.j0, origin, site.length);
+    const job = landmarkJob(state, this.mode, charter.name, decodeSite(site[0] ?? "", origin));
     this.db.transaction(() => {
       for (let a = 0; a < LANDMARK_CELLS; a++) for (let b = 0; b < LANDMARK_CELLS; b++) {
         this.db.putArchitectCell({ i: best.i0 + a, j: best.j0 + b, kind: "landmark", label: job.schematic, jobId: job.id,
           attempts: 1, updatedAt: Date.now(), state: "pending" });
       }
       this.db.setArchitectMeta(this.key + "landmark", JSON.stringify(state));
+      site.forEach((chunk, n) => this.db.setArchitectMeta(`${this.key}landmarkSite${n}`, chunk));
       this.db.setArchitectMeta(recipeKey, "");
       this.store(job);
       this.state.remember(`${state.name}: Grundstein gelegt. ${state.lore}`.slice(0, 240));
@@ -660,11 +663,18 @@ export class SettlementLoop {
       return "landmark-reset";
     }
     if (state.phase + 1 < state.phases) {
-      const next = { ...state, phase: state.phase + 1, site: state.phase + 1 < state.siteChunks ? state.site : [] };
+      const next = { ...state, phase: state.phase + 1 };
+      const site = next.phase < next.siteChunks
+        ? decodeSite(this.db.getArchitectMeta(`${this.key}landmarkSite${next.phase}`) ?? "", next.origin) : [];
+      if (next.phase < next.siteChunks && !site.length) {
+        // A missing platform phase is skipped; the castle phases still follow.
+        next.phase = next.siteChunks;
+      }
       this.db.transaction(() => {
         this.db.setArchitectMeta(this.key + "landmark", JSON.stringify(next));
+        this.db.setArchitectMeta(`${this.key}landmarkSite${state.phase}`, "");
         this.db.setSettlementWork(this.key);
-        this.store(landmarkJob(next, this.mode, job.town ?? state.name));
+        this.store(landmarkJob(next, this.mode, job.town ?? state.name, site));
       });
       return "landmark-phase";
     }
@@ -682,7 +692,7 @@ export class SettlementLoop {
       this.db.setSettlementWork(this.key);
       this.db.setArchitectMeta(this.key + "landmark", "");
       this.db.setArchitectMeta(this.key + "housesSinceLandmark", "0");
-      this.db.setArchitectMeta(this.key + "landmarkReview", JSON.stringify({ ...state, site: [] }));
+      this.db.setArchitectMeta(this.key + "landmarkReview", JSON.stringify(state));
       this.db.setArchitectMeta(this.key + "landmarks", JSON.stringify([...this.landmarkHistory(),
         { name: state.name, recipe: state.recipe, reviews: [] }].slice(-12)));
       this.state.remember(`${state.name} vollendet: ${state.lore}`.slice(0, 240));
