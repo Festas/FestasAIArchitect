@@ -5,6 +5,7 @@ import {
   TerrainSnapshotSchema,
   VolumeSnapshotSchema,
   type BridgeResponse,
+  type BuildApplyRequest,
   type BuildResult
 } from "@festas/shared";
 import {
@@ -327,6 +328,10 @@ export class CityArchitect {
     this.record(i, j, { state: kind === "plaza" ? "pending" : "failed", attempts: MAX_ATTEMPTS });
     this.log(`Architect build rejected (${result.error.code})`);
     return kind === "plaza" ? "skipped" : "failed";
+  }
+
+  applyProjectBatch(request: BuildApplyRequest) {
+    return this.options.bridge.applyBuild(request, 512);
   }
 
   private async survey(x0: number, z0: number): Promise<CellSurvey> {

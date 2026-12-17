@@ -5,6 +5,13 @@
 Das Runbook beschreibt den Erststart sowie den automatischen Folge-Deploy (Abschnitt 4b).
 Ein grüner Build allein belegt weder Spielweltzugriff noch die Aktivierung der Bridge.
 
+`ARCHITECT_BRIDGE_BUILD=true` ist die produktive Bauoption ohne Rohstoffengpass:
+Die Paper-Bridge setzt bis zu acht passende Blöcke des gespeicherten Auftrags pro Batch in Luft,
+ohne Inventarverbrauch, OP, Creative oder FAWE. Sie prüft Claims, Spielerabstand und Weltgrenze
+und protokolliert die Änderungen im Undo-Journal. `architect_bridge_confirmed_blocks` zählt
+per Paper-Snapshot bestätigte Blöcke. Bei unklarem Ausgang wartet der Bot auf verifizierbaren
+Ist-Zustand (`bridge-review`), statt Schreibversuche blind zu wiederholen.
+
 Der Pilot startet nur `bot` über `docker-compose.chat-pilot.yml`. Er verwendet ein eigenes Compose-Projekt, ein eigenes persistentes `/data`-Volume und ein automatisch angelegtes projektlokales Netzwerk. Er bindet weder Paper-Bridge noch Redis ein, veröffentlicht keine Ports und führt keine Bauaktionen aus. Nicht das bestehende Compose-Projekt oder dessen `minecraft-internal`-Netzwerk verwenden. Der Chat hat weiterhin keine Aktions-Tools; Spielerwünsche bleiben unverbindliche Vorschläge.
 
 Der Container hat ein schreibgeschütztes Root-Dateisystem, verwirft Linux-Capabilities, verbietet Privilegieneskalation und begrenzt Prozesse, Speicher und CPU. Nur `/data` und ein kleines temporäres `/tmp` sind schreibbar. Dies ersetzt weder Host-Firewall-Regeln noch die manuelle Prüfung des Docker-Daemons und seines Netzwerkzugriffs. Keine öffentlichen Ports öffnen. Falls der Host ausgehenden Netzwerkverkehr nicht auf die erforderlichen Minecraft-, Microsoft- und Gemini-Ziele begrenzen kann, ist das ein explizites Betreiber-Gate.

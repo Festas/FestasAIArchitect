@@ -17,6 +17,7 @@ import { actionAllowed, inspectSite, siteProject, within } from "./project-site.
 import { reserved, SurvivalQueue } from "./survival.js";
 import { frontierRoad, inspectBuilt, signLines } from "./frontier.js";
 import { ClaimUnavailable, coords, SurvivalActions, Unreachable, up } from "./survival-actions.js";
+import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.js";
 
 interface Planner {
   ready(): boolean;
@@ -38,16 +39,19 @@ export class SettlementLoop {
   private readonly interval: number;
   private nextSurvey = 0;
   private readonly frontier: boolean;
+  private readonly bridgeBuild: boolean;
   private lastPublication = 0;
   private placed = -1;
 
-  constructor(private readonly db: BotDatabase, private readonly reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite">, cfg: ArchitectConfig,
+  constructor(private readonly db: BotDatabase, private readonly reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite"> &
+    Partial<Pick<CityArchitect, "applyProjectBatch">>, cfg: ArchitectConfig,
     path: string, private readonly model: string, private readonly planner: Planner,
     private readonly publish?: (payload: string) => Promise<void>) {
     const { minX, maxX, minZ, maxZ } = cfg.zone;
     this.bounds = { world: cfg.world, min: [minX,cfg.minY,minZ], max: [maxX,cfg.maxY,maxZ] };
     const scope = createHash("sha256").update(JSON.stringify(this.bounds)).digest("hex").slice(0, 32);
     this.frontier = cfg.frontier === true;
+    this.bridgeBuild = cfg.bridgeBuild === true;
     if (this.frontier) {
       this.bounds.min = [-29_999_984,cfg.minY,-29_999_984];
       this.bounds.max = [29_999_984,cfg.maxY,29_999_984];
@@ -110,6 +114,39 @@ export class SettlementLoop {
       if (work) {
         const job = PhysicalProjectSchema.parse(JSON.parse(work));
         if (job.mode !== this.mode || !job.blocks.every(b => within(this.bounds,b.position))) return "paused";
+        const batchKey = this.key + "bridgePending";
+        const pending = this.db.getArchitectMeta(batchKey);
+        if (pending) {
+          const batch: { project: string; positions: string[]; deadline: number } = JSON.parse(pending);
+          if (batch.project !== job.id || Date.now() < batch.deadline) return "bridge-review";
+          const blocks = job.blocks.filter(b => batch.positions.includes(String(b.position)));
+          if (blocks.length !== batch.positions.length || !blocks.length) return "bridge-review";
+          const outcome = await inspectBatch(this.reader, this.bounds.world, blocks, batch.deadline);
+          if (outcome === "unknown" || !valid()) return "bridge-review";
+          this.db.setArchitectMeta(batchKey, "");
+          if (outcome === "confirmed") {
+            this.db.setArchitectMeta(this.key + "bridgeCursor", "0");
+            console.info(`Architect bridge confirmed ${blocks.length}`);
+            return "bridge-confirmed";
+          }
+          console.warn("Architect bridge readback unchanged");
+        } else if (this.bridgeBuild && !executor && this.reader.applyProjectBatch && valid()) {
+          const cursor = this.key + "bridgeCursor";
+          const blocks = nearbyBatch(bot, job.blocks, this.advance("bridgeCursor"));
+          if (blocks.length) {
+            const request = projectBatchRequest(this.bounds.world, job.id, blocks);
+            this.db.setArchitectMeta(batchKey, JSON.stringify({
+              project: job.id, positions: blocks.map(b => String(b.position)), deadline: Date.parse(request.deadline)
+            }));
+            const result = await this.reader.applyProjectBatch(request);
+            if (!valid()) return "paused";
+            if (result.status === "completed") return "bridge-written";
+            console.warn(`Architect build ${result.worldState === "unchanged" ? "deferred" : "partial"} (${result.error.code})`);
+            if (result.worldState !== "unchanged") return "bridge-review";
+            this.db.setArchitectMeta(batchKey, "");
+            if (result.error.code === "PAUSED") return "paused";
+          } else if (this.db.getArchitectMeta(cursor) !== "0") this.db.setArchitectMeta(cursor, "0");
+        }
         const distance = (a: Position, b: Position) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
         const stances = () => job.roads.flatMap(road => {
           const point = walker.roadStance(road);
@@ -128,6 +165,21 @@ export class SettlementLoop {
           }
         };
         const here = coords(bot.entity.position);
+        if (this.bridgeBuild && !executor && this.reader.applyProjectBatch && !pending &&
+            this.db.getArchitectMeta(this.key + "bridgeCursor") === "0") {
+          const candidates = [...stances(), ...walker.approachStances(job.origin)]
+            .filter(point => distance(point, here) >= 2)
+            .map(point => ({ point, count: nearbyBatch(bot, job.blocks, 0,
+              p.offset(point[0] + .5 - p.x, point[1] - p.y, point[2] + .5 - p.z)).length }))
+            .filter(candidate => candidate.count > 0)
+            .sort((a,b) => b.count - a.count || distance(a.point, here) - distance(b.point, here));
+          if (candidates.length) {
+            const attempt = this.advance("bridgeTravel");
+            if (attempt % 2 === 0 && await approach(candidates[Math.floor(attempt / 2) % candidates.length].point)) {
+              return "pending";
+            }
+          }
+        }
         const trailKey = this.key + "returnTrail";
         if (!executor && job.blocks.some(({ position: [x,y,z] }) =>
           !bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z)))) {
