@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { validateState } from "./block-states.js";
+import { encodeGround, generateStreet, STREET_CELL } from "./street.js";
+import { layoutTown, nextStreetToward, OPPOSITE, SIDE_STEP, streetDistances, streetLinks, townPlots, type TownCell } from "./town.js";
+
+const houses: TownCell[] = [[0, 0], [1, 0], [0, 1], [-1, 0], [2, 1], [1, 2]].map(([i, j]) => ({ i, j, state: "built", kind: "residence" }));
+const cells: TownCell[] = [...houses, { i: 3, j: -1, state: "skipped", kind: "skipped" }];
+
+test("the master plan connects every street to the plaza and every plot faces a street", () => {
+  for (const seed of [3, 17, 99]) {
+    const plan = layoutTown({ seed, center: [0, 0], cells });
+    const used = new Set(cells.map(c => `${c.i},${c.j}`));
+    assert.ok(!used.has(plan.plaza.join(",")));
+    const dist = streetDistances(plan);
+    assert.equal(dist.size, plan.streets.length, "no orphan streets");
+    assert.ok(plan.streets.every(s => !used.has(`${s.i},${s.j}`)), "streets avoid buildings and blocked cells");
+    const plots = townPlots(plan, cells);
+    assert.ok(plots.length >= 8);
+    for (const plot of plots) {
+      const [a, b] = SIDE_STEP[plot.side];
+      assert.ok(plan.streets.some(s => s.i === plot.i + a && s.j === plot.j + b && s.kind !== "park"));
+    }
+    assert.ok(plots.every((p, n) => n === 0 || plots[n - 1].priority <= p.priority));
+    // Old houses gained street access along desire lines.
+    const access = houses.filter(h => Object.values(SIDE_STEP).some(([a, b]) => plan.streets.some(s => s.i === h.i + a && s.j === h.j + b)));
+    assert.ok(access.length >= houses.length - 2);
+  }
+});
+
+test("growth keeps every laid street and builds streets from the plaza outward", () => {
+  const plan = layoutTown({ seed: 5, center: [0, 0], cells });
+  const grown = layoutTown({ seed: 5, center: [0, 0], cells, previous: plan });
+  assert.equal(grown.revision, 1);
+  assert.equal(grown.radius, plan.radius + 2);
+  for (const s of plan.streets) assert.ok(grown.streets.some(t => t.i === s.i && t.j === s.j && t.kind === s.kind));
+  const far = [...streetDistances(plan)].sort((a, b) => b[1] - a[1])[0][0].split(",").map(Number) as [number, number];
+  assert.deepEqual(nextStreetToward(plan, far, new Set())?.kind, "plaza");
+  const built = new Set([plan.plaza.join(",")]);
+  const next = nextStreetToward(plan, far, built)!;
+  assert.equal(Math.abs(next.i - plan.plaza[0]) + Math.abs(next.j - plan.plaza[1]), 1);
+  const { links } = streetLinks(plan, plan.plaza[0], plan.plaza[1], cells);
+  assert.ok(links.length >= 2);
+  assert.ok(links.every(side => plan.streets.some(s => s.i === plan.plaza[0] + SIDE_STEP[side][0] && s.j === plan.plaza[1] + SIDE_STEP[side][1])));
+  assert.equal(OPPOSITE[links[0]] !== links[0], true);
+});
+
+test("street cells follow the terrain, keep trees and water untouched and use valid 1.21.4 states", () => {
+  const ground = encodeGround((x, z) => x === 15 && z === 15 ? "keep" : x < 2 ? "water" : Math.floor((x + z) / 10));
+  for (const kind of ["plaza", "main", "lane", "park"] as const) {
+    const plan = generateStreet({ schemaVersion: 1, kind, name: "Lindenweg", links: ["n", "e"], gates: ["s"], wood: "oak",
+      stone: "cobblestone", ground, seed: 7 });
+    for (const block of plan.blocks) validateState(block.state);
+    const height = (x: number, z: number) => Math.floor((x + z) / 10);
+    assert.ok(plan.blocks.every(({ position: [x, y, z] }) => x >= 2 && x < STREET_CELL && z >= 0 && z < STREET_CELL && !(x === 15 && z === 15)));
+    assert.ok(plan.blocks.every(({ position: [x, y, z] }) => y >= height(x, z) && y <= height(x, z) + 8), "on the ground");
+    assert.ok(plan.blocks.some(b => b.state.startsWith("minecraft:lantern")) || kind === "park");
+    assert.ok(plan.phases[0].blocks.every(b => b.position[1] === height(b.position[0], b.position[2]) ||
+      b.state.includes("_slab")), "paving first, at ground level");
+    assert.ok(plan.stances.length > 0);
+  }
+});

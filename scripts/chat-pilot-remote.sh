@@ -318,6 +318,7 @@ case "$action" in
       # Values that were only ever seeded by an older release are replaced by the current default.
       awk -F= 'NR==FNR { key=$1; sub(/^[ \t]*(export[ \t]+)?/, "", key); sub(/[ \t]+$/, "", key)
           if (key == "MAX_DAILY_LLM_TOKENS" && ($2 == "20000" || $2 == "200000")) { print "legacy_default_migrated=" key > "/dev/stderr"; next }
+          if (key == "PLANNER_INTERVAL_MINUTES" && $2 == "20") { print "legacy_default_migrated=" key > "/dev/stderr"; next }
           if (key == "MAX_DAILY_LLM_BUDGET_USD" && $2 == "0.25") { print "legacy_default_migrated=" key > "/dev/stderr"; next }
           seen[key]=1; print; next }
         /^[A-Z0-9_]+=/ && !($1 in seen) { print }' \

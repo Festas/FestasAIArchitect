@@ -36,6 +36,7 @@ final class BuildService {
     private final BridgeConfig config;
     private final ClaimProtectionService claims;
     private final BuildJournal journal;
+    private final OwnershipLedger ownership;
     private final ExecutorService journalIo = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "festas-paper-build-journal");
         thread.setDaemon(true);
@@ -55,6 +56,8 @@ final class BuildService {
         this.config = config;
         this.claims = claims;
         this.journal = new BuildJournal(plugin.getDataFolder().toPath());
+        this.ownership = new OwnershipLedger(plugin.getDataFolder().toPath().resolve("ownership"),
+                OwnershipLedger.DEFAULT_MAX_POSITIONS, plugin.getLogger()::warning);
         this.paused = true;
         long startupRevision = pauseRevision;
         journalIo.execute(() -> {
@@ -63,6 +66,13 @@ final class BuildService {
                 if (pauseRevision == startupRevision) paused = persisted;
             });
         });
+        journalIo.execute(() -> {
+            try {
+                ownership.initialize(journal);
+            } catch (IOException | RuntimeException exception) {
+                plugin.getLogger().warning("Ownership ledger could not be initialized; own builds stay protected.");
+            }
+        });
     }
 
     JsonObject handle(JsonObject request) throws BuildException {
@@ -70,6 +80,15 @@ final class BuildService {
         if ("build.apply".equals(operation)) return apply(request);
         if ("build.undo".equals(operation)) return undo(request);
         throw new BuildException("INTERNAL", "Unsupported build operation");
+    }
+
+    /** Revokes bridge ownership for blocks changed by players or the world; main-thread safe, persisted async. */
+    void revokeOwnership(Iterable<Block> blocks) {
+        boolean changed = false;
+        for (Block block : blocks) {
+            changed |= ownership.remove(block.getWorld().getName(), block.getX(), block.getY(), block.getZ());
+        }
+        if (changed) ownership.requestSave(journalIo);
     }
 
     boolean paused() {
@@ -125,6 +144,11 @@ final class BuildService {
         if (run != null) run.cancel("Bridge plugin stopped");
         journalIo.shutdownNow();
         commandIo.shutdownNow();
+        try {
+            ownership.flush();
+        } catch (IOException | RuntimeException exception) {
+            plugin.getLogger().warning("Ownership ledger could not be persisted on shutdown.");
+        }
     }
 
     private JsonObject apply(JsonObject request) throws BuildException {
@@ -319,6 +343,7 @@ final class BuildService {
         }
         run.snapshotRevision(revision);
         Set<String> replaceable = BuildRules.normalizeReplaceableMaterials(config.replaceableBuildMaterials());
+        Set<String> allowedMaterials = BuildRules.normalizeAllowedMaterials(config.allowedBuildMaterials());
         List<ClaimProtectionAdapter.Status> batchClaims = new ArrayList<>(batch.size());
         for (Target target : batch) {
             if (!config.containsBuildZone(world.getName(), target.x(), target.y(), target.z())
@@ -352,17 +377,22 @@ final class BuildService {
                 validateRestoredState(target.state(), replaceable);
                 continue;
             } else if (!current.equals(target.state()) && !block.getType().isAir()) {
-                if (config.worldBorderMode() && !BuildRules.isReplaceable(current, replaceable)) {
+                BlockState state = block.getState();
+                boolean blockEntity = state instanceof TileState
+                        || state instanceof Container container && !container.getInventory().isEmpty();
+                boolean owned = config.replaceOwnBuilds() && !blockEntity
+                        && ownership.isOwned(world.getName(), target.x(), target.y(), target.z());
+                boolean mayReplace = BuildRules.mayReplace(current, replaceable, owned, allowedMaterials);
+                if (config.worldBorderMode() && !mayReplace) {
                     throw new BuildException("CONFLICT", "World border builds require air or natural terrain");
                 }
-                BlockState state = block.getState();
                 if (state instanceof Container container && !container.getInventory().isEmpty()) {
                     throw new BuildException("DENIED", "Build cannot replace a non-empty container");
                 }
                 if (state instanceof TileState) {
                     throw new BuildException("DENIED", "Build cannot replace block-entity data");
                 }
-                if (!BuildRules.isReplaceable(current, replaceable)) {
+                if (!mayReplace) {
                     throw new BuildException("CONFLICT",
                             "Build may only place into air, an identical block or replaceable terrain");
                 }
@@ -758,13 +788,20 @@ final class BuildService {
                             throw new BuildException("DENIED", "Unsupported placement");
                         }
                         block.setBlockData(data, false);
+                        if (undo || data.getMaterial().isAir()) {
+                            ownership.remove(world.getName(), target.x(), target.y(), target.z());
+                        } else {
+                            ownership.record(world.getName(), target.x(), target.y(), target.z());
+                        }
                         if (!undo && data.getMaterial().isItem()) PointAction.debit(bot, data.getMaterial());
                     } catch (RuntimeException exception) {
+                        ownership.requestSave(journalIo);
                         fail(new BuildException("INTERNAL", "A block update may have partially applied", "unknown"));
                         return;
                     }
                     applied += 1;
                 }
+                ownership.requestSave(journalIo);
                 cursor = end;
                 pendingJournal = false;
                 scheduleOrFinish();

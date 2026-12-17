@@ -18,6 +18,26 @@ public final class BuildSafetyTest {
         claimsRequireExplicitAllow();
         undoJournalPersistsBeforeAndAfterStatesAndPause();
         blockEntriesNeedNoSchemaVersion();
+        ownBuildsAreReplaceableOnlyWhenOwnedAndAllowlisted();
+    }
+
+    private static void ownBuildsAreReplaceableOnlyWhenOwnedAndAllowlisted() {
+        Set<String> replaceable = Set.of("minecraft:grass_block");
+        Set<String> allowed = Set.of("minecraft:oak_planks", "minecraft:stone");
+        check(BuildRules.mayReplace("minecraft:grass_block[snowy=false]", replaceable, false, allowed),
+                "natural terrain stays replaceable without ownership");
+        check(!BuildRules.mayReplace("minecraft:oak_planks", replaceable, false, allowed),
+                "foreign player blocks are never replaceable");
+        check(BuildRules.mayReplace("minecraft:oak_planks", replaceable, true, allowed),
+                "bridge-owned allowlisted blocks are replaceable");
+        check(BuildRules.mayReplace("minecraft:stone", replaceable, true, allowed),
+                "bridge-owned blocks are replaceable regardless of the new target");
+        check(!BuildRules.mayReplace("minecraft:diamond_block", replaceable, true, allowed),
+                "owned positions holding a non-allowlisted material were changed by someone else");
+        check(!BuildRules.mayReplace("minecraft:chest[facing=north]", replaceable, true,
+                        Set.of("minecraft:chest")),
+                "containers are never replaceable even if owned");
+        check(!BuildRules.mayReplace(null, replaceable, true, allowed), "unknown current state fails closed");
     }
 
     private static void blockEntriesNeedNoSchemaVersion() throws Exception {
@@ -197,7 +217,7 @@ public final class BuildSafetyTest {
         return new BridgeConfig("127.0.0.1", 6379, "", "", false, 0, "festas:ai", "test",
                 "survival", live, 256, -16, 31, 0, 127, -16, 31, 16, 2, 65_536, 1, 5_000, 30, 18.0,
                 false, null, false, 262_144, 64, 300_000, List.of("minecraft:stone", "minecraft:oak_sign"),
-                List.of("minecraft:grass_block", "minecraft:short_grass"), true, 6,
+                List.of("minecraft:grass_block", "minecraft:short_grass"), true, false, 6,
                 new BridgeZone("survival", -16, 31, 0, 127, -16, 31));
     }
 

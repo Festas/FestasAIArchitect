@@ -129,6 +129,22 @@ final class BuildRules {
         return currentState != null && replaceable.contains(materialOf(currentState));
     }
 
+    /**
+     * Whether a non-air, non-identical current block may be overwritten. Natural terrain always qualifies;
+     * a bridge-owned block qualifies only if its material is one the bridge could have placed. Callers pass
+     * owned=false for block entities, non-empty containers or when replace-own-builds is disabled.
+     */
+    static boolean mayReplace(String current, Set<String> replaceable, boolean owned, Set<String> allowedMaterials) {
+        if (current == null) return false;
+        if (isReplaceable(current, replaceable)) return true;
+        if (!owned || isAir(current)) return false;
+        String material = materialOf(current);
+        int separator = material.indexOf(':');
+        String name = separator < 0 ? material : material.substring(separator + 1);
+        if (FORBIDDEN.contains(name) || CONTAINERS.contains(name) || name.endsWith("_shulker_box")) return false;
+        return allowedMaterials.contains(material);
+    }
+
     static Set<String> normalizeReplaceableMaterials(List<String> configured) {
         Set<String> result = new HashSet<>();
         for (String material : configured) {

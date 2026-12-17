@@ -5,7 +5,7 @@ import { fallbackCastle, fallbackHouse, generateCastle } from "@festas/city-plan
 import { PhysicalProjectSchema, type Position } from "@festas/shared";
 import { MODEL_POOL, takeModelSlot } from "./architect-provider.js";
 import { BotDatabase, type ArchitectCellRow } from "./database.js";
-import { decodeSite, designOf, encodeSite, houseState, inspectLandmark, landmarkJob, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
+import { decodeSite, demolishState, designOf, encodeSite, houseState, inspectLandmark, landmarkJob, streetState, surveyStreet, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
 import { nearbyBatch } from "./project-batch.js";
 
 const cell = (i: number, j: number, state: ArchitectCellRow["state"] = "built"): ArchitectCellRow =>
@@ -113,4 +113,43 @@ test("expert houses run through the phased pipeline on one parcel with their own
   assert.equal(job.purpose, "civic");
   assert.ok(job.schematic.startsWith("house-"));
   assert.ok(job.blocks.length > 0 && job.blocks.every(b => b.position[0] >= 100 && b.position[0] < 119));
+});
+
+test("street cells survey terrain, keep trees and other land, and run as a phased street job", () => {
+  // Ground at y=64 rising to 65 in the east; a tree trunk at (5,5); grass tufts everywhere; one claimed column.
+  const bot = world((x, y, z) => {
+    if (x < 0 || x >= 20 || z < 0 || z >= 20) return "air";
+    const g = x >= 10 ? 65 : 64;
+    if (x === 5 && z === 5 && y > g && y < g + 5) return "oak_log";
+    if (y === g + 1) return "short_grass";
+    return y <= g ? "grass_block" : "air";
+  });
+  const survey = surveyStreet(bot, 0, 0, (x, z) => !(x === 19 && z === 19));
+  if (typeof survey === "string") return assert.fail(survey);
+  assert.ok(survey.y === 64 || survey.y === 65);
+  assert.equal(survey.ground[5 * 20 + 5], "#");
+  assert.equal(survey.ground[19 * 20 + 19], "#");
+  assert.deepEqual(survey.vegetation.get("0,0"), [[0, 65, 0]]);
+  const state = streetState({ schemaVersion: 1, kind: "main", name: "Brunnenstraße", links: ["n", "s"], gates: ["e"], wood: "spruce",
+    stone: "cobblestone", ground: survey.ground, seed: 3 }, 2, -1, [0, survey.y, 0], 0);
+  const job = PhysicalProjectSchema.parse(landmarkJob(state, "HYBRID_DEPOT", "Ort"));
+  assert.equal(job.purpose, "street");
+  assert.ok(job.blocks.every(b => !(b.position[0] === 5 && b.position[2] === 5)));
+  assert.ok(job.blocks.every(b => b.position[1] === (b.position[0] >= 10 ? 65 : 64) || b.state.includes("_slab")), "paving replaces the ground block");
+  assert.ok(job.blocks.some(b => b.state.includes("_slab")), "a ramp where the street climbs");
+});
+
+test("a street cell that is mostly water is reported blocked, not unloaded", () => {
+  const bot = world((x, y) => y <= 62 ? "sand" : y <= 64 ? "water" : "air");
+  assert.equal(surveyStreet(bot, 0, 0, () => true), "blocked");
+});
+
+test("demolition clears above ground, restores meadow at ground level and fills below", () => {
+  const { state, site } = demolishState([[0, 66, 0], [0, 65, 0], [0, 64, 0], [1, 63, 0]], 64, [[3, 64, 3]], 1, 1, [0, 63, 0], "Haus");
+  assert.equal(state.kind, "demolish");
+  const blocks = site.flatMap(chunk => decodeSite(chunk, state.origin));
+  assert.deepEqual(blocks.map(b => b.state), ["minecraft:air", "minecraft:air", "minecraft:grass_block[snowy=false]", "minecraft:dirt"]);
+  const job = PhysicalProjectSchema.parse(landmarkJob(state, "HYBRID_DEPOT", "Ort", decodeSite(site[0], state.origin)));
+  assert.equal(job.purpose, "demolition");
+  assert.deepEqual(job.roads, [[3, 64, 3]]);
 });

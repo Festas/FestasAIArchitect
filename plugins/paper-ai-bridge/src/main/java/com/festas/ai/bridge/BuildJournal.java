@@ -140,6 +140,32 @@ final class BuildJournal {
         }
     }
 
+    /** Job IDs with a manifest, oldest journal activity first so later jobs win when positions overlap. */
+    synchronized List<String> jobIds() throws IOException {
+        if (!Files.isDirectory(folder)) return List.of();
+        List<String> ids = new ArrayList<>();
+        try (var files = Files.list(folder)) {
+            for (Path file : files.toList()) {
+                String name = file.getFileName().toString();
+                if (!name.startsWith("undo-") || !name.endsWith(".json")) continue;
+                String id = name.substring("undo-".length(), name.length() - ".json".length());
+                try {
+                    if (UUID.fromString(id).toString().equals(id)) ids.add(id);
+                } catch (IllegalArgumentException ignored) {
+                    // Not a journal manifest.
+                }
+            }
+        }
+        java.util.Map<String, Long> activity = new java.util.HashMap<>();
+        for (String id : ids) {
+            Path journal = journalPath(id);
+            Path source = Files.exists(journal) ? journal : jobPath(id);
+            activity.put(id, Files.getLastModifiedTime(source).toMillis());
+        }
+        ids.sort(java.util.Comparator.comparing((String id) -> activity.get(id)).thenComparing(id -> id));
+        return ids;
+    }
+
     static List<JsonArray> batches(JsonObject job) {
         List<JsonArray> batches = new ArrayList<>();
         for (var element : job.getAsJsonArray("batches")) batches.add(element.getAsJsonArray());

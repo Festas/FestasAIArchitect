@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
 import {
-  generateCastle, generateHouse, type CastlePlan, type CastleRecipe, type HouseRecipe
+  encodeGround, generateCastle, generateHouse, generateStreet, STREET_CELL, type CastlePlan, type CastleRecipe,
+  type HouseRecipe, type StreetRecipe
 } from "@festas/city-planner";
 import { baseBlock, type PhysicalProject, type Position } from "@festas/shared";
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
@@ -29,8 +30,9 @@ export interface LandmarkState {
   name: string;
   lore: string;
   /** Absent on castles queued before houses used this pipeline. */
-  kind?: "castle" | "house";
-  recipe: CastleRecipe | HouseRecipe;
+  kind?: "castle" | "house" | "street" | "demolish";
+  /** Demolition carries only its stances; its air blocks live in the site phases. */
+  recipe: CastleRecipe | HouseRecipe | StreetRecipe | DemolishRecipe;
   /** Settlement purpose of a house (residence, workshop, civic ...). */
   purpose?: string;
   /** Size of the parcel in settlement cells (3 for castles, 1 for houses). */
@@ -44,6 +46,8 @@ export interface LandmarkState {
   phases: number;
   started: number;
 }
+
+export interface DemolishRecipe { stances: Position[] }
 
 /** 3x3 parcels next to (but not on) the settlement, closest to its centre first. */
 export function landmarkSites(cells: ArchitectCellRow[], bad: ReadonlySet<string>): [number, number][] {
@@ -88,7 +92,7 @@ export function parcelOrigin(i0: number, j0: number, plan: Pick<CastlePlan, "wid
  * Read the parcel from the client's loaded chunks and plan a level platform: fill hollows with dirt and grass,
  * cut knolls and trees down to the median ground. Any player block or water in the footprint rejects the parcel.
  */
-export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">, ox: number, oz: number):
+export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">, ox: number, oz: number, tolerateSigns = false):
   { y: number; blocks: { position: Position; state: string }[] } | "unloaded" | "artificial" | "water" | "steep" | "costly" {
   const feet = bot.entity.position;
   const at = (x: number, y: number, z: number) => bot.blockAt(feet.offset(x - feet.x, y - feet.y, z - feet.z));
@@ -101,7 +105,7 @@ export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">
       const block = at(x, y, z);
       if (!block) return "unloaded";
       const name = block.name;
-      if (EMPTY.has(name)) continue;
+      if (EMPTY.has(name) || tolerateSigns && name.endsWith("_sign")) continue;
       if (LIQUID.has(name)) return "water";
       if (GROUND.has(name)) { ground = y; break; }
       if (!NATURAL_TERRAIN.has(name) && !CLEAR.test(name)) return "artificial";
@@ -159,10 +163,82 @@ export function decodeSite(chunk: string, origin: Position): SiteBlock[] {
 }
 
 /** The deterministic plan of a landmark or expert house; the only place recipes become blocks. */
-export function designOf(state: Pick<LandmarkState, "kind" | "recipe" | "rotation" | "purpose">) {
+type DesignBlock = { position: Position; state: string };
+export interface DesignPlan {
+  blocks: DesignBlock[]; phases: { blocks: DesignBlock[] }[]; stances: Position[]; gate: Position;
+  sign: { target: Position; feet: Position }; width: number; depth: number; height: number; variant?: string;
+}
+
+export function designOf(state: Pick<LandmarkState, "kind" | "recipe" | "rotation" | "purpose">): DesignPlan {
+  if (state.kind === "street") return generateStreet(state.recipe as StreetRecipe);
+  if (state.kind === "demolish") {
+    const stances = (state.recipe as DemolishRecipe).stances;
+    return { blocks: [], phases: [], stances, gate: stances[0], sign: { target: stances[0], feet: stances[0] }, width: 1, depth: 1, height: 1 };
+  }
   return state.kind === "house"
     ? generateHouse(state.recipe as HouseRecipe, state.rotation, state.purpose)
     : generateCastle(state.recipe as CastleRecipe, state.rotation);
+}
+
+export function streetState(recipe: StreetRecipe, i: number, j: number, origin: Position, siteChunks: number, now = Date.now()): LandmarkState {
+  const plan = generateStreet(recipe);
+  return { id: randomUUID(), kind: "street", cells: 1, purpose: recipe.kind, name: recipe.name, lore: plan.variant,
+    recipe, rotation: 0, i0: i, j0: j, origin, siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
+}
+
+/** Tear down a building cell top-down through site phases; stances are given in world coordinates. */
+export function demolishState(blocks: Position[], level: number, stances: Position[], i: number, j: number, origin: Position,
+  name: string, now = Date.now()): { state: LandmarkState; site: string[] } {
+  // Above the surrounding ground: air; at ground level: meadow again; below: dirt, so no pits remain.
+  const sorted = [...blocks].sort((a, b) => b[1] - a[1]);
+  const site = encodeSite(sorted.map(position => ({ position, state: position[1] > level ? "minecraft:air"
+    : position[1] === level ? "minecraft:grass_block[snowy=false]" : "minecraft:dirt" })), origin);
+  return { site, state: { id: randomUUID(), kind: "demolish", cells: 1, purpose: "demolition", name, lore: "Abriss",
+    recipe: { stances: stances.map(([x, y, z]) => [x - origin[0], y - origin[1], z - origin[2]] as Position) },
+    rotation: 0, i0: i, j0: j, origin, siteChunks: site.length, phase: 0, phases: site.length, started: now } };
+}
+
+const VEGETATION = /(short_grass|tall_grass|fern|dandelion|poppy|orchid|allium|bluet|tulip|daisy|cornflower|lily_of_the_valley|dead_bush|^snow|moss_carpet|pink_petals|bush|leaf_litter|dry_grass|wildflowers)$/;
+
+/**
+ * Terrain of a street cell from the client's chunks: ground height per column relative to the median, water,
+ * and columns to keep untouched (trees, player blocks, claims). Vegetation above used columns is cleared later.
+ */
+export function surveyStreet(bot: Bot, ox: number, oz: number, allowed: (x: number, z: number) => boolean):
+  { y: number; ground: string; vegetation: Map<string, Position[]> } | "unloaded" | "blocked" {
+  const feet = bot.entity.position;
+  const at = (x: number, y: number, z: number) => bot.blockAt(feet.offset(x - feet.x, y - feet.y, z - feet.z));
+  const top = Math.floor(feet.y) + 40, bottom = Math.floor(feet.y) - 40;
+  const columns = new Map<string, number | "water" | "keep">();
+  const vegetation = new Map<string, Position[]>();
+  for (let x = 0; x < STREET_CELL; x++) for (let z = 0; z < STREET_CELL; z++) {
+    const wx = ox + x, wz = oz + z;
+    let result: number | "water" | "keep" = "keep";
+    for (let y = top; y >= bottom; y--) {
+      const block = at(wx, y, wz);
+      if (!block) return "unloaded";
+      const name = block.name;
+      if (EMPTY.has(name) || name.endsWith("_leaves") || VEGETATION.test(name)) continue;
+      if (LIQUID.has(name)) { result = "water"; break; }
+      if (GROUND.has(name)) { result = y; break; }
+      break;
+    }
+    if (typeof result === "number") {
+      const plants: Position[] = [];
+      for (let y = result + 1; y <= result + 3; y++) {
+        const name = at(wx, y, wz)!.name;
+        if (VEGETATION.test(name)) plants.push([wx, y, wz]);
+        else if (!EMPTY.has(name)) { result = "keep"; break; }
+      }
+      if (typeof result === "number") vegetation.set(`${x},${z}`, plants);
+    }
+    columns.set(`${x},${z}`, allowed(wx, wz) ? result : "keep");
+  }
+  const heights = [...columns.values()].filter((h): h is number => typeof h === "number").sort((a, b) => a - b);
+  if (heights.length < STREET_CELL * STREET_CELL * 0.4) return "blocked";
+  const y = heights[Math.floor(heights.length / 2)];
+  const ground = encodeGround((x, z) => { const h = columns.get(`${x},${z}`)!; return typeof h === "number" ? h - y : h; });
+  return { y, ground, vegetation };
 }
 
 export function landmarkState(recipe: CastleRecipe, rotation: CastlePlan["rotation"], i0: number, j0: number,
@@ -191,7 +267,9 @@ export function landmarkJob(state: LandmarkState, mode: PhysicalProject["mode"],
   const stances = plan.stances.length ? plan.stances : [plan.gate];
   return {
     version: 1, id: randomUUID(), mode, schematic: `${state.kind ?? "castle"}-${state.id.slice(0, 8)}`,
-    purpose: state.kind === "house" ? (state.purpose ?? "residence").slice(0, 128) : "landmark",
+    purpose: state.kind === "house" ? (state.purpose ?? "residence").slice(0, 128)
+      : state.kind === "street" ? (state.purpose === "plaza" || state.purpose === "park" ? state.purpose : "street")
+      : state.kind === "demolish" ? "demolition" : "landmark",
     town: town.slice(0, 60), i: state.i0 + Math.floor((state.cells ?? LANDMARK_CELLS) / 2),
     j: state.j0 + Math.floor((state.cells ?? LANDMARK_CELLS) / 2), origin: state.origin,
     landmark: { id: state.id, name: state.name.slice(0, 48), phase: state.phase, phases: state.phases },

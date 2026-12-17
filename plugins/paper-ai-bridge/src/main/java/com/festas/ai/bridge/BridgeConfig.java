@@ -39,6 +39,7 @@ record BridgeConfig(
         List<String> allowedBuildMaterials,
         List<String> replaceableBuildMaterials,
         boolean allowClearing,
+        boolean replaceOwnBuilds,
         int buildReach,
         BridgeZone architectZone
 ) {
@@ -93,6 +94,7 @@ record BridgeConfig(
                 List.copyOf(config.getStringList("build.allowed-materials")),
                 List.copyOf(config.getStringList("build.replaceable-materials")),
                 config.getBoolean("build.allow-clearing", false),
+                config.getBoolean("build.replace-own-builds", false),
                 config.getInt("build.reach", 6),
                 new BridgeZone(
                         config.getString("architect.zone.world", config.getString("settlementBounds.world", "")),
