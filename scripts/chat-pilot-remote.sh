@@ -128,6 +128,7 @@ JS
     match($0, /Architect bridge confirmed [0-9]+$/) { bridge_confirmed += substr($0, RSTART + 27, RLENGTH - 27) }
     /Architect bridge readback expired$/ { bridge_expired++ }
     /Architect bridge relocated$/ { relocated++ }
+    match($0, /Architect bridge readback (stale|mismatch|error \([A-Za-z_]+\))$/) { readback[substr($0, RSTART + 26, RLENGTH - 26)]++ }
     match($0, /Architect build denied [a-z-]+$/) { denied[substr($0, RSTART + 23, RLENGTH - 23)]++ }
     /Architect bridge relocation denied$/ { relocation_denied++ }
     /Architect untouched quarry released$/ { quarry_released++ }
@@ -179,6 +180,7 @@ JS
       if (bridge_confirmed) printf "architect_bridge_confirmed_blocks=%d\n", bridge_confirmed
       if (bridge_expired) printf "architect_bridge_readback_expired=%d\n", bridge_expired
       if (relocated) printf "architect_bridge_relocated=%d\n", relocated
+      for (c in readback) { k = c; gsub(/[^A-Za-z_]+/, "_", k); sub(/_$/, "", k); printf "architect_bridge_readback_%s=%d\n", k, readback[c] }
       for (c in denied) printf "architect_bridge_denied_%s=%d\n", c, denied[c]
       if (relocation_denied) printf "architect_bridge_relocation_denied=%d\n", relocation_denied
       if (quarry_released) printf "architect_quarry_released=%d\n", quarry_released
