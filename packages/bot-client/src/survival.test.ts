@@ -1,5 +1,6 @@
 import test from "node:test";
 import { mkdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { SettlementEraSchema } from "@festas/shared";
 import { quotaLimited } from "./architect-provider.js";
@@ -54,6 +55,46 @@ function setup() {
   const queue = (allowed = true) => new SurvivalQueue(bot, db, bounds, async () => allowed, () => true);
   return { db, blocks, actions, queue, bot, pos };
 }
+
+test("guarded Paper construction bypasses material gathering and reconciles a lost reply after restart", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({ apis: ["Date"] });
+  const { bot, actions } = setup();
+  bot.inventory.items = () => [];
+  const key = `town:${createHash("sha256").update(JSON.stringify(bounds)).digest("hex").slice(0,32)}:`;
+  db.setSettlementWork(key, JSON.stringify({
+    ...job, id: crypto.randomUUID(), version: 1, schematic: "depot", purpose: "starter_depot",
+    origin: [0,65,0], roads: [[0,65,0]], i: 0, j: 0
+  }));
+  let published = 0;
+  const reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite" | "applyProjectBatch"> = {
+    async surveyFoundingSite() { throw new Error("unexpected planning"); },
+    async applyProjectBatch(request) {
+      published++;
+      assert.equal(request.blocks.length, 1);
+      assert.ok(db.getArchitectMeta(key + "bridgePending"));
+      throw new Error("lost reply");
+    },
+    async snapshot(op, min, max, schema) {
+      assert.equal(op, "volume");
+      return schema.parse({ schemaVersion: 1, snapshotId: crypto.randomUUID(), claimRevision: "a",
+        bounds: { world: "world", min, max }, capturedAt: new Date().toISOString(),
+        indices: [0], palette: ["minecraft:oak_planks"] });
+    }
+  };
+  const restart = () => new SettlementLoop(db, reader, {
+    world: "world", zone: { minX: -50, maxX: 50, minZ: -50, maxZ: 50 }, minY: 50, maxY: 100,
+    maxRadiusCells: 2, intervalMs: 0, plannerIntervalMs: 1200000, resourceMode: "HYBRID_DEPOT",
+    bridgeBuild: true, redisHost: "", redisPort: 0, redisUsername: "", redisPassword: ""
+  }, ":memory:", "model", { ready: () => false, async call() { throw new Error("unexpected planning"); } });
+  await assert.rejects(restart().step(bot, () => true), /lost reply/);
+  assert.equal(await restart().step(bot, () => true), "bridge-review");
+  t.mock.timers.tick(16_000);
+  assert.equal(await restart().step(bot, () => true), "bridge-confirmed");
+  assert.equal(published, 1);
+  assert.deepEqual(actions, []);
+});
 
 test("founding and starter depot survive restart; a daily 429 does not suspend physical work", async t => {
   const directory = `.town-test-${crypto.randomUUID()}`;

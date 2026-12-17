@@ -71,7 +71,7 @@ status_report() {
   docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container" | awk '
     /^ARCHITECT_ZONE_(MIN|MAX)_[XZ]=-?[0-9]+$/ ||
     /^ARCHITECT_WORLD=[a-zA-Z0-9_-]+$/ ||
-    /^ARCHITECT_(FRONTIER|ENABLED)=(true|false)$/ { print }
+    /^ARCHITECT_(FRONTIER|ENABLED|BRIDGE_BUILD)=(true|false)$/ { print }
     /^AI_SETTLEMENT_BOUNDS=./ { bounds=1 }
     END { print "custom_settlement_bounds=" (bounds ? "yes" : "no") }
   '
@@ -124,6 +124,7 @@ JS
     /Architect step (failed|partial)$/ { afail++ }
     /Architect step bridge-unavailable$/ { abridge++ }
     /Architect physical lease renewed$/ { lease_renewed++ }
+    match($0, /Architect bridge confirmed [1-8]$/) { bridge_confirmed += substr($0, RSTART + RLENGTH - 1, 1) }
     /Architect untouched quarry released$/ { quarry_released++ }
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     match($0, /Architect schema issue [A-Za-z0-9_.]+ [a-z_]+$/) { aschema[substr($0, RSTART + 23, RLENGTH - 23)]++ }
@@ -170,6 +171,7 @@ JS
       printf "pilot_shore_reached=%d\npilot_shore_not_found=%d\npilot_spawn_rescues=%d\n", shore, noshore, rescue
       printf "architect_built=%d\narchitect_idle=%d\narchitect_deferred=%d\narchitect_failed=%d\narchitect_bridge_unavailable=%d\n", abuilt, aidle, adefer, afail, abridge
       if (lease_renewed) printf "architect_physical_lease_renewed=%d\n", lease_renewed
+      if (bridge_confirmed) printf "architect_bridge_confirmed_blocks=%d\n", bridge_confirmed
       if (quarry_released) printf "architect_quarry_released=%d\n", quarry_released
       for (c in acode) printf "architect_code_%s=%d\n", c, acode[c]
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
