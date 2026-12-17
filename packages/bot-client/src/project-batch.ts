@@ -34,16 +34,35 @@ export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot
     ({position: [,y]}: Blocks[number]) => y >= feet.y + 2,
     ({position: [,y]}: Blocks[number]) => y+1 <= feet.y - .2
   ];
-  const seed = air.filter(b => sides.some(side => side(b)));
+  // Paper places like a hand: each block needs a held neighbour that exists or comes earlier in the batch.
+  const held = ([x,y,z]: Position) => {
+    const name = bot.blockAt(feet.offset(x-feet.x,y-feet.y,z-feet.z))?.name;
+    return name !== undefined && !UNHELD.has(name);
+  };
+  const attached = ({position: [x,y,z]}: Blocks[number], batch: ReadonlySet<string>) =>
+    FACES.some(([dx,dy,dz]) => batch.has(String([x+dx,y+dy,z+dz])) || held([x+dx,y+dy,z+dz]));
+  const seed = air.filter(b => sides.some(side => side(b)) && attached(b, new Set()));
   if (!seed.length) return [];
   const first = seed[offset % seed.length];
-  return seed.slice(offset % seed.length).filter(b => b.position[1] === first.position[1] &&
-    sides.some(side => side(first) && side(b)))
-    .reduce<Blocks>((batch, block) => {
-      if (batch.length < max && sides.some(side => side(block) && batch.every(side))) batch.push(block);
-      return batch;
-    }, []);
+  const pool = air.filter(b => b !== first && b.position[1] === first.position[1] && sides.some(side => side(first) && side(b)));
+  const batch = [first];
+  const keys = new Set([String(first.position)]);
+  for (let grown = true; grown && batch.length < max;) {
+    grown = false;
+    for (const block of pool) {
+      if (batch.length >= max) break;
+      if (keys.has(String(block.position)) || !sides.some(side => side(block) && batch.every(side)) ||
+          !attached(block, keys)) continue;
+      batch.push(block);
+      keys.add(String(block.position));
+      grown = true;
+    }
+  }
+  return batch;
 }
+
+const UNHELD = new Set(["air", "cave_air", "void_air", "water", "lava", "bubble_column"]);
+const FACES: Position[] = [[0,-1,0],[0,1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
 
 export function projectBatchRequest(world: string, projectId: string, blocks: Blocks): BuildApplyRequest {
   const origin = blocks[0].position;
