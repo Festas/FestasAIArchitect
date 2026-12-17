@@ -60,6 +60,8 @@ function validateCompose(temporarySecret, envFile) {
   assert.equal(bot.environment.MC_TARGET_SERVER, "survival");
   assert.equal(bot.environment.GEMINI_API_KEY_FILE, "/run/secrets/gemini_api_key");
   assert.equal(Object.hasOwn(bot.environment, "GEMINI_API_KEY"), false);
+  assert.equal(bot.environment.GEMINI_FREE_API_KEY_FILE, "/run/secrets/gemini_api_key_free");
+  assert.equal(Object.hasOwn(bot.environment, "GEMINI_API_KEY_FREE"), false);
   assert.equal(Object.hasOwn(bot.environment, "REDIS_URL"), false);
   assert.equal(Object.hasOwn(bot.environment, "ARCHITECT_REDIS_PASSWORD"), false);
   assert.equal(bot.environment.ARCHITECT_REDIS_PASSWORD_FILE, "/run/secrets/redis_bot_password");
@@ -78,11 +80,15 @@ function validateCompose(temporarySecret, envFile) {
     source: "gemini_api_key",
     target: "/run/secrets/gemini_api_key"
   }, {
+    source: "gemini_api_key_free",
+    target: "/run/secrets/gemini_api_key_free"
+  }, {
     source: "redis_bot_password",
     target: "/run/secrets/redis_bot_password"
   }]);
-  assert.deepEqual(Object.keys(config.secrets ?? {}).sort(), ["gemini_api_key", "redis_bot_password"]);
+  assert.deepEqual(Object.keys(config.secrets ?? {}).sort(), ["gemini_api_key", "gemini_api_key_free", "redis_bot_password"]);
   assert.equal(config.secrets.gemini_api_key.file, temporarySecret);
+  assert.equal(config.secrets.gemini_api_key_free.file, temporarySecret);
   assert.equal(Object.values(config.networks ?? {}).some((network) => network.external), false);
   // Must never overlap the host game network that hosts Redis (172.18.0.0/16).
   assert.deepEqual(config.networks.pilot.ipam.config, [{ subnet: "10.231.0.0/24" }]);
@@ -174,6 +180,8 @@ esac
   const commands = readFileSync(join(home, "commands"), "utf8");
   assert.match(commands, /-p festas-chat-pilot .* stop bot\ncompose .* -p festas-chat-pilot .* up -d --force-recreate bot/);
   assert.doesNotMatch(commands, / down|volume rm/);
+  // Without a dedicated free-tier key the chat keeps using the main key.
+  assert.equal(readFileSync(join(cfg, "runtime", "gemini_api_key_free"), "utf8"), "fixture");
 }
 
 function main() {
