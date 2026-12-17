@@ -16,7 +16,7 @@ const BANNERS = ["red_wall_banner", "white_wall_banner"] as const;
 
 /** Every base material (namespaced) the interior furnisher may emit; the bridge allowlist must contain them all. */
 export const INTERIOR_MATERIALS: string[] = [...new Set([
-  ...WOODS.flatMap(w => [`${w}_stairs`, `${w}_slab`, `${w}_fence`, `${w}_trapdoor`, `${w}_pressure_plate`, `stripped_${w}_log`]),
+  ...WOODS.flatMap(w => [`${w}_stairs`, `${w}_slab`, `${w}_fence`, `${w}_trapdoor`, `stripped_${w}_log`]),
   ...CARPETS, ...POTS, ...STATIONS, ...BANNERS,
   "bookshelf", "white_wool", "red_wool", "hay_block", "lantern", "chain", "ladder", "flower_pot", "candle", "cauldron",
   "smooth_stone", "iron_bars"
@@ -157,7 +157,7 @@ export function ladderShaft(g: Grid, rooms: Room[], x: number, wall: Dir, zs: nu
 const inward = (q: Quad) => opposite(q.side);
 const forward = (q: Quad) => opposite(q.end);
 
-/** Small round table (fence + pressure plate) or a slab table, with stair chairs facing it. */
+/** Small round table (fence post with a carpet cloth) or a slab table, with stair chairs facing it. */
 export function diningTable(f: Furnisher, q: Quad, salt: number) {
   const w = f.wood;
   const cols = q.xs.length, rows = q.zs.length;
@@ -167,7 +167,7 @@ export function diningTable(f: Furnisher, q: Quad, salt: number) {
   const table: [number, number][] = long && rows >= 4 ? [[q.xs[i], q.zs[j]], [q.xs[i], q.zs[j + 1]]] : [[q.xs[i], q.zs[j]]];
   const cells: Cell[] = table.length > 1 || f.rnd(salt, 2) < 0.4
     ? table.map(([x, z]) => [x, f.y, z, `${w}_slab`, slabTop])
-    : table.flatMap(([x, z]) => [[x, f.y, z, `${w}_fence`], [x, f.y + 1, z, `${w}_pressure_plate`, { powered: "false" }]] as Cell[]);
+    : table.flatMap(([x, z]) => [[x, f.y, z, `${w}_fence`], [x, f.y + 1, z, f.pick(["white_carpet", "red_carpet", "green_carpet"], salt + 4)]] as Cell[]);
   if (!f.place(cells)) return false;
   for (const [x, z] of table) {
     for (const d of DIRS) {

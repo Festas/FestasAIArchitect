@@ -64,7 +64,7 @@ export function finalize(g: Grid, rotation: 0 | 90 | 180 | 270, width: number, d
   }
   const at = (x: number, y: number, z: number) => out.get(`${x},${y},${z}`);
   const isStairs = (c?: VoxelCell) => Boolean(c?.name.endsWith("_stairs"));
-  const partial = /(_stairs|_slab|_fence|_wall|_pane|iron_bars|lantern|banner|_door|_trapdoor|_leaves|carpet|_gate|anvil|grindstone|stonecutter|candle|flower_pot|potted_\w+|chain|ladder|cauldron|_pressure_plate)$/;
+  const partial = /(_stairs|_slab|_fence|_wall|_pane|iron_bars|lantern|banner|_door|_trapdoor|_leaves|carpet|_gate|anvil|grindstone|stonecutter|candle|flower_pot|potted_\w+|chain|ladder|cauldron)$/;
   const sturdy = (c?: VoxelCell) => Boolean(c) && !partial.test(c!.name) && !FLOWERS.includes(c!.name);
   for (const c of out.values()) {
     if (isStairs(c)) {
