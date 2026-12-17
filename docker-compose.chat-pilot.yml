@@ -23,6 +23,8 @@ services:
       MAX_DAILY_LLM_BUDGET_USD: ${MAX_DAILY_LLM_BUDGET_USD:?Set MAX_DAILY_LLM_BUDGET_USD}
       MAX_DAILY_LLM_TOKENS: ${MAX_DAILY_LLM_TOKENS:?Set MAX_DAILY_LLM_TOKENS}
       GEMINI_API_KEY_FILE: /run/secrets/gemini_api_key
+      GEMINI_FREE_API_KEY_FILE: /run/secrets/gemini_api_key_free
+      ARCHITECT_MODEL_POOL: ${ARCHITECT_MODEL_POOL:-false}
       ARCHITECT_ENABLED: ${ARCHITECT_ENABLED:-false}
       ARCHITECT_FRONTIER: ${ARCHITECT_FRONTIER:-false}
       ARCHITECT_BRIDGE_BUILD: ${ARCHITECT_BRIDGE_BUILD:-false}
@@ -60,12 +62,16 @@ services:
     secrets:
       - source: gemini_api_key
         target: /run/secrets/gemini_api_key
+      - source: gemini_api_key_free
+        target: /run/secrets/gemini_api_key_free
       - source: redis_bot_password
         target: /run/secrets/redis_bot_password
 
 secrets:
   gemini_api_key:
     file: ${GEMINI_API_KEY_SOURCE:?Set GEMINI_API_KEY_SOURCE to a protected host file}
+  gemini_api_key_free:
+    file: ${GEMINI_FREE_API_KEY_SOURCE:?Set GEMINI_FREE_API_KEY_SOURCE to a protected host file}
   redis_bot_password:
     file: ${REDIS_BOT_PASSWORD_SOURCE:?Set REDIS_BOT_PASSWORD_SOURCE to a protected host file}
 

@@ -12,6 +12,13 @@ release="$base/current"
 env_file="$cfg/pilot.env"
 runtime_secret="$cfg/runtime/gemini_api_key"
 runtime_redis_secret="$cfg/runtime/redis_bot_password"
+runtime_free_secret="$cfg/runtime/gemini_api_key_free"
+
+# Without a dedicated free-tier key, chat keeps using the main key exactly as before.
+free_key_source() {
+  if [ -s "$cfg/secrets/gemini_api_key_free" ]; then echo "$cfg/secrets/gemini_api_key_free"
+  else echo "$cfg/secrets/gemini_api_key"; fi
+}
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 if [ -z "${DOCKER_HOST:-}" ] && [ -S "$XDG_RUNTIME_DIR/docker.sock" ]; then
@@ -19,7 +26,7 @@ if [ -z "${DOCKER_HOST:-}" ] && [ -S "$XDG_RUNTIME_DIR/docker.sock" ]; then
 fi
 
 compose() {
-  GEMINI_API_KEY_SOURCE="$runtime_secret" REDIS_BOT_PASSWORD_SOURCE="$runtime_redis_secret" docker compose \
+  GEMINI_API_KEY_SOURCE="$runtime_secret" GEMINI_FREE_API_KEY_SOURCE="$runtime_free_secret" REDIS_BOT_PASSWORD_SOURCE="$runtime_redis_secret" docker compose \
     --env-file "$env_file" -p "$project" \
     -f "$release/docker-compose.chat-pilot.yml" "$@"
 }
@@ -30,12 +37,13 @@ compose() {
 prepare_runtime_secret() {
   mkdir -p "$cfg/runtime"
   chmod 700 "$cfg/runtime"
-  rm -f "$runtime_secret" "$runtime_redis_secret"
+  rm -f "$runtime_secret" "$runtime_redis_secret" "$runtime_free_secret"
   install -m 0400 "$cfg/secrets/gemini_api_key" "$runtime_secret"
+  install -m 0400 "$(free_key_source)" "$runtime_free_secret"
   install -m 0400 "$cfg/secrets/redis_bot_password" "$runtime_redis_secret"
   docker run --rm --network none --user 0:0 --cap-drop ALL --cap-add CHOWN \
     --entrypoint chown -v "$cfg/runtime:/secret" "${project}-bot" node:node \
-    /secret/gemini_api_key /secret/redis_bot_password
+    /secret/gemini_api_key /secret/gemini_api_key_free /secret/redis_bot_password
 }
 
 require_docker() {
@@ -89,8 +97,20 @@ for (const r of db.prepare(`SELECT state, COUNT(*) n,
 console.log(`llm_limit=tokens:${process.env.MAX_DAILY_LLM_TOKENS} usd:${process.env.MAX_DAILY_LLM_BUDGET_USD}`);
 for (const r of db.prepare(`SELECT model, state, COUNT(*) n FROM llm_usage_ledger
   WHERE utc_day=? GROUP BY model,state`).all(day))
-  if (/^gemini-[0-9.]+-flash(-lite)?$/.test(r.model) && /^(settled|unknown|reserved)$/.test(r.state))
+  if (/^gemini-[0-9a-z.-]{1,40}$/.test(r.model) && /^(settled|unknown|reserved)$/.test(r.state))
     console.log(`llm_model_${r.model}_${r.state}=${r.n}`);
+// Own per-model caps of the Tier-1 pool (counts only).
+for (const r of db.prepare("SELECT key, value FROM architect_meta WHERE key LIKE 'rate:gemini-%'").all()) {
+  try {
+    const s = JSON.parse(r.value);
+    if (/^rate:gemini-[0-9a-z.-]{1,40}$/.test(r.key))
+      console.log(`llm_pool_${r.key.slice(5)}=today:${s.day === day ? s.count : 0} cooled:${Number((s.until ?? 0) > Date.now())}`);
+  } catch {}
+}
+for (const r of db.prepare("SELECT key, value FROM architect_meta WHERE key LIKE 'town:%:landmarkCount' OR key LIKE 'town:%:landmark'").all()) {
+  if (r.key.endsWith("landmarkCount")) console.log(`architect_landmarks_built=${Number(r.value) || 0}`);
+  else if (r.value) { try { const l = JSON.parse(r.value); console.log(`architect_landmark_phase=${l.phase + 1}/${l.phases}`); } catch {} }
+}
 JS
   # Model IDs only (generateContent-capable); never the key or any response body.
   docker exec -i "$container" node --no-warnings - <<'JS' 2>/dev/null || echo "gemini_models=unavailable"
@@ -291,7 +311,8 @@ case "$action" in
       test -s "$cfg/pilot.env" || { echo "Existing pilot.env is empty"; exit 2; }
       # Values that were only ever seeded by an older release are replaced by the current default.
       awk -F= 'NR==FNR { key=$1; sub(/^[ \t]*(export[ \t]+)?/, "", key); sub(/[ \t]+$/, "", key)
-          if (key == "MAX_DAILY_LLM_TOKENS" && $2 == "20000") { print "legacy_default_migrated=" key > "/dev/stderr"; next }
+          if (key == "MAX_DAILY_LLM_TOKENS" && ($2 == "20000" || $2 == "200000")) { print "legacy_default_migrated=" key > "/dev/stderr"; next }
+          if (key == "MAX_DAILY_LLM_BUDGET_USD" && $2 == "0.25") { print "legacy_default_migrated=" key > "/dev/stderr"; next }
           seen[key]=1; print; next }
         /^[A-Z0-9_]+=/ && !($1 in seen) { print }' \
         "$cfg/pilot.env" "$release/deploy/chat-pilot.env" > "$env_file"
@@ -302,6 +323,8 @@ case "$action" in
     # compose config needs the secret source to exist before the image is built.
     mkdir -p "$cfg/runtime"
     [ -e "$runtime_secret" ] || install -m 0400 "$cfg/secrets/gemini_api_key" "$runtime_secret"
+    [ -e "$runtime_free_secret" ] || install -m 0400 "$(free_key_source)" "$runtime_free_secret"
+    if [ -s "$cfg/secrets/gemini_api_key_free" ]; then echo "gemini_free_key=present"; else echo "gemini_free_key=missing"; fi
     [ -e "$runtime_redis_secret" ] || install -m 0400 "$cfg/secrets/redis_bot_password" "$runtime_redis_secret"
     compose config --quiet
     if ! compose build bot >"$cfg/last-build.log" 2>&1; then

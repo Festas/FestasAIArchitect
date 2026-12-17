@@ -12,6 +12,11 @@ export { BuildOrderPlanner } from "./build-order.js";
 export { surveySite, inventCharter, nextSettlementEra, chooseCatalogueEntry } from "./settlement.js";
 export type { SiteSurvey } from "./settlement.js";
 export { planCrafting } from "./crafting.js";
+export {
+  CastleRecipeSchema, generateCastle, normalizeCastle, castleElevations, castleMetrics, synthesizeCastle, fallbackCastle,
+  EXPERT_PRINCIPLES, CASTLE_MARGIN
+} from "./castle.js";
+export type { CastleRecipe, CastlePlan, CastleBlock, CastleContext } from "./castle.js";
 export { Evolution, type Selection } from "./evolution.js";
 export { CityPlanner } from "./planner.js";
 export type { PlannerOptions, PlannerStore, PlannerTickInput, PlannerTickResult } from "./planner.js";

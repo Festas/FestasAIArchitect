@@ -1,0 +1,169 @@
+import { randomUUID } from "node:crypto";
+import type { Bot } from "mineflayer";
+import { generateCastle, type CastlePlan, type CastleRecipe } from "@festas/city-planner";
+import type { PhysicalProject, Position } from "@festas/shared";
+import { CELL_SIZE, cellOrigin } from "./architect-city.js";
+import type { ArchitectCellRow } from "./database.js";
+import { NATURAL_TERRAIN } from "./project-batch.js";
+
+/** A landmark occupies a 3x3 block of settlement cells. */
+export const LANDMARK_CELLS = 3;
+export const LANDMARK_SPAN = LANDMARK_CELLS * CELL_SIZE;
+const MAX_SITE_BLOCKS = 11_000;
+const MAX_STEP = 10;
+const SITE_PHASE = 3_800;
+
+const GROUND = new Set([
+  "grass_block", "dirt", "coarse_dirt", "rooted_dirt", "podzol", "mycelium", "sand", "red_sand", "gravel", "clay",
+  "stone", "andesite", "diorite", "granite", "tuff", "deepslate", "moss_block", "snow_block", "dirt_path",
+  "sandstone", "red_sandstone", "mud"
+]);
+const LIQUID = new Set(["water", "lava", "bubble_column", "kelp", "kelp_plant", "seagrass", "tall_seagrass"]);
+const EMPTY = new Set(["air", "cave_air", "void_air"]);
+const CLEAR = /(_log|_leaves|tall_grass|large_fern|sunflower|lilac|rose_bush|peony|^snow|azalea|sugar_cane|cactus|pumpkin|melon|mushroom|vine)$/;
+
+export interface LandmarkState {
+  id: string;
+  name: string;
+  lore: string;
+  recipe: CastleRecipe;
+  rotation: CastlePlan["rotation"];
+  i0: number; j0: number;
+  origin: Position;
+  site: { position: Position; state: string }[];
+  siteChunks: number;
+  phase: number;
+  phases: number;
+  started: number;
+}
+
+/** 3x3 parcels next to (but not on) the settlement, closest to its centre first. */
+export function landmarkSites(cells: ArchitectCellRow[], bad: ReadonlySet<string>): [number, number][] {
+  const taken = new Set(cells.map(c => `${c.i},${c.j}`));
+  const built = cells.filter(c => c.state === "built");
+  if (!built.length) return [];
+  const ci = built.reduce((s, c) => s + c.i, 0) / built.length, cj = built.reduce((s, c) => s + c.j, 0) / built.length;
+  const near = (i0: number, j0: number) => cells.some(c =>
+    Math.max(Math.max(i0 - c.i, c.i - (i0 + 2), 0), Math.max(j0 - c.j, c.j - (j0 + 2), 0)) <= 2);
+  const sites: [number, number][] = [];
+  const lo = (v: number[]) => Math.min(...v) - 5, hi = (v: number[]) => Math.max(...v) + 3;
+  for (let i0 = lo(cells.map(c => c.i)); i0 <= hi(cells.map(c => c.i)); i0++) {
+    for (let j0 = lo(cells.map(c => c.j)); j0 <= hi(cells.map(c => c.j)); j0++) {
+      if (bad.has(`${i0},${j0}`) || !near(i0, j0)) continue;
+      let free = true;
+      for (let a = 0; a < LANDMARK_CELLS && free; a++) for (let b = 0; b < LANDMARK_CELLS; b++) {
+        if (taken.has(`${i0 + a},${j0 + b}`)) { free = false; break; }
+      }
+      if (free) sites.push([i0, j0]);
+    }
+  }
+  return sites.sort(([a, b], [c, d]) => Math.hypot(a + 1 - ci, b + 1 - cj) - Math.hypot(c + 1 - ci, d + 1 - cj));
+}
+
+/** Rotate the gate (generated facing south) toward the settlement centre. */
+export function rotationToward(i0: number, j0: number, cells: ArchitectCellRow[]): CastlePlan["rotation"] {
+  const built = cells.filter(c => c.state === "built");
+  const ci = built.reduce((s, c) => s + c.i, 0) / Math.max(1, built.length);
+  const cj = built.reduce((s, c) => s + c.j, 0) / Math.max(1, built.length);
+  const dx = ci - (i0 + 1), dz = cj - (j0 + 1);
+  if (Math.abs(dz) >= Math.abs(dx)) return dz >= 0 ? 0 : 180;
+  return dx > 0 ? 270 : 90;
+}
+
+export function parcelOrigin(i0: number, j0: number, plan: Pick<CastlePlan, "width" | "depth">): [number, number] {
+  const [x0, z0] = cellOrigin(i0, j0);
+  return [x0 + Math.floor((LANDMARK_SPAN - plan.width) / 2), z0 + Math.floor((LANDMARK_SPAN - plan.depth) / 2)];
+}
+
+/**
+ * Read the parcel from the client's loaded chunks and plan a level platform: fill hollows with dirt and grass,
+ * cut knolls and trees down to the median ground. Any player block or water in the footprint rejects the parcel.
+ */
+export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">, ox: number, oz: number):
+  { y: number; blocks: { position: Position; state: string }[] } | "unloaded" | "artificial" | "water" | "steep" | "costly" {
+  const feet = bot.entity.position;
+  const at = (x: number, y: number, z: number) => bot.blockAt(feet.offset(x - feet.x, y - feet.y, z - feet.z));
+  const top = Math.floor(feet.y) + 48, bottom = Math.floor(feet.y) - 48;
+  const columns: { x: number; z: number; ground: number; soft: Position[] }[] = [];
+  for (let x = ox; x < ox + plan.width; x++) for (let z = oz; z < oz + plan.depth; z++) {
+    const soft: Position[] = [];
+    let ground: number | undefined;
+    for (let y = top; y >= bottom; y--) {
+      const block = at(x, y, z);
+      if (!block) return "unloaded";
+      const name = block.name;
+      if (EMPTY.has(name)) continue;
+      if (LIQUID.has(name)) return "water";
+      if (GROUND.has(name)) { ground = y; break; }
+      if (!NATURAL_TERRAIN.has(name) && !CLEAR.test(name)) return "artificial";
+      soft.push([x, y, z]);
+    }
+    if (ground === undefined) return "unloaded";
+    columns.push({ x, z, ground, soft });
+  }
+  const heights = columns.map(c => c.ground).sort((a, b) => a - b);
+  const y = heights[Math.floor(heights.length / 2)];
+  if (heights[Math.floor(heights.length * 0.05)] < y - MAX_STEP || heights[Math.floor(heights.length * 0.95)] > y + MAX_STEP) return "steep";
+  const blocks: { position: Position; state: string }[] = [];
+  const planned = new Set<string>();
+  for (const c of columns) {
+    if (c.ground < y) {
+      for (let h = Math.max(c.ground + 1, y - MAX_STEP); h < y; h++) blocks.push({ position: [c.x, h, c.z], state: "minecraft:dirt" });
+      blocks.push({ position: [c.x, y, c.z], state: "minecraft:grass_block[snowy=false]" });
+    } else if (c.ground > y) {
+      for (let h = y + 1; h <= Math.min(c.ground, y + MAX_STEP + 6); h++) {
+        blocks.push({ position: [c.x, h, c.z], state: "minecraft:air" });
+        planned.add(String([c.x, h, c.z]));
+      }
+    }
+    for (const position of c.soft) {
+      const name = at(...position)!.name;
+      // Ground-level flowers and grass stay as meadow; trees, tall plants and anything above the platform go.
+      if (position[1] > y && (CLEAR.test(name) || position[1] > y + 1) && !planned.has(String(position))) {
+        blocks.push({ position, state: "minecraft:air" });
+      }
+    }
+  }
+  if (blocks.length > MAX_SITE_BLOCKS) return "costly";
+  return { y, blocks };
+}
+
+export function landmarkState(recipe: CastleRecipe, rotation: CastlePlan["rotation"], i0: number, j0: number,
+  origin: Position, site: LandmarkState["site"], now = Date.now()): LandmarkState {
+  const plan = generateCastle(recipe, rotation);
+  const siteChunks = Math.ceil(site.length / SITE_PHASE);
+  return { id: randomUUID(), name: plan.recipe.name, lore: plan.recipe.lore, recipe: plan.recipe, rotation, i0, j0, origin,
+    site, siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
+}
+
+/** The physical job for the landmark's current phase, in world coordinates. */
+export function landmarkJob(state: LandmarkState, mode: PhysicalProject["mode"], town: string): PhysicalProject {
+  const plan = generateCastle(state.recipe, state.rotation);
+  const [ox, oy, oz] = state.origin;
+  const world = (p: Position): Position => [ox + p[0], oy + p[1], oz + p[2]];
+  const blocks = state.phase < state.siteChunks
+    ? state.site.slice(state.phase * SITE_PHASE, (state.phase + 1) * SITE_PHASE)
+    : plan.phases[state.phase - state.siteChunks].blocks.map(b => ({ position: world(b.position), state: b.state }));
+  const stances = plan.stances.length ? plan.stances : [plan.gate];
+  return {
+    version: 1, id: randomUUID(), mode, schematic: `landmark-${state.id.slice(0, 8)}`, purpose: "landmark",
+    town: town.slice(0, 60), i: state.i0 + 1, j: state.j0 + 1, origin: state.origin,
+    landmark: { id: state.id, name: state.name.slice(0, 48), phase: state.phase, phases: state.phases },
+    blocks, roads: stances.slice(0, 100).map(world)
+  };
+}
+
+/** Lore sign beside the approach, in world coordinates. */
+export function landmarkSign(state: LandmarkState) {
+  const plan = generateCastle(state.recipe, state.rotation);
+  const [ox, oy, oz] = state.origin;
+  const world = (p: Position): Position => [ox + p[0], oy + p[1], oz + p[2]];
+  return { target: world(plan.sign.target), feet: world(plan.sign.feet) };
+}
+
+/** Design blocks of the finished castle in world coordinates. */
+export function landmarkBlocks(state: Pick<LandmarkState, "recipe" | "rotation" | "origin">) {
+  const [ox, oy, oz] = state.origin;
+  return generateCastle(state.recipe, state.rotation).blocks
+    .map(b => ({ position: [ox + b.position[0], oy + b.position[1], oz + b.position[2]] as Position, state: b.state }));
+}

@@ -45,6 +45,7 @@ function validateCompose(temporarySecret, envFile) {
       env: {
         ...safeEnv,
         GEMINI_API_KEY_SOURCE: temporarySecret,
+        GEMINI_FREE_API_KEY_SOURCE: temporarySecret,
         REDIS_BOT_PASSWORD_SOURCE: temporarySecret
       },
       stdio: ["ignore", "pipe", "ignore"]

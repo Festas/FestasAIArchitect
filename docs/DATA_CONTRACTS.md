@@ -39,6 +39,9 @@ Epochen. Die Gründung bindet das Schema an beobachtete Rohstoffe und `minecraft
 `settlement_state`, `districts`, `city_chronicle` und `blueprint_metrics` verwenden einen Scope aus
 Welt und Grenzen. `settlement_work` hält je Scope einen `PhysicalProjectSchema`-Auftrag mit bis zu
 4096 absoluten Positionen. Auftrag, aktives Projekt und Zellenstatus werden gemeinsam geschrieben.
+Blöcke dürfen volle Blockzustände tragen (`minecraft:oak_stairs[facing=north,half=bottom,shape=straight]`);
+Vergleiche mit der Welt nutzen nur den Basisnamen. Das optionale Feld `landmark` (`id`, `name`, `phase`, `phases`)
+markiert eine Burgphase; den Gesamtplan (Rezept, Rotation, Ursprung, Plattform) hält `architect_meta` unter `<scope>landmark`.
 Der Katalog enthält `.schem` und JSON-Manifest mit gemeinsamer SHA-256-Kennung.
 
 `action_claim` ist ein lesender Bridge-v1-Aufruf mit identischem `min` und `max`. Die eine
