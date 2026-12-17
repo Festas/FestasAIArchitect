@@ -323,7 +323,7 @@ final class BuildService {
         for (Target target : batch) {
             if (!config.containsBuildZone(world.getName(), target.x(), target.y(), target.z())
                     || !bounds.permits(target.x(), target.x(), target.z(), target.z())
-                    || !LiveProtection.withinReach(bot, target.x(), target.y(), target.z(), 6)) {
+                    || !LiveProtection.withinReach(bot, target.x(), target.y(), target.z(), config.buildReach())) {
                 throw new BuildException("BOUNDS", "A build block is outside architect.zone");
             }
             if (!world.isChunkLoaded(Math.floorDiv(target.x(), 16), Math.floorDiv(target.z(), 16))) {
@@ -352,8 +352,8 @@ final class BuildService {
                 validateRestoredState(target.state(), replaceable);
                 continue;
             } else if (!current.equals(target.state()) && !block.getType().isAir()) {
-                if (config.worldBorderMode()) {
-                    throw new BuildException("CONFLICT", "World border builds require air");
+                if (config.worldBorderMode() && !BuildRules.isReplaceable(current, replaceable)) {
+                    throw new BuildException("CONFLICT", "World border builds require air or natural terrain");
                 }
                 BlockState state = block.getState();
                 if (state instanceof Container container && !container.getInventory().isEmpty()) {

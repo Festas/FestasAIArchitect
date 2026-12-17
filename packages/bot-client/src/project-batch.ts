@@ -6,10 +6,23 @@ import type { CityArchitect } from "./architect-loop.js";
 type Reader = Pick<CityArchitect, "snapshot">;
 type Blocks = PhysicalProject["blocks"];
 
-export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot.entity.position): Blocks {
+// Natural terrain the Paper bridge may overwrite (subset of build.replaceable-materials).
+export const NATURAL_TERRAIN = new Set([
+  "grass_block", "dirt", "coarse_dirt", "rooted_dirt", "podzol", "mycelium", "sand", "red_sand", "gravel", "clay",
+  "stone", "andesite", "diorite", "granite", "tuff", "deepslate", "moss_block", "snow_block", "snow", "dirt_path",
+  "short_grass", "tall_grass", "fern", "large_fern", "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet",
+  "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy", "cornflower", "lily_of_the_valley",
+  "sunflower", "lilac", "rose_bush", "peony", "dead_bush", "sweet_berry_bush", "moss_carpet", "pink_petals", "bush",
+  "firefly_bush", "leaf_litter", "short_dry_grass", "tall_dry_grass", "wildflowers", "glow_lichen", "vine"
+]);
+
+export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot.entity.position, reach = 5): Blocks {
   const distance = ([x,y,z]: Position) => Math.hypot(x+.5-feet.x, y+.5-feet.y, z+.5-feet.z);
-  const air = blocks.filter(({position: [x,y,z]}) => distance([x,y,z]) <= 5 &&
-    bot.blockAt(feet.offset(x-feet.x,y-feet.y,z-feet.z))?.name === "air")
+  const writable = ({position: [x,y,z], state}: Blocks[number]) => {
+    const name = bot.blockAt(feet.offset(x-feet.x,y-feet.y,z-feet.z))?.name;
+    return name !== undefined && "minecraft:" + name !== state && (name === "air" || NATURAL_TERRAIN.has(name));
+  };
+  const air = blocks.filter(b => distance(b.position) <= reach && writable(b))
     .sort((a,b) => a.position[1] - b.position[1] || distance(a.position) - distance(b.position));
   // Keep the entire batch volume clear of the bot's bounding box, not just individual targets.
   const sides = [
@@ -26,7 +39,7 @@ export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot
   return seed.slice(offset % seed.length).filter(b => b.position[1] === first.position[1] &&
     sides.some(side => side(first) && side(b)))
     .reduce<Blocks>((batch, block) => {
-      if (batch.length < 8 && sides.some(side => side(block) && batch.every(side))) batch.push(block);
+      if (batch.length < 16 && sides.some(side => side(block) && batch.every(side))) batch.push(block);
       return batch;
     }, []);
 }
@@ -41,7 +54,8 @@ export function projectBatchRequest(world: string, projectId: string, blocks: Bl
     planHash: createHash("sha256").update(JSON.stringify({ projectId, world, origin, blocks: local })).digest("hex") };
 }
 
-export async function inspectBatch(reader: Reader, world: string, blocks: Blocks, notBefore: number) {
+export async function inspectBatch(reader: Reader, world: string, blocks: Blocks, notBefore: number,
+  before: (string | undefined)[] = []) {
   const limit = (fn: typeof Math.min): Position => [
     fn(...blocks.map(b => b.position[0])),
     fn(...blocks.map(b => b.position[1])),
@@ -58,6 +72,6 @@ export async function inspectBatch(reader: Reader, world: string, blocks: Blocks
   const actual = blocks.map(({position: [x,y,z]}) =>
     snap.palette[snap.indices[((x-min[0])*depth + z-min[2])*height + y-min[1]]]?.split("[")[0]);
   if (actual.every((state,i) => state === blocks[i].state)) return "confirmed";
-  if (actual.every(state => state === "minecraft:air")) return "unchanged";
+  if (actual.every((state,i) => state === (before[i] ?? "minecraft:air"))) return "unchanged";
   return "unknown";
 }

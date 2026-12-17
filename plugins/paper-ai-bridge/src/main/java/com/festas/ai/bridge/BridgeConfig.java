@@ -39,6 +39,7 @@ record BridgeConfig(
         List<String> allowedBuildMaterials,
         List<String> replaceableBuildMaterials,
         boolean allowClearing,
+        int buildReach,
         BridgeZone architectZone
 ) {
     static BridgeConfig load(FileConfiguration config) {
@@ -92,6 +93,7 @@ record BridgeConfig(
                 List.copyOf(config.getStringList("build.allowed-materials")),
                 List.copyOf(config.getStringList("build.replaceable-materials")),
                 config.getBoolean("build.allow-clearing", false),
+                config.getInt("build.reach", 6),
                 new BridgeZone(
                         config.getString("architect.zone.world", config.getString("settlementBounds.world", "")),
                         config.getInt("architect.zone.minX", config.getInt("settlementBounds.minX", 1)),
@@ -131,6 +133,7 @@ record BridgeConfig(
         if (maxBuildVolume < 1 || maxBuildVolume > 262_144L
                 || maxBuildBlocksPerTick < 1 || maxBuildBlocksPerTick > 4_096
                 || buildTimeoutMs < 1_000 || buildTimeoutMs > 300_000
+                || buildReach < 1 || buildReach > 96
                 || (buildEnabled && allowedBuildMaterials.isEmpty())) {
             throw new IllegalArgumentException("Invalid or unsafe Paper bridge build limits");
         }
