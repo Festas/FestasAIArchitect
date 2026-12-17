@@ -17,6 +17,22 @@ public final class BuildSafetyTest {
         buildVolumeAndAllowlistFailClosed();
         claimsRequireExplicitAllow();
         undoJournalPersistsBeforeAndAfterStatesAndPause();
+        blockEntriesNeedNoSchemaVersion();
+    }
+
+    private static void blockEntriesNeedNoSchemaVersion() throws Exception {
+        JsonObject block = new JsonObject();
+        block.add("position", new JsonArray());
+        block.addProperty("state", "minecraft:stone");
+        BuildService.requireKeys(block, "position", "state");
+        JsonObject request = new JsonObject();
+        request.addProperty("schemaVersion", 1);
+        try {
+            BuildService.requireKeys(request, "schemaVersion");
+            throw new AssertionError("top-level requests still require schema version 2");
+        } catch (BuildService.BuildException expected) {
+            check(expected.getMessage().contains("schema"), "wrong schema version is denied");
+        }
     }
 
     private static void dynamicBoundsAndPointActions() {
