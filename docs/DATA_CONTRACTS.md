@@ -44,6 +44,8 @@ ihre Bounding-Box auf 512 Blöcke, auch wenn die Zielpositionen weit auseinander
 Blöcke dürfen volle Blockzustände tragen (`minecraft:oak_stairs[facing=north,half=bottom,shape=straight]`);
 Vergleiche mit der Welt nutzen nur den Basisnamen. Das optionale Feld `landmark` (`id`, `name`, `phase`, `phases`)
 markiert eine Burgphase; den Gesamtplan (Rezept, Rotation, Ursprung, Plattform) hält `architect_meta` unter `<scope>landmark`.
+Nach der letzten Phase prüft der Bot die geplanten Burgblöcke live. Fehlende Blöcke bekommen
+höchstens einen Reparaturauftrag; bleiben Blöcke fehlend oder unbestätigt, gilt die Burg als Teilbau.
 Der Katalog enthält `.schem` und JSON-Manifest mit gemeinsamer SHA-256-Kennung.
 
 `action_claim` ist ein lesender Bridge-v1-Aufruf mit identischem `min` und `max`. Die eine
