@@ -73,13 +73,14 @@ test("readback treats the recorded terrain as unchanged", async () => {
   assert.equal(await inspectBatch(reader, "world", blocks, 0, ["minecraft:grass_block"]), "unchanged");
 });
 
-test("batches can be limited to single blocks and skip denied positions", () => {
+test("batches grow only from held neighbours and respect size limits and skipped positions", () => {
   const stone = (x: number) => ({ position: [x,64,0] as Position, state: "minecraft:cobblestone" });
   const bot = {
     entity: { position: { x: .5, y: 65, z: .5, offset: (x: number) => x + .5 } },
-    blockAt: () => ({ name: "air" })
+    blockAt: (x: number) => ({ name: x === 0 ? "stone" : "air" })
   } as unknown as Bot;
-  const blocks = [stone(1), stone(2), stone(3)];
-  assert.equal(nearbyBatch(bot, blocks, 0).length, 3);
-  assert.deepEqual(nearbyBatch(bot, blocks, 0, bot.entity.position, 5, 1, new Set([String(blocks[0].position)])), [blocks[1]]);
+  const blocks = [stone(1), stone(2), stone(3), stone(5)];
+  assert.deepEqual(nearbyBatch(bot, blocks, 0), blocks.slice(0, 3));
+  assert.deepEqual(nearbyBatch(bot, blocks, 0, bot.entity.position, 5, 1), [blocks[0]]);
+  assert.deepEqual(nearbyBatch(bot, blocks, 0, bot.entity.position, 5, 16, new Set([String(blocks[0].position)])), []);
 });

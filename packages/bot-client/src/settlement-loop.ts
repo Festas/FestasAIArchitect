@@ -148,10 +148,12 @@ export class SettlementLoop {
         } else if (this.bridgeBuild && !executor && this.reader.applyProjectBatch && valid()) {
           const cursor = this.key + "bridgeCursor";
           const deniedKey = this.key + "bridgeDenied";
-          const saved: { project?: string; positions?: string[] } = JSON.parse(this.db.getArchitectMeta(deniedKey) || "{}");
-          const denied = saved.project === job.id ? saved.positions ?? [] : [];
+          const saved: { project?: string; retry?: Record<string, number> } =
+            JSON.parse(this.db.getArchitectMeta(deniedKey) || "{}");
+          const denied = Object.entries(saved.project === job.id ? saved.retry ?? {} : {})
+            .filter(([, at]) => at > Date.now());
           const blocks = nearbyBatch(bot, job.blocks, this.advance("bridgeCursor"), p, this.reach(),
-            Date.now() < this.singleUntil ? 1 : 16, new Set(denied));
+            Date.now() < this.singleUntil ? 1 : 16, new Set(denied.map(([key]) => key)));
           if (blocks.length) {
             const request = projectBatchRequest(this.bounds.world, job.id, blocks);
             const before = blocks.map(({position: [x,y,z]}) => bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name)
@@ -168,11 +170,11 @@ export class SettlementLoop {
             if (result.error.code === "DENIED" || result.error.code === "CONFLICT") {
               console.warn(`Architect build denied ${result.error.message.toLowerCase().replace(/[^a-z]+/g, "-")
                 .replace(/^-+|-+$/g, "").slice(0, 48)}`);
-              // Isolate the offending block: retry singly, then leave it to the physical queue.
+              // Isolate the offending block: retry singly, then park it while its neighbours get built.
               if (blocks.length > 1) this.singleUntil = Date.now() + 5 * 60_000;
               else if (result.worldState === "unchanged" && denied.length < 4096) {
                 this.db.setArchitectMeta(deniedKey, JSON.stringify({ project: job.id,
-                  positions: [...denied, String(blocks[0].position)] }));
+                  retry: Object.fromEntries([...denied, [String(blocks[0].position), Date.now() + 3 * 60_000]]) }));
               }
             }
             if (result.worldState !== "unchanged") return "bridge-review";
