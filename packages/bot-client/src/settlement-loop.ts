@@ -590,10 +590,23 @@ export class SettlementLoop {
     // Tiles stay within the bridge's per-request claim verification bound (2 chunks per tick = 512 columns).
     const tile = 22;
     for (let x = best.ox; x < best.ox + plan.width; x += tile) for (let z = best.oz; z < best.oz + plan.depth; z += tile) {
-      const min: Position = [x, best.y - 4, z];
-      const max: Position = [Math.min(x + tile - 1, best.ox + plan.width - 1), best.y + 4,
+      // The bridge needs a surface inside the window for every column, so cover hollows and knolls.
+      const min: Position = [x, Math.max(this.bounds.min[1], best.y - 40), z];
+      const max: Position = [Math.min(x + tile - 1, best.ox + plan.width - 1), Math.min(this.bounds.max[1], best.y + 30),
         Math.min(z + tile - 1, best.oz + plan.depth - 1)];
-      const terrain = await this.reader.snapshot("terrain", min, max, TerrainSnapshotSchema);
+      let terrain;
+      try {
+        terrain = await this.reader.snapshot("terrain", min, max, TerrainSnapshotSchema);
+      } catch (error) {
+        if (!(error instanceof SnapshotUnavailable)) throw error;
+        // Never retry one parcel forever: after three failed claim reads it is set aside.
+        if (this.advance("landmarkClaimTries") >= 2) {
+          bad.add(`${best.i0},${best.j0}`);
+          this.db.setArchitectMeta(badKey, JSON.stringify([...bad].slice(-256)));
+          this.db.setArchitectMeta(this.key + "landmarkClaimTries", "0");
+        }
+        throw error;
+      }
       if (!valid()) return "paused";
       if (terrain.columns.some(column => column.claim !== "allowed")) {
         console.info("Architect landmark skipped parcel (claim)");
@@ -602,6 +615,7 @@ export class SettlementLoop {
         return "skipped";
       }
     }
+    this.db.setArchitectMeta(this.key + "landmarkClaimTries", "0");
     const state = landmarkState(recipe, best.rotation, best.i0, best.j0, [best.ox, best.y, best.oz], best.blocks);
     const job = landmarkJob(state, this.mode, charter.name);
     this.db.transaction(() => {
