@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { LLMTextRequest, Position } from "@festas/shared";
 import { finalize, FLOWERS, Grid, hash, STEP, cw, type Dir, type Props } from "./voxel-kit.js";
+import { furnish, Furnisher, ladderShaft, quads, runner, wallBanners, type Room, type RoomKind } from "./interior.js";
 
 /**
  * Deterministic expert castle generator. The language model only picks bounded design parameters;
@@ -35,7 +36,7 @@ export const CastleRecipeSchema = z.strictObject({
 });
 export type CastleRecipe = z.infer<typeof CastleRecipeSchema>;
 
-type Group = "walls" | "towers" | "keep" | "court";
+type Group = "walls" | "towers" | "keep" | "court" | "interior";
 export interface CastleBlock { position: Position; state: string }
 export interface CastlePlan {
   recipe: CastleRecipe;
@@ -493,9 +494,56 @@ export function generateCastle(input: CastleRecipe, rotation: 0 | 90 | 180 | 270
     }
   }
 
+  // ---- Keep interior: great hall, library and armory, bedchambers; a ladder links the floors --------
+  g.group = "interior";
+  const rooms: Room[] = [...Array(K.floors).keys()].map(f => ({ x0: kx0 + 2, x1: kx1 - 2, z0: kz0 + 2, z1: kz1 - 2, floor: 5 * f,
+    ceiling: f < K.floors - 1 ? 5 * f + 5 : K.roof === "battlement" ? Hk - 1 : undefined }));
+  const furnishers = rooms.map((room, f) => new Furnisher(g, room, seed + 211 * f, wood));
+  const mirror = hash(seed, 71) < 0.5;
+  {
+    // Throne on the back wall at the end of the carpet runner, flanked by armrests, lamp posts and a banner.
+    const hall = furnishers[0], y = hall.y, tz = rooms[0].z0;
+    hall.place([[cx, y, tz, `${wood}_stairs`, { facing: "north", half: "bottom", shape: "straight", waterlogged: "false" }],
+      [cx - 1, y, tz, `${wood}_trapdoor`, { facing: "west", half: "bottom", open: "true", powered: "false", waterlogged: "false" }],
+      [cx + 1, y, tz, `${wood}_trapdoor`, { facing: "east", half: "bottom", open: "true", powered: "false", waterlogged: "false" }]]);
+    hall.one(cx, y + 2, tz, `${recipe.banner}_wall_banner`, { facing: "south" });
+    for (const x of [cx - 2, cx + 2]) if (hall.one(x, y, tz, `${wood}_fence`)) hall.one(x, y + 1, tz, "lantern", { hanging: "false", waterlogged: "false" });
+  }
+  for (const f of furnishers) for (let z = f.room.z0; z <= f.room.z1; z++) f.reserve(cx, z);
+  ladderShaft(g, rooms, mirror ? kx1 - 2 : kx0 + 2, mirror ? "east" : "west",
+    [...Array(rooms[0].z1 - rooms[0].z0 - 1).keys()].map(i => rooms[0].z1 - 1 - i), furnishers);
+  {
+    // Great hall: two banquet tables with benches and candles, chandeliers above, banners along the walls.
+    const hall = furnishers[0], y = hall.y, { z0, z1 } = rooms[0];
+    for (const s of [-1, 1]) {
+      const x = cx + 2 * s;
+      for (let z = z0 + 2; z <= z1 - 2; z++) {
+        if (!hall.one(x, y, z, `${wood}_slab`, { type: "top", waterlogged: "false" })) continue;
+        for (const b of [1, 3]) hall.one(cx + b * s, y, z, `${wood}_stairs`,
+          { facing: b === 1 ? (s > 0 ? "west" : "east") : (s > 0 ? "east" : "west"), half: "bottom", shape: "straight", waterlogged: "false" });
+        if ((z - z0) % 2 === 0) hall.ornament(x, z, 73);
+        if ((z - z0) % 4 === 2) hall.hangingLight(x, z);
+      }
+    }
+    runner(hall, cx, "red_carpet");
+    wallBanners(hall, rooms[0].x0, "east", recipe.banner, 4);
+    wallBanners(hall, rooms[0].x1, "west", recipe.banner, 4);
+    // Library corner and weapon racks in the front corners where space allows.
+    const corners = quads(rooms[0], cx).slice(2);
+    furnish(hall, [[corners[mirror ? 1 : 0], "library"], [corners[mirror ? 0 : 1], "armory"]], seed + 79);
+  }
+  const keepProgram: RoomKind[][] = [[], ["library", "armory", "library", "armory"], ["bedroom", "library", "living", "bedroom"],
+    ["bedroom", "bedroom", "living", "armory"]];
+  furnishers.slice(1).forEach((f, i) => {
+    const kinds = keepProgram[i + 1];
+    furnish(f, quads(f.room, cx).map((q, j) => [q, kinds[mirror ? j ^ 1 : j]]), seed + 83 * (i + 1));
+    runner(f, cx, i % 2 ? "green_carpet" : "red_carpet");
+    for (const q of quads(f.room, cx)) f.hangingLight(q.xs[Math.min(2, q.xs.length - 1)], q.zs[q.zs.length - 1]);
+  });
+
   const fin = finalize(g, rotation, full.W, full.D);
   const { rot, at, blocks } = fin;
-  const phases = fin.phases(["walls", "towers", "keep", "court"], MAX_PHASE) as CastlePlan["phases"];
+  const phases = fin.phases(["walls", "towers", "keep", "court", "interior"], MAX_PHASE) as CastlePlan["phases"];
   const stanceCandidates: [number, number][] = [[cx, Math.floor((kz1 + gz0) / 2)], [cx, kz1 + 3],
     [ix0 + 1, iz0], [ix1 - 1, iz0], [ix0 + 1, iz1], [ix1 - 1, iz1], [cx, gz1 + 3]];
   const stances = stanceCandidates.map(([x, z]) => rot(x, z))

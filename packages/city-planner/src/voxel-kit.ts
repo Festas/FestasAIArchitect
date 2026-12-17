@@ -64,7 +64,7 @@ export function finalize(g: Grid, rotation: 0 | 90 | 180 | 270, width: number, d
   }
   const at = (x: number, y: number, z: number) => out.get(`${x},${y},${z}`);
   const isStairs = (c?: VoxelCell) => Boolean(c?.name.endsWith("_stairs"));
-  const partial = /(_stairs|_slab|_fence|_wall|_pane|iron_bars|lantern|banner|_door|_trapdoor|_leaves|carpet|_gate)$/;
+  const partial = /(_stairs|_slab|_fence|_wall|_pane|iron_bars|lantern|banner|_door|_trapdoor|_leaves|carpet|_gate|anvil|grindstone|stonecutter|candle|flower_pot|potted_\w+|chain|ladder|cauldron|_pressure_plate)$/;
   const sturdy = (c?: VoxelCell) => Boolean(c) && !partial.test(c!.name) && !FLOWERS.includes(c!.name);
   for (const c of out.values()) {
     if (isStairs(c)) {
@@ -115,7 +115,11 @@ export function finalize(g: Grid, rotation: 0 | 90 | 180 | 270, width: number, d
   const phases = (order: readonly string[], max: number) => {
     const result: { name: string; blocks: VoxelBlock[] }[] = [];
     for (const name of order) {
-      const part = sorted.filter(c => c.group === name).map(c => ({ position: [c.x, c.y, c.z] as Position, state: state(c) }));
+      // Hanging fixtures (chains, hanging lanterns) come last and top-down, so each one has its support already.
+      const hanging = (c: VoxelCell) => c.name === "chain" || c.props.hanging === "true";
+      const cells = sorted.filter(c => c.group === name);
+      const part = [...cells.filter(c => !hanging(c)), ...cells.filter(hanging).reverse()]
+        .map(c => ({ position: [c.x, c.y, c.z] as Position, state: state(c) }));
       for (let i = 0; i < part.length; i += max) result.push({ name, blocks: part.slice(i, i + max) });
     }
     return result;

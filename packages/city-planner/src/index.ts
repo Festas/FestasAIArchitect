@@ -21,6 +21,7 @@ export {
   HouseRecipeSchema, generateHouse, normalizeHouse, synthesizeHouse, fallbackHouse, mutateHouse, HOUSE_PLOT, HOUSE_PRINCIPLES
 } from "./house.js";
 export type { HouseRecipe, HousePlan, HouseContext } from "./house.js";
+export { INTERIOR_MATERIALS } from "./interior.js";
 export { Evolution, type Selection } from "./evolution.js";
 export { CityPlanner } from "./planner.js";
 export type { PlannerOptions, PlannerStore, PlannerTickInput, PlannerTickResult } from "./planner.js";
