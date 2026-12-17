@@ -61,6 +61,18 @@ final class LiveProtection {
                 && world.getBlockAt(x, y - 1, z).isSolid();
     }
 
+    /** Like hand placement: the new block needs a non-air, non-liquid neighbour on any face. */
+    static boolean attached(World world, int x, int y, int z) {
+        int[][] faces = {{0, -1, 0}, {0, 1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+        for (int[] f : faces) {
+            int ny = y + f[1];
+            if (ny < world.getMinHeight() || ny >= world.getMaxHeight()) continue;
+            var block = world.getBlockAt(x + f[0], ny, z + f[2]);
+            if (!block.getType().isAir() && !block.isLiquid()) return true;
+        }
+        return false;
+    }
+
     static Status check(ClaimProtectionService.Snapshot claims, World world, int x, int y, int z) {
         if (!world.isChunkLoaded(x >> 4, z >> 4)) return Status.UNKNOWN;
         Status claim = claims.check(world, x, y, z);

@@ -751,7 +751,7 @@ final class BuildService {
                     try {
                         Block block = world.getBlockAt(target.x(), target.y(), target.z());
                         if (!undo && !data.getMaterial().isAir() && (!block.canPlace(data)
-                                || config.worldBorderMode() && !LiveProtection.supported(config, live, world,
+                                || config.worldBorderMode() && !LiveProtection.attached(world,
                                         target.x(), target.y(), target.z()))) {
                             throw new BuildException("DENIED", "Unsupported placement");
                         }
