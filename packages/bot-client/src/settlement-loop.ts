@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import type { ResearchRequest } from "./architect-provider.js";
+import { knowledgeFor, learnPractices, type ResearchTopic } from "./research.js";
 import { dirname, join } from "node:path";
 import type { Bot } from "mineflayer";
 import {
@@ -44,6 +46,8 @@ function designPhaseName(state: LandmarkState) {
 
 interface Planner {
   ready(): boolean;
+  researchReady?(): boolean;
+  research?(request: ResearchRequest): Promise<{ text: string; sources?: string[] } | undefined>;
   call(request: LLMTextRequest): Promise<{text: string}>;
   critiqueReady?(): boolean;
   critique?(evidence: string): Promise<unknown>;
@@ -438,6 +442,12 @@ export class SettlementLoop {
         const outcome = await this.planLandmark(bot, charter, valid);
         if (outcome) return outcome;
       }
+      // Keep learning: one grounded web lesson on a rotating topic whenever the free research slot opens.
+      if (this.planner.researchReady?.() && this.planner.research) {
+        const learned = await learnPractices(this.db, this.key, request => this.planner.research!(request)).catch(() => undefined);
+        if (!valid()) return "paused";
+        if (learned?.status === "learned") console.info(`Architect learned ${learned.topic} ${learned.added}`);
+      }
       if (this.bridgeBuild && this.planner.critiqueReady?.() && this.planner.critique) {
         const target = this.state.reviewTarget();
         if (target) {
@@ -568,7 +578,8 @@ export class SettlementLoop {
           lessons: this.state.designAdvice().map(a => ({ variant: a.variant, purpose: a.purpose, score: a.score,
             improve: a.improve })), neighbours,
           exemplars: [...ranked.slice(0, 3), ...ranked.slice(3).slice(-2)].map(({ recipe: { seed: _s, name: _n, schemaVersion: _v, ...traits }, score }) =>
-            ({ recipe: traits, score })) }, this.model, request => this.planner.call(request));
+            ({ recipe: traits, score })),
+          practices: this.practices(["house-facades", "roofs", "palettes", "interiors"]) }, this.model, request => this.planner.call(request));
         recipe = { ...recipe, seed };
         console.info("Architect house designed by model");
       } catch {
@@ -685,6 +696,11 @@ export class SettlementLoop {
       .then(spoken => { if (!spoken) bot.chat(text); }).catch(() => undefined);
   }
 
+  /** Learned web practices (untrusted evidence) for design prompts; empty until the bot has researched. */
+  private practices(topics: ResearchTopic[]) {
+    try { return knowledgeFor(this.db, this.key, topics); } catch { return []; }
+  }
+
   private landmarkDue() {
     if (this.db.getArchitectMeta(this.key + "landmark")) return false;
     if (Number(this.db.getArchitectMeta(this.key + "landmarkRetryAt") ?? 0) > Date.now()) return false;
@@ -714,7 +730,7 @@ export class SettlementLoop {
             identity: charter.identity, materials: [...local.woods, ...local.stones].slice(0, 12),
             lessons: history.flatMap(h => h.reviews).slice(-6)
               .map(r => ({ score: r.score, improve: r.improve.join("; ").slice(0, 240), note: r.note })),
-            principles: EXPERT_PRINCIPLES,
+            principles: [...EXPERT_PRINCIPLES, ...this.practices(["castle-silhouettes", "roofs", "palettes", "interiors"])],
             previous: history.slice(-4).map(h => `${h.recipe.palette}/${h.recipe.roof}/${h.recipe.towerShape}/${h.recipe.towerRoof}/${h.recipe.keep.roof}`)
           }, "architect", request => this.planner.architect!(request));
           recipe = { ...recipe, seed };
@@ -1029,7 +1045,8 @@ export class SettlementLoop {
       const names = await synthesizeTownNames({
         settlement: charter.name, climate: this.local().biomes.slice(0, 2).map(b => b.name).join(", "), identity: charter.identity,
         era: this.state.era() ?? "PIONEER_CAMP", map: townMap(plan, cells),
-        streets: Math.max(...plan.streets.map(s => s.street)) + 1, chronicle: this.state.history().slice(-6).map(h => h.summary)
+        streets: Math.max(...plan.streets.map(s => s.street)) + 1, chronicle: this.state.history().slice(-6).map(h => h.summary),
+        practices: this.practices(["village-layout", "street-lighting", "formal-gardens"])
       }, this.model, request => this.planner.call(request));
       console.info("Architect town named by model");
       return valid() ? { ...plan, names } : plan;

@@ -311,6 +311,8 @@ export interface HouseContext {
   settlement: string; climate: string; identity: string; purpose: string; era: string; district: string;
   lessons: { variant: string; purpose: string; score?: number; improve?: string }[];
   neighbours: string[];
+  /** Researched building practices (untrusted evidence). */
+  practices?: string[];
   /** Earlier house recipes with their critic score: build on the best, move away from the worst. */
   exemplars?: { recipe: Omit<HouseRecipe, "seed" | "name" | "schemaVersion">; score: number }[];
 }

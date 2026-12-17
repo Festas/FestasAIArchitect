@@ -306,7 +306,7 @@ export function FALLBACK_NAMES(seed: number): TownNames {
   };
 }
 
-export interface TownContext { settlement: string; climate: string; identity: string; era: string; map: string; streets: number; chronicle: string[] }
+export interface TownContext { settlement: string; climate: string; identity: string; era: string; map: string; streets: number; chronicle: string[]; practices?: string[] }
 
 /** Names and a founding story for the plan, written by the model; the layout itself stays deterministic. */
 export async function synthesizeTownNames(context: TownContext, model: string,
