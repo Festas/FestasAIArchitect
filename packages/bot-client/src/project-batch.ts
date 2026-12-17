@@ -5,6 +5,7 @@ import type { CityArchitect } from "./architect-loop.js";
 
 type Reader = Pick<CityArchitect, "snapshot">;
 type Blocks = PhysicalProject["blocks"];
+export const PROJECT_BATCH_MAX_VOLUME = 512;
 
 // Natural terrain the Paper bridge may overwrite (subset of build.replaceable-materials).
 export const NATURAL_TERRAIN = new Set([
@@ -56,14 +57,22 @@ export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot
   const pool = air.filter(b => b !== first && b.position[1] === first.position[1] && sides.some(side => side(first) && side(b)));
   const batch = [first];
   const keys = new Set([String(first.position)]);
+  let [minX,,minZ] = first.position;
+  let [maxX,,maxZ] = first.position;
   for (let grown = true; grown && batch.length < max;) {
     grown = false;
     for (const block of pool) {
       if (batch.length >= max) break;
       if (keys.has(String(block.position)) || !sides.some(side => side(block) && batch.every(side)) ||
           !attached(block, keys)) continue;
+      const [x,,z] = block.position;
+      const x0 = Math.min(minX, x), x1 = Math.max(maxX, x);
+      const z0 = Math.min(minZ, z), z1 = Math.max(maxZ, z);
+      // A batch is one layer, so its footprint is also its build volume.
+      if ((x1 - x0 + 1) * (z1 - z0 + 1) > PROJECT_BATCH_MAX_VOLUME) continue;
       batch.push(block);
       keys.add(String(block.position));
+      minX = x0; maxX = x1; minZ = z0; maxZ = z1;
       grown = true;
     }
   }
