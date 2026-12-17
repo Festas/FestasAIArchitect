@@ -19,7 +19,7 @@ function checkSnapshot(snapshot: { bounds: SnapshotBounds; capturedAt: string },
 }
 
 export async function actionAllowed(reader: Pick<CityArchitect, "snapshot">, bounds: SnapshotBounds, p: Position,
-  operation: "frontier" | "action_claim" | "assist" | "inscribe" = "action_claim",
+  operation: "frontier" | "action_claim" | "assist" | "inscribe" | "relocate" = "action_claim",
   action?: { material: string; lines?: string[] }) {
   if (!within(bounds, p)) return false;
   const snapshot = await reader.snapshot(operation, p, p, TerrainSnapshotSchema, action);

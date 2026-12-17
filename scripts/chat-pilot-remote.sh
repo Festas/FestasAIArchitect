@@ -127,6 +127,8 @@ JS
     /Architect physical lease renewed$/ { lease_renewed++ }
     match($0, /Architect bridge confirmed [0-9]+$/) { bridge_confirmed += substr($0, RSTART + 27, RLENGTH - 27) }
     /Architect bridge readback expired$/ { bridge_expired++ }
+    /Architect bridge relocated$/ { relocated++ }
+    /Architect bridge relocation denied$/ { relocation_denied++ }
     /Architect untouched quarry released$/ { quarry_released++ }
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     match($0, /Architect schema issue [A-Za-z0-9_.]+ [a-z_]+$/) { aschema[substr($0, RSTART + 23, RLENGTH - 23)]++ }
@@ -175,6 +177,8 @@ JS
       if (lease_renewed) printf "architect_physical_lease_renewed=%d\n", lease_renewed
       if (bridge_confirmed) printf "architect_bridge_confirmed_blocks=%d\n", bridge_confirmed
       if (bridge_expired) printf "architect_bridge_readback_expired=%d\n", bridge_expired
+      if (relocated) printf "architect_bridge_relocated=%d\n", relocated
+      if (relocation_denied) printf "architect_bridge_relocation_denied=%d\n", relocation_denied
       if (quarry_released) printf "architect_quarry_released=%d\n", quarry_released
       for (c in acode) printf "architect_code_%s=%d\n", c, acode[c]
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]

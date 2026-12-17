@@ -76,7 +76,7 @@ final class SnapshotService {
                 || chunks > config.maxChunksPerRequest() || terrainColumns > 65_536) {
             throw new SnapshotException("LIMIT", "Requested snapshot exceeds configured size limits");
         }
-        boolean point = List.of("action_claim", "frontier", "assist", "inscribe").contains(operation);
+        boolean point = List.of("action_claim", "frontier", "assist", "inscribe", "relocate").contains(operation);
         if (point && blocks != 1) throw new SnapshotException("LIMIT", "An action claim requires one position");
         if (!point && !operation.equals("terrain") && !operation.equals("volume") && !operation.equals("claims")) {
             throw new SnapshotException("INTERNAL", "Unsupported bridge operation");
