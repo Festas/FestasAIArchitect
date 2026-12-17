@@ -153,3 +153,67 @@ test("planning uses the free key first and the paid designer only when the free 
   assert.equal(paid.length, 1);
   assert.equal((response as { model?: string }).model, paid[0]);
 });
+
+test("Gemini offers Google Search only when grounding is requested and still rejects function calls", async () => {
+  const original = globalThis.fetch;
+  const bodies: Record<string, unknown>[] = [];
+  const grounded = { ...payload, usageMetadata: { promptTokenCount: 4, toolUsePromptTokenCount: 50, candidatesTokenCount: 2, totalTokenCount: 56 } };
+  try {
+    globalThis.fetch = async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return Response.json(payload); };
+    await new GeminiProvider("key").generateText({ ...request, responseFormat: "json" });
+    assert.equal(bodies[0].tools, undefined);
+    globalThis.fetch = async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ ...grounded, candidates: [{ ...grounded.candidates[0], groundingMetadata: {
+        webSearchQueries: ["castle"], groundingChunks: [
+          { web: { uri: "https://vertexaisearch.example/redirect", title: "minecraft.wiki <b>Castles</b>" } },
+          ...Array.from({ length: 8 }, (_, i) => ({ web: { title: `Guide ${i}` } }))
+        ] } }] });
+    };
+    const response = await new GeminiProvider("key").generateText({ ...request, responseFormat: "json", grounding: true });
+    assert.deepEqual(bodies[1].tools, [{ google_search: {} }]);
+    assert.equal((bodies[1].generationConfig as { responseMimeType?: string }).responseMimeType, undefined);
+    assert.deepEqual(response, { text: "ok", inputTokens: 54, outputTokens: 2,
+      sources: ["minecraft.wiki bCastlesb", "Guide 0", "Guide 1", "Guide 2", "Guide 3"] });
+    for (const part of [{ functionCall: { name: "x" } }, { text: "x", functionCall: {} }, { text: "x", inlineData: {} }, { functionResponse: {} }]) {
+      globalThis.fetch = async () => Response.json({ ...grounded, candidates: [{ finishReason: "STOP", content: { parts: [part] } }] });
+      await assert.rejects(new GeminiProvider("key").generateText({ ...request, grounding: true }));
+    }
+    globalThis.fetch = async () => Response.json(grounded);
+    await assert.rejects(new GeminiProvider("key").generateText(request), /Invalid Gemini response/);
+    await assert.rejects(new GeminiProvider("key").generateText({ ...request, grounding: "yes" as unknown as boolean }));
+  } finally { globalThis.fetch = original; }
+});
+
+test("planner research uses only the free key, grounded, on its own interval and never during a 429 pause", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const free: { model: string; grounding?: boolean }[] = [], paid: string[] = [];
+  let quota = false;
+  const provider = quotaLimited(db, { async generateText(req) {
+    free.push({ model: req.model, grounding: req.grounding });
+    if (quota) throw new ProviderQuotaError("short", 3_600_000);
+    return { text: "{}", inputTokens: 900, outputTokens: 20, sources: ["Guide"] };
+  } });
+  const pool = { async generateText(req: { model: string }) { paid.push(req.model); return { text: "{}", inputTokens: 1, outputTokens: 1 }; } };
+  const config = { geminiModel: "gemini-3.5-flash-lite", priceTableVersion: "v1",
+    inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 250000, dailyTokenBudget: 200000 };
+  const studio = (options?: { research?: boolean }) => plannerProvider(config, db, provider, 60_000, pool, options);
+  const research = { systemPrompt: "s", userMessage: "u", maxOutputTokens: 4_000, timeoutMs: 90_000 };
+  assert.equal(studio({ research: false }).researchReady(), false);
+  assert.equal(await studio({ research: false }).research(research), undefined);
+  assert.equal(studio().researchReady(), true);
+  assert.deepEqual(await studio().research(research), { text: "{}", inputTokens: 900, outputTokens: 20, sources: ["Guide"] });
+  assert.equal(studio().researchReady(), false);
+  assert.equal(await studio().research(research), undefined);
+  assert.equal(studio().ready(), true);
+  t.mock.timers.tick(45 * 60_000);
+  quota = true;
+  await assert.rejects(studio().research(research), ProviderQuotaError);
+  t.mock.timers.tick(45 * 60_000);
+  assert.equal(studio().researchReady(), false);
+  assert.equal(await studio().research(research), undefined);
+  assert.deepEqual(free, [{ model: "gemini-2.5-flash-lite", grounding: true }, { model: "gemini-2.5-flash-lite", grounding: true }]);
+  assert.deepEqual(paid, []);
+});

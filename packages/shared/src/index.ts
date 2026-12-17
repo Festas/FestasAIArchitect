@@ -12,12 +12,16 @@ export interface LLMTextRequest {
   maxOutputTokens: number;
   timeoutMs: number;
   responseFormat?: "json";
+  /** Opt-in Gemini "Grounding with Google Search". Never enables function calling. */
+  grounding?: boolean;
 }
 
 export interface LLMTextResponse {
   text: string;
   inputTokens: number;
   outputTokens: number;
+  /** Untrusted grounding source titles (at most 5, length-bounded plain strings). */
+  sources?: string[];
 }
 
 export interface LLMProvider {

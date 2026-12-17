@@ -42,6 +42,18 @@ Neue Eingangsbereiche erhalten passende Beleuchtung, Vorplätze oder Lichtreihen
 permanenten Bautreppe. Bestandsbauten werden nicht abgerissen. Bei bestätigter Bridge-Versorgung
 entfällt nur die Lagerhürde für den Epochenwechsel, nicht die Anbindung oder Infrastruktur.
 
+### Bau-Recherche
+
+Mit separatem `GEMINI_FREE_API_KEY` recherchiert der Bot höchstens alle 45 Minuten
+(`studio:research`, nie während einer 429-Sperre, nie über den Tier‑1-Pool) per „Grounding with
+Google Search“ auf `gemini-2.5-flash-lite` reihum ein Bauthema (Fassaden, Burgen, Kathedralen,
+Gärten, Terraforming, Alleen, Innenräume, Dorfstraßen, Dächer, Paletten, Brücken, Häfen).
+Antworten sind untrusted: striktes JSON, 3–6 Prinzipien à ≤140 Zeichen, URLs/Befehle/Koordinaten
+entfernt bzw. verworfen. Die Wissensbasis liegt in `architect_meta` (`town:<scope>:knowledge`,
+≤48 KiB, ≤12 Prinzipien je Thema, Dubletten verworfen, älteste zuerst gelöscht) und fließt nur als
+Hinweis in Entwurfs-Prompts. `architect_knowledge` zeigt Themen und Prinzipien; die Aufrufe
+erscheinen in `llm_model_gemini-2.5-flash-lite_*`.
+
 Der Pilot startet nur `bot` über `docker-compose.chat-pilot.yml`. Er verwendet ein eigenes Compose-Projekt, ein eigenes persistentes `/data`-Volume und ein automatisch angelegtes projektlokales Netzwerk. Er bindet weder Paper-Bridge noch Redis ein, veröffentlicht keine Ports und führt keine Bauaktionen aus. Nicht das bestehende Compose-Projekt oder dessen `minecraft-internal`-Netzwerk verwenden. Der Chat hat weiterhin keine Aktions-Tools; Spielerwünsche bleiben unverbindliche Vorschläge.
 
 Der Container hat ein schreibgeschütztes Root-Dateisystem, verwirft Linux-Capabilities, verbietet Privilegieneskalation und begrenzt Prozesse, Speicher und CPU. Nur `/data` und ein kleines temporäres `/tmp` sind schreibbar. Dies ersetzt weder Host-Firewall-Regeln noch die manuelle Prüfung des Docker-Daemons und seines Netzwerkzugriffs. Keine öffentlichen Ports öffnen. Falls der Host ausgehenden Netzwerkverkehr nicht auf die erforderlichen Minecraft-, Microsoft- und Gemini-Ziele begrenzen kann, ist das ein explizites Betreiber-Gate.
