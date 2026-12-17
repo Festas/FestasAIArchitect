@@ -92,6 +92,23 @@ for (const r of db.prepare(`SELECT model, state, COUNT(*) n FROM llm_usage_ledge
   if (/^gemini-[0-9.]+-flash(-lite)?$/.test(r.model) && /^(settled|unknown|reserved)$/.test(r.state))
     console.log(`llm_model_${r.model}_${r.state}=${r.n}`);
 JS
+  # Model IDs only (generateContent-capable); never the key or any response body.
+  docker exec -i "$container" node --no-warnings - <<'JS' 2>/dev/null || echo "gemini_models=unavailable"
+const key = require("node:fs").readFileSync(process.env.GEMINI_API_KEY_FILE, "utf8").trim();
+(async () => {
+  const names = [];
+  for (let page = "", n = 0; n < 10; n++) {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200${page ? "&pageToken=" + encodeURIComponent(page) : ""}`,
+      { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) { console.log(`gemini_models=http_${res.status}`); return; }
+    const body = await res.json();
+    for (const m of body.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("generateContent") &&
+      /^models\/[a-z0-9.-]{1,64}$/.test(m.name)) names.push(m.name.slice(7));
+    if (!(page = body.nextPageToken)) break;
+  }
+  console.log(`gemini_models=${names.sort().join(",")}`);
+})().catch(() => console.log("gemini_models=unavailable"));
+JS
   # Report only counts and presence flags; never print stored coordinates or JSON.
   docker exec -i "$container" node --no-warnings - <<'JS' 2>/dev/null || echo "architect_resource_state=unavailable"
 const { DatabaseSync } = require("node:sqlite");
