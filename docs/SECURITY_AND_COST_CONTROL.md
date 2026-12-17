@@ -38,6 +38,14 @@ Bestehende Deployments mit `gemini-2.5-flash` verwenden den gleich bepreisten Te
 `gemini-3.5-flash-lite` mit `MINIMAL`. Sichtbare Ausgabe und Thinking-Tokens werden zusammen
 gegen das reservierte Ausgabelimit abgerechnet.
 Bereits persistierte Survival-Aufträge laufen unabhängig davon mit Lease und `action_claim` weiter.
+
+Die Gestaltungskritik hat einen separaten persistenten Mindestabstand in Höhe des Planerintervalls.
+Gemini 3.1 Flash Lite und 2.5 Flash Lite wechseln sich ab (mindestens 20 bzw. 90 Minuten pro Modell).
+Die Kalkulation `studio-lite-ceiling-v1` reserviert konservativ 0,30/2,50 USD pro Million
+Eingabe-/Ausgabetokens, nicht als Zusage eines Tarifs. Gleiches Tagesbudget und gemeinsame
+429-Sperre wie beim Hauptmodell. Keine Web- oder Servertools. Nach Fehlern bleibt das betroffene
+Modell für Kritiken 24 Stunden gesperrt; das Hauptmodell ist Reserve. `llm_model_*` zeigt
+abgerechnete bzw. ungeklärte Anfragen pro UTC-Tag.
 Der Bot handelt als Spieler ohne OP. Diese Aktionen sind nicht im `build.apply`-Undo-Journal.
 
 Alle Provider-Aufrufe müssen über ein gemeinsames Gateway und atomare SQLite-Reservierung laufen. `MAX_DAILY_LLM_BUDGET_USD` und `MAX_DAILY_LLM_TOKENS` gelten insgesamt für Chat, Planung, Vision und Retries; UTC-Tag. Beispielwerte in `.env.example` sind Obergrenzen, keine Zusicherung tatsächlicher Rechnungen. Zusätzlich standardmäßig max. 30 Chat-Aufrufe/Minute global und 3/Minute pro Spieler, 1 Planung/20 Minuten, 2 Vision-Läufe pro Projekt plus initiale Prüfung, 2 Repair-Iterationen pro Ursprungsprojekt. Eingabe-/Ausgabetoken und Bildanzahl/-größe je Anfrage begrenzen; Timeouts und Retries zählen ebenfalls.

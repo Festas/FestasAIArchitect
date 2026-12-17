@@ -87,6 +87,10 @@ for (const r of db.prepare(`SELECT state, COUNT(*) n,
   FROM llm_usage_ledger WHERE utc_day=? GROUP BY state`).all(day))
   console.log(`llm_today_${r.state}=calls:${r.n} tokens:${r.t} microusd:${r.c}`);
 console.log(`llm_limit=tokens:${process.env.MAX_DAILY_LLM_TOKENS} usd:${process.env.MAX_DAILY_LLM_BUDGET_USD}`);
+for (const r of db.prepare(`SELECT model, state, COUNT(*) n FROM llm_usage_ledger
+  WHERE utc_day=? GROUP BY model,state`).all(day))
+  if (/^gemini-[0-9.]+-flash(-lite)?$/.test(r.model) && /^(settled|unknown|reserved)$/.test(r.state))
+    console.log(`llm_model_${r.model}_${r.state}=${r.n}`);
 JS
   # Report only counts and presence flags; never print stored coordinates or JSON.
   docker exec -i "$container" node --no-warnings - <<'JS' 2>/dev/null || echo "architect_resource_state=unavailable"
@@ -114,6 +118,10 @@ if (has("blueprint_metrics")) {
 }
 if (has("city_chronicle")) console.log(`architect_chronicle_projects=${db.prepare("SELECT COUNT(*) n FROM city_chronicle").get().n}`);
 if (has("districts")) console.log(`architect_districts=${db.prepare("SELECT COUNT(*) n FROM districts").get().n}`);
+if (has("design_reviews")) {
+  const r = db.prepare(`SELECT COUNT(*) n, ROUND(AVG(json_extract(verdict,'$.score')),1) score FROM design_reviews`).get();
+  console.log(`architect_design_reviews=${r.n} avg_aesthetic:${r.score ?? "n/a"}`);
+}
 JS
   if ! logs="$(bot_logs)"; then
     echo "Could not read the pilot container logs" >&2

@@ -3,12 +3,41 @@ import { test } from "node:test";
 import { GeminiProvider } from "./gemini-provider.js";
 import { BudgetGateway } from "./llm-gateway.js";
 import { BotDatabase } from "./database.js";
+import { plannerProvider, quotaLimited } from "./architect-provider.js";
+import { ProviderQuotaError } from "./llm-http.js";
 
 const request = { model: "model", systemPrompt: "system", userMessage: "hello", maxOutputTokens: 10, timeoutMs: 100 };
 const payload = {
   candidates: [{ finishReason: "STOP", content: { parts: [{ text: "ok" }] } }],
   usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, thoughtsTokenCount: 3, totalTokenCount: 9 }
 };
+
+test("design critics share the budget, rotate across restarts and cannot retry through a quota pause", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const models: string[] = [];
+  const provider = quotaLimited(db, { async generateText(req) {
+    models.push(req.model);
+    if (models.length === 3) throw new ProviderQuotaError("daily", 0);
+    return { text: '{"score":8}', inputTokens: 330, outputTokens: 8 };
+  } });
+  const config = { geminiModel: "gemini-3.5-flash-lite", priceTableVersion: "v1",
+    inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 250000, dailyTokenBudget: 200000 };
+  const interval = 1_200_000;
+  const studio = () => plannerProvider(config, db, provider, interval);
+  assert.deepEqual(await studio().critique("{}"), { score: 8 });
+  assert.equal(await studio().critique("{}"), undefined);
+  t.mock.timers.tick(interval);
+  await studio().critique("{}");
+  assert.deepEqual(models, ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite"]);
+  t.mock.timers.tick(interval);
+  await assert.rejects(studio().critique("{}"), ProviderQuotaError);
+  t.mock.timers.tick(interval);
+  assert.equal(studio().ready(), false);
+  assert.equal(await studio().critique("{}"), undefined);
+  assert.equal(models.length, 3);
+});
 
 test("Gemini charges reasoning and total usage and rejects inconsistent usage", async () => {
   const original = globalThis.fetch;

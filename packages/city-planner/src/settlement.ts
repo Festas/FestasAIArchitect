@@ -144,13 +144,14 @@ export interface SettlementMilestones {
   hasCivicBuilding: boolean;
 }
 
-export function nextSettlementEra(era: SettlementEra, milestones: SettlementMilestones): SettlementEra {
+export function nextSettlementEra(era: SettlementEra, milestones: SettlementMilestones, suppliedByBridge = false): SettlementEra {
   const { completedBuildings, connectedBuildings, stockedMaterials, hasDepot, hasWorkshop, hasCivicBuilding } = milestones;
   if (![completedBuildings, connectedBuildings, stockedMaterials].every(value => Number.isSafeInteger(value) && value >= 0)
       || connectedBuildings > completedBuildings) throw new Error("Invalid settlement milestones");
-  if (era === "PIONEER_CAMP" && hasDepot && completedBuildings >= 3 && connectedBuildings >= 2 && stockedMaterials >= 64) return "EARLY_VILLAGE";
-  if (era === "EARLY_VILLAGE" && hasDepot && hasWorkshop && completedBuildings >= 8 && connectedBuildings >= 6 && stockedMaterials >= 256) return "GROWING_TOWN";
-  if (era === "GROWING_TOWN" && hasDepot && hasWorkshop && hasCivicBuilding && completedBuildings >= 16 && connectedBuildings >= 14 && stockedMaterials >= 512) return "MATURE_CITY";
+  const supplied = (amount: number) => suppliedByBridge || stockedMaterials >= amount;
+  if (era === "PIONEER_CAMP" && hasDepot && completedBuildings >= 3 && connectedBuildings >= 2 && supplied(64)) return "EARLY_VILLAGE";
+  if (era === "EARLY_VILLAGE" && hasDepot && hasWorkshop && completedBuildings >= 8 && connectedBuildings >= 6 && supplied(256)) return "GROWING_TOWN";
+  if (era === "GROWING_TOWN" && hasDepot && hasWorkshop && hasCivicBuilding && completedBuildings >= 16 && connectedBuildings >= 14 && supplied(512)) return "MATURE_CITY";
   return era;
 }
 

@@ -87,6 +87,27 @@ test("catalogue respects distance, feedback, repeated failure and invalid files"
   assert.equal(pick(300).reuse, undefined);
 });
 
+test("design reviews survive restart, reject commands and influence reuse independently of fidelity", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const town = new Evolution(db, "town");
+  town.found(charter);
+  const pick = () => town.select(200, 0, site, "HYBRID_DEPOT");
+  for (const id of ["depot", "house"]) {
+    town.start(pick(), id, id, 0, 0);
+    town.finish(true, 1, 0, true);
+  }
+  assert.equal(pick().reuse, "house");
+  const review = { schemaVersion: 1, score: 3, improve: "depth", setting: "lanterns" };
+  assert.throws(() => town.review("house", { ...review, command: "/op" }));
+  town.review("house", review);
+  assert.equal(pick().reuse, undefined);
+  const restarted = new Evolution(db, "town");
+  assert.equal(restarted.designAdvice()[0].improve, "depth");
+  assert.equal(restarted.reviewTarget()?.id, "depot");
+  assert.equal(new Evolution(db, "elsewhere").designAdvice().length, 0);
+});
+
 test("job rollbacks and failed confirmations leave the original project resumable", t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());

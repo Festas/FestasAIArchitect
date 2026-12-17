@@ -1,10 +1,17 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 import { ArchitecturalCharterSchema, type ArchitecturalCharter, type SettlementEra } from "@festas/shared";
 import { collision, validateState } from "./block-states.js";
 import {
   chooseCatalogueEntry, nextSettlementEra, type CatalogueCandidate, type SettlementMilestones, type SiteSurvey
 } from "./settlement.js";
+
+const critique = z.strictObject({
+  schemaVersion: z.literal(1), score: z.int().min(1).max(10),
+  improve: z.enum(["depth", "contrast", "silhouette", "rhythm", "variety"]),
+  setting: z.enum(["lanterns", "courtyard", "avenue"])
+});
 
 export interface Selection {
   era: SettlementEra;
@@ -75,6 +82,10 @@ export class Evolution {
         FOREIGN KEY(scope,id) REFERENCES blueprint_metrics(scope,id)
       );
       CREATE INDEX IF NOT EXISTS evolution_uses ON city_chronicle(scope,id);
+      CREATE TABLE IF NOT EXISTS design_reviews (
+        scope TEXT NOT NULL, id TEXT NOT NULL, reviewed_at INTEGER NOT NULL, verdict TEXT NOT NULL,
+        PRIMARY KEY(scope,id), FOREIGN KEY(scope,id) REFERENCES blueprint_metrics(scope,id)
+      );
       CREATE TABLE IF NOT EXISTS evolution_feedback (
         project INTEGER NOT NULL REFERENCES city_chronicle(project), player TEXT NOT NULL,
         PRIMARY KEY(project,player)
@@ -138,6 +149,29 @@ export class Evolution {
       `${milestones.completedBuildings} buildings, ${milestones.connectedBuildings} connected.${project}`;
   }
 
+  reviewTarget() {
+    const row = this.db.prepare(`SELECT m.id, purpose, variant, vision_score, positive_feedback
+      FROM blueprint_metrics m LEFT JOIN design_reviews USING(scope,id)
+      WHERE m.scope=? AND successful_builds>0 AND deprecated=0 AND (reviewed_at IS NULL OR reviewed_at<?)
+      ORDER BY reviewed_at, positive_feedback DESC, m.rowid DESC LIMIT 1`).get(this.scope, Date.now()-7*86_400_000);
+    if (row) return { id: String(row.id), purpose: String(row.purpose), variant: String(row.variant),
+      fidelity: Number(row.vision_score), likes: Number(row.positive_feedback) };
+  }
+
+  review(id: string, verdict: unknown) {
+    const checked = critique.parse(verdict);
+    this.db.prepare(`INSERT INTO design_reviews VALUES (?,?,?,?) ON CONFLICT(scope,id)
+      DO UPDATE SET reviewed_at=excluded.reviewed_at, verdict=excluded.verdict`)
+      .run(this.scope, id, Date.now(), JSON.stringify(checked));
+  }
+
+  designAdvice() {
+    return this.db.prepare(`SELECT variant, purpose, positive_feedback, verdict FROM design_reviews
+      JOIN blueprint_metrics USING(scope,id) WHERE scope=? AND deprecated=0 ORDER BY reviewed_at DESC LIMIT 4`)
+      .all(this.scope).map(row => ({ variant: String(row.variant), purpose: String(row.purpose),
+        likes: Number(row.positive_feedback), ...critique.parse(JSON.parse(String(row.verdict))) }));
+  }
+
   select(x: number, z: number, survey: SiteSurvey, mode: "HYBRID_DEPOT" | "AUTONOMOUS_SURVIVAL"): Selection {
     const state = this.state();
     if (!state) throw new Error("Settlement not founded");
@@ -163,13 +197,14 @@ export class Evolution {
     const entries = this.db.prepare(`
       SELECT id, era, district AS districtId, purpose, palette, deprecated, variant,
         successful_builds AS successfulBuilds, failed_builds AS failedBuilds,
-        vision_score AS visionScore, positive_feedback AS positiveFeedback,
+        vision_score AS visionScore, positive_feedback AS positiveFeedback, json_extract(verdict,'$.score') AS aesthetic,
         MIN((x-?)*(x-?)+(z-?)*(z-?)) AS distanceSquared
-      FROM blueprint_metrics JOIN city_chronicle USING(scope,id)
+      FROM blueprint_metrics JOIN city_chronicle USING(scope,id) LEFT JOIN design_reviews USING(scope,id)
       WHERE scope=? GROUP BY id
       ORDER BY MAX(project) DESC`).all(x, x, z, z, this.scope);
     const avoidVariants = new Set(entries
-      .filter(row => Number(row.distanceSquared) < 48 ** 2 || row.deprecated)
+      .filter(row => Number(row.distanceSquared) < 48 ** 2 || row.deprecated ||
+        (row.aesthetic != null && Number(row.aesthetic) < 6 && !row.positiveFeedback))
       .map(row => String(row.variant)));
     const currentPalette = JSON.stringify(palette);
     const candidates: CatalogueCandidate[] = entries.filter(row =>
@@ -206,7 +241,7 @@ export class Evolution {
     });
   }
 
-  finish(success: boolean, vision: number, stock: number, connected: boolean): void {
+  finish(success: boolean, vision: number, stock: number, connected: boolean, suppliedByBridge = false): void {
     this.atomic(() => {
       const state = this.state();
       if (!state?.active) return;
@@ -232,7 +267,7 @@ export class Evolution {
       milestones.hasWorkshop ||= active.purpose === "workshop";
       milestones.hasCivicBuilding ||= active.purpose === "civic";
       this.db.prepare("UPDATE settlement_state SET active=NULL,era=?,milestones=? WHERE scope=?")
-        .run(nextSettlementEra(era, milestones), JSON.stringify(milestones), this.scope);
+        .run(nextSettlementEra(era, milestones, suppliedByBridge), JSON.stringify(milestones), this.scope);
     });
   }
 

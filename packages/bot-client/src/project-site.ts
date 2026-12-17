@@ -74,7 +74,7 @@ export type SiteRejection = "footprint" | "slope" | "stair" | "entrance" | "stre
 /** Fit the plan at the best of several offsets. North/west streets are best-effort; the entrance path is required. */
 export function siteProject(land: CellSurvey, plan: GeneratedPlan, selection: Selection,
   charter: ArchitecturalCharter, mode: PhysicalProject["mode"], i: number, j: number,
-  why?: (reason: SiteRejection) => void): PhysicalProject | undefined {
+  why?: (reason: SiteRejection) => void, setting?: "lanterns" | "courtyard" | "avenue"): PhysicalProject | undefined {
   const reasons = new Map<SiteRejection, number>();
   const center = [Math.floor((CELL_SIZE - plan.width) / 2), Math.floor((CELL_SIZE - plan.depth) / 2)];
   const offsets: [number, number][] = [[0, 0]];
@@ -82,7 +82,7 @@ export function siteProject(land: CellSurvey, plan: GeneratedPlan, selection: Se
   for (const [dx, dz] of offsets) {
     const x0 = center[0] + dx, z0 = center[1] + dz;
     if (x0 < 2 || z0 < 2 || x0 + plan.width > CELL_SIZE || z0 + plan.depth > CELL_SIZE) continue;
-    const result = fit(land, plan, selection, charter, mode, i, j, x0, z0);
+    const result = fit(land, plan, selection, charter, mode, i, j, x0, z0, setting);
     if (typeof result !== "string") return result;
     reasons.set(result, (reasons.get(result) ?? 0) + 1);
   }
@@ -90,7 +90,8 @@ export function siteProject(land: CellSurvey, plan: GeneratedPlan, selection: Se
 }
 
 function fit(land: CellSurvey, plan: GeneratedPlan, selection: Selection, charter: ArchitecturalCharter,
-  mode: PhysicalProject["mode"], i: number, j: number, x0: number, z0: number): PhysicalProject | SiteRejection {
+  mode: PhysicalProject["mode"], i: number, j: number, x0: number, z0: number,
+  setting?: "lanterns" | "courtyard" | "avenue"): PhysicalProject | SiteRejection {
   const { road, light } = charter.eraPalettes[selection.era];
   const street = selection.palette.includes(road) ? road : selection.palette[0];
   const blocks: PhysicalProject["blocks"] = [];
@@ -138,7 +139,7 @@ function fit(land: CellSurvey, plan: GeneratedPlan, selection: Selection, charte
   // A permanent service stair reaches the low eave without pathfinder digging or pillaring.
   const eave = Math.max(...plan.blocks.filter(b => b.position[0] === 0 && b.position[2] === 0)
     .map(b => b.position[1]));
-  for (let k = 0; k < eave; k++) {
+  for (let k = 0; !setting && k < eave; k++) {
     const x = x0 - 1, z = z0 + k;
     const bottom = ground(x, z);
     const top = floor + eave - k - 1;
@@ -171,6 +172,19 @@ function fit(land: CellSurvey, plan: GeneratedPlan, selection: Selection, charte
   if (lamp !== undefined && clear(2, 2, lamp + 1, lamp + 3) && !occupied.has(String([land.originX + 2, lamp + 1, land.originZ + 2]))) {
     if (!roads.some(r => r[0] === land.originX + 2 && r[2] === land.originZ + 2)) fill(2, 2, lamp + 1, street);
     blocks.push({ position: [land.originX + 2, lamp + 2, land.originZ + 2], state: light });
+  }
+  if (setting) {
+    const used = new Set(blocks.map(b => `${b.position[0]},${b.position[2]}`));
+    for (let z = z0 - 1; z >= 2; z--) for (const side of [-1, 1]) {
+      const paving = setting === "courtyard" && z >= z0 - 3;
+      if (!paving && (z0 - 1 - z) % (setting === "avenue" ? 4 : CELL_SIZE)) continue;
+      const x = entrance + side, y = ground(x,z);
+      if (y === undefined || used.has(`${land.originX+x},${land.originZ+z}`) || !clear(x,z,y+1,y+3)) continue;
+      const path = ground(entrance,z);
+      if (path !== y || !fill(x,z,y+1,paving ? street : alternate ?? accent)) continue;
+      if (!paving || z === z0 - 3)
+        blocks.push({ position: [land.originX+x,y+2,land.originZ+z], state: light });
+    }
   }
   for (const { position } of blocks) if (!free(land.materialAt(...position))) return "occupied";
   return PhysicalProjectSchema.parse({ version: 1, id: randomUUID(), schematic: plan.id, purpose: selection.purpose,
