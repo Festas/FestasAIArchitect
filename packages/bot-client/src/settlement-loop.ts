@@ -167,7 +167,18 @@ export class SettlementLoop {
         const here = coords(bot.entity.position);
         if (this.bridgeBuild && !executor && this.reader.applyProjectBatch && !pending &&
             this.db.getArchitectMeta(this.key + "bridgeCursor") === "0") {
-          const candidates = [...stances(), ...walker.approachStances(job.origin)]
+          const positions = [...stances(), ...walker.approachStances(job.origin)];
+          const closest = job.blocks.filter(({position: [x,y,z]}) =>
+            bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name === "air")
+            .sort((a,b) => distance(a.position, here) - distance(b.position, here)).slice(0, 12);
+          for (const { position: [x,y,z] } of closest) {
+            for (const [dx,dz] of [[2,0],[-2,0],[0,2],[0,-2],[3,3],[-3,3],[3,-3],[-3,-3]]) {
+              const stance = [0,-1,1,-2,2,-3,3].map(dy => [x+dx,y+dy,z+dz] as Position)
+                .map(point => walker.roadStance(point)).find(point => point !== undefined);
+              if (stance && !positions.some(point => String(point) === String(stance))) positions.push(stance);
+            }
+          }
+          const candidates = positions
             .filter(point => distance(point, here) >= 2)
             .map(point => ({ point, count: nearbyBatch(bot, job.blocks, 0,
               p.offset(point[0] + .5 - p.x, point[1] - p.y, point[2] + .5 - p.z)).length }))
@@ -175,9 +186,15 @@ export class SettlementLoop {
             .sort((a,b) => b.count - a.count || distance(a.point, here) - distance(b.point, here));
           if (candidates.length) {
             const attempt = this.advance("bridgeTravel");
-            if (attempt % 2 === 0 && await approach(candidates[Math.floor(attempt / 2) % candidates.length].point)) {
-              return "pending";
+            if (attempt % 2 === 0) {
+              const point = candidates[Math.floor(attempt / 2) % candidates.length].point;
+              const arrived = await approach(point) || (distance(point, here) > 8 && await approach(point, false, true));
+              if (arrived) return "bridge-approach-arrived";
+              console.info("Architect step bridge-approach-unavailable");
             }
+          } else if (distance(here, job.origin) > 12 && this.advance("bridgeTravel") % 2 === 0 &&
+              await approach(job.origin, false, true)) {
+            return "bridge-approach-arrived";
           }
         }
         const trailKey = this.key + "returnTrail";
