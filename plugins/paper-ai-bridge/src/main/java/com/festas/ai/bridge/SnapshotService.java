@@ -32,6 +32,7 @@ final class SnapshotService {
 
     JsonObject handle(JsonObject request, BuildService builds) throws Exception {
         String operation = requiredString(request, "operation");
+        if (operation.equals("say") || operation.equals("whisper")) return chat(operation, request);
         switch (operation) {
             case "assist" -> requireKeys(request, "schemaVersion", "requestId", "deadline", "operation", "bounds", "material");
             case "inscribe" -> requireKeys(request, "schemaVersion", "requestId", "deadline", "operation", "bounds", "material", "lines");
@@ -440,6 +441,63 @@ final class SnapshotService {
             if (neighbor != null) maximum = Math.max(maximum, Math.abs(current - neighbor));
         }
         return maximum;
+    }
+
+    private static final java.util.regex.Pattern CHAT_TEXT =
+            java.util.regex.Pattern.compile("[\\p{L}\\p{N} .,:;!?()'\u2019\"\u201e\u201c\u2013-]{1,240}");
+    private static final java.util.regex.Pattern PLAYER_NAME = java.util.regex.Pattern.compile("[A-Za-z0-9_]{3,16}");
+    private long nextChatAt;
+
+    static boolean safeChat(String text) {
+        return text != null && !text.isBlank() && !text.startsWith("/") && CHAT_TEXT.matcher(text).matches();
+    }
+
+    /**
+     * Speaks as the bot through Paper's server-side chat, which needs no client chat signature.
+     * Plain sentences only: never commands, colour codes or links; at most one message every 1.5 seconds.
+     */
+    private JsonObject chat(String operation, JsonObject request) throws Exception {
+        if (operation.equals("say")) requireKeys(request, "schemaVersion", "requestId", "deadline", "operation", "message");
+        else requireKeys(request, "schemaVersion", "requestId", "deadline", "operation", "message", "to");
+        String message = requiredString(request, "message");
+        String to = operation.equals("whisper") ? requiredString(request, "to") : null;
+        if (!safeChat(message) || (to != null && !PLAYER_NAME.matcher(to).matches())) {
+            throw new SnapshotException("BOUNDS", "Invalid chat message");
+        }
+        Instant deadline = Instant.parse(requiredString(request, "deadline"));
+        long until = Math.min(deadline.toEpochMilli(), System.currentTimeMillis() + config.requestTimeoutMs());
+        var future = Bukkit.getScheduler().callSyncMethod(plugin, () -> {
+            long now = System.currentTimeMillis();
+            if (now < nextChatAt) throw new SnapshotException("LIMIT", "Chat rate limit");
+            World world = Bukkit.getWorld(config.world());
+            org.bukkit.entity.Player bot = world == null ? null : LiveProtection.bot(world, config);
+            if (bot == null) throw new SnapshotException("CLAIMS_UNKNOWN", "Physical actions unavailable");
+            if (to == null) {
+                bot.chat(message);
+            } else {
+                org.bukkit.entity.Player target = Bukkit.getPlayerExact(to);
+                if (target == null) throw new SnapshotException("BOUNDS", "Chat target offline");
+                target.sendMessage(net.kyori.adventure.text.Component.text(bot.getName() + " flüstert dir zu: " + message,
+                        net.kyori.adventure.text.format.NamedTextColor.GRAY));
+            }
+            nextChatAt = now + 1_500;
+            int[] at = {bot.getLocation().getBlockX(), bot.getLocation().getBlockY(), bot.getLocation().getBlockZ()};
+            return at;
+        });
+        int[] at;
+        try {
+            at = future.get(Math.max(1, until - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.ExecutionException exception) {
+            if (exception.getCause() instanceof SnapshotException denied) throw denied;
+            throw new SnapshotException("INTERNAL", "Chat failed");
+        } catch (java.util.concurrent.TimeoutException exception) {
+            throw new SnapshotException("TIMEOUT", "Chat timed out");
+        } finally {
+            future.cancel(false);
+        }
+        JsonObject output = baseSnapshot(config.world(), at, at, UUID.randomUUID().toString(), "chat");
+        output.add("columns", new JsonArray());
+        return output;
     }
 
     private static JsonObject baseSnapshot(String world, int[] min, int[] max, String id, String claimRevision) {

@@ -40,13 +40,25 @@ const snapshotRequest = z.object({
   bounds: SnapshotBoundsSchema
 }).strict();
 
+/** Plain sentences spoken by the bot through Paper's server-side chat; never commands, codes or links. */
+export const BOT_CHAT_TEXT = /^(?!\/)[\p{L}\p{N} .,:;!?()'’"„“–-]{1,240}$/u;
+const chatRequest = z.object({
+  schemaVersion: z.literal(1),
+  requestId: uuid,
+  deadline: timestamp,
+  operation: z.literal("say"),
+  message: z.string().regex(BOT_CHAT_TEXT).refine(text => text.trim().length > 0, "Blank chat")
+}).strict();
+
 export const BridgeRequestSchema = z.discriminatedUnion("operation", [
+  chatRequest,
+  chatRequest.extend({ operation: z.literal("whisper"), to: z.string().regex(/^[A-Za-z0-9_]{3,16}$/) }),
   snapshotRequest,
   snapshotRequest.extend({ operation: z.literal("assist"),
     material: z.string().regex(/^minecraft:([a-z_]+_(log|planks)|cobblestone|torch|lantern)$/) }),
   snapshotRequest.extend({ operation: z.literal("inscribe"), material: z.literal("minecraft:oak_sign"),
     lines: z.array(z.string().regex(/^[A-Za-z0-9ÄÖÜäöüß .,:!?'()_-]{0,15}$/)).length(4) })
-]).refine(r => ["terrain","volume","claims"].includes(r.operation) ||
+]).refine(r => !("bounds" in r) || ["terrain","volume","claims"].includes(r.operation) ||
   r.bounds.min.every((v,i) => v === r.bounds.max[i]), "Expected a single position");
 
 export const BridgeErrorSchema = z.object({
@@ -182,6 +194,7 @@ export function validateBridgeRequest(
   limits: { maxBlocks: number; maxChunks: number }
 ): BridgeRequest {
   const request = BridgeRequestSchema.parse(input);
+  if (!("bounds" in request)) return request;
   if (!isWithinSettlementBounds(request.bounds, settlement)) {
     throw new BridgeRequestError("BOUNDS", "Requested bounds are outside the configured settlement zone");
   }
