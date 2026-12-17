@@ -18,7 +18,7 @@ type Result = "pending" | "completed" | "blocked";
 type Tree = { root: Position; species: string; height: number; planted: boolean };
 type Attempt = { key: string; since: number; turns: number; failures: number; unreachable: number };
 type Watch = { job: string; skipped: string[]; attempt?: Attempt; materialRetry?: Record<string, number> };
-type Quarry = { parcel: SnapshotBounds; cursor: number; digging?: string };
+type Quarry = { parcel: SnapshotBounds; cursor: number; entrance?: number; digging?: string };
 type Resources = {
   bounds: SnapshotBounds;
   grove: Tree[];
@@ -78,8 +78,8 @@ function read(db: BotDatabase, raw = db.getArchitectMeta(KEY)): Resources | unde
     check(inside(p, bounds) && inside(exit, bounds) && sides.some(s => String(add(p,s)) === String(exit)) &&
       Number.isSafeInteger(s.scaffold.retryAt) && s.scaffold.retryAt >= 0);
   }
-  for (const { parcel, cursor, digging } of s.quarries) {
-    check(Number.isInteger(cursor) && cursor >= 0 && cursor <= planQuarryTerraces(parcel, bounds).length);
+  for (const { parcel, cursor, entrance, digging } of s.quarries) {
+    check(Number.isInteger(cursor) && cursor >= 0 && cursor <= planQuarryTerraces(parcel, bounds, entrance).length);
     check(digging === undefined || mineable.has(digging));
   }
   for (const p of [s.crafting_table, s.furnace, s.chest]) if (p !== undefined) check(inside(p, bounds));
@@ -586,7 +586,7 @@ export class SurvivalQueue extends SurvivalActions {
             top && (top.name === "air" || plants.has(top.name) &&
               (!top.name.endsWith("_leaves") || top.getProperties().persistent === false));
         });
-        if (valid && sides.every(s => mineable.has(this.name(add(surface[0], s)) ?? ""))) yield parcel;
+        if (valid) yield parcel;
       }
     }
   }
@@ -598,29 +598,35 @@ export class SurvivalQueue extends SurvivalActions {
     const quarries = this.state.quarries;
     let quarry = quarries.at(-1);
     this.phase = "quarry-survey";
-    if (!quarry || quarry.cursor === planQuarryTerraces(quarry.parcel, this.bounds).length) {
+    if (!quarry || quarry.cursor === planQuarryTerraces(quarry.parcel, this.bounds, quarry.entrance).length) {
       check(quarries.length < 8);
-      const candidates: SnapshotBounds[] = [];
+      const candidates: { parcel: SnapshotBounds; first: Position; entrance: number }[] = [];
+      let parcels = 0;
       for (const parcel of this.quarrySites()) {
-        candidates.push(parcel);
-        if (candidates.length === 8) break;
+        for (const entrance of [0, 1, 2, 3]) {
+          const first = planQuarryTerraces(parcel, this.bounds, entrance)[0];
+          if (sides.every(s => mineable.has(this.name(add(first, s)) ?? ""))) candidates.push({ parcel, first, entrance });
+        }
+        if (++parcels === 8) break;
       }
       check(candidates.length);
+      const position = this.bot.entity.position;
+      const distance = ({first}: typeof candidates[number]) => this.vector(first).offset(.5,.5,.5).distanceTo(position);
+      candidates.sort((a,b) => distance(a) - distance(b));
       const candidate = this.state.quarryCandidate ?? 0;
-      const parcel = candidates[candidate % candidates.length];
+      const { parcel, first, entrance } = candidates[candidate % candidates.length];
       this.state.quarryCandidate = (candidate + 1) % candidates.length;
       this.save();
       this.phase = "quarry-access";
-      const first = planQuarryTerraces(parcel, this.bounds)[0];
       const block = await this.reach(first, first, "dig");
       check(mineable.has(block.name));
-      quarry = { parcel, cursor: 0 };
+      quarry = { parcel, cursor: 0, entrance };
       quarries.push(quarry);
       this.save();
     }
     check(quarry);
     this.phase = "quarry-parcel";
-    const path = planQuarryTerraces(quarry.parcel, this.bounds);
+    const path = planQuarryTerraces(quarry.parcel, this.bounds, quarry.entrance);
     const { min, max } = quarry.parcel;
     const radius = Math.max(max[0] - min[0], max[2] - min[2]) / 2;
     check(this.available([(min[0] + max[0]) / 2, max[1], (min[2] + max[2]) / 2], radius, true));

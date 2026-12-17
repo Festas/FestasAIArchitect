@@ -136,6 +136,7 @@ abgleichen. Optional begrenzt `AI_SETTLEMENT_BOUNDS` (JSON mit `world`, `minX`, 
    Auf unebenem Gelände sucht der Bot bei fehlender 15×15-Parzelle auch nach 7×7- und 5×5-Terrassen. Tragfähiger Untergrund, Grundstücksschutz und die einzelnen Abbauprüfungen bleiben verpflichtend.
    Neue Steinbruchparzellen werden erst nach einem erfolgreichen Zugangstest reserviert. Begonnene Terrassen bleiben gespeichert.
    Scheitert der Zugang vor dem ersten Abbau und ist der Zielblock unverändert, kann der Bot die unbenutzte Parzelle freigeben. Sie wird für fünf Minuten nicht erneut ausgewählt (`architect_quarry_released`).
+   Neue Terrassen können von jeder geeigneten Ecke aus begonnen werden. Die gewählte Richtung wird zusammen mit dem Abbaufortschritt gespeichert.
    Bereits gehaltene Werkzeuge und passende Hotbar-Exemplare haben Vorrang. Statuszähler unterscheiden Ausrüstungsfehler, abgelaufene Interaktionen und nicht mehr aktive Ausführungsfenster.
    Ein laufender physischer Schritt kann seine SQLite-Ausführungssperre bis zu einem festen Höchstfenster von 120 Sekunden verlängern (`architect_physical_lease_renewed`). Ein abgelaufener Lease oder ein Verbindungswechsel beendet die Berechtigung weiterhin.
    `architect_physical_craft-*` unterscheidet Zugang, Rezept, Interaktion und bestätigte Ausgabe. Die gespeicherten Ressourcen-Zähler und Werkbank-/Lager-Flags kommen schreibgeschützt aus SQLite und enthalten keine Koordinaten.
