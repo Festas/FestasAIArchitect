@@ -21,3 +21,12 @@ test("quarry rejects depths without room for retreat and walks contiguous rows",
     if (previous?.[1] === y) assert.equal(Math.abs(x - previous[0]) + Math.abs(z - previous[2]), 1);
   }
 });
+
+test("mirrored approaches start on the selected side without changing the excavated volume", () => {
+  const parcel: SnapshotBounds = { world: "world", min: [0,60,0], max: [6,63,8] };
+  const original = planQuarryTerraces(parcel, parcel);
+  const mirrored = planQuarryTerraces(parcel, parcel, 3);
+  assert.deepEqual(original[0], [1,63,1]);
+  assert.deepEqual(mirrored[0], [5,63,7]);
+  assert.deepEqual(new Set(mirrored.map(String)), new Set(original.map(String)));
+});

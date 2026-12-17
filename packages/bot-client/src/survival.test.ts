@@ -719,7 +719,8 @@ test("quarry checks the floor and neighbours before disturbing a terrace and per
 });
 
 test("the quarry survey uses a compact terraced parcel when the terrain has no wide flat footprint", async () => {
-  const { bot, db, queue, actions } = setup();
+  const { bot, db, queue, actions, pos } = setup();
+  Object.assign(bot.entity, { position: pos(2.5,65,.5) });
   const dug = new Set<string>();
   const key = ({x,y,z}: {x: number; y: number; z: number}) => `${x},${y},${z}`;
   Object.assign(bot, {
