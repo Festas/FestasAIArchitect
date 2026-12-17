@@ -42,7 +42,8 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
       maxInputTokens: 7_200, maxInputBytes: 6_000, maxOutputTokens: 1_500, maxResponseBytes: 8_192, maxTimeoutMs: 15_000
     }
   });
-  const gateway = budget(primary);
+  const recovery = "studio:planner-recovery";
+  const alternate = "gemini-3.1-flash-lite";
   const available = (key: string) => Number(db.getArchitectMeta(key) ?? 0) <= Date.now();
   return {
     ready: () => [quotaKey, nextKey].every(available),
@@ -54,7 +55,7 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
       const models = ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite"].filter(m => m !== primary);
       const last = db.getArchitectMeta("studio:last");
       const model = [...models.filter(m => m !== last), ...models.filter(m => m === last), primary]
-        .find(m => available(`studio:after:${m}`));
+        .find(m => available(`studio:after:${m}`) && !(m === alternate && db.getArchitectMeta(recovery) === "1"));
       if (!model) return;
       db.setArchitectMeta("studio:last", model);
       const key = `studio:after:${model}`;
@@ -77,8 +78,21 @@ Score 1..10. improve: depth|contrast|silhouette|rhythm|variety. setting: courtya
     },
     async call(request: LLMTextRequest) {
       const now = Date.now();
-      if (!db.reserveCharterSurvey(nextKey, now, now + intervalMs)) throw new Error("Planner interval active");
-      return gateway.call({ ...request, model: primary, responseFormat: "json" });
+      if (!available(quotaKey) || !db.reserveCharterSurvey(nextKey, now, now + intervalMs))
+        throw new Error("Planner interval active");
+      const model = db.getArchitectMeta(recovery) === "1" && primary !== alternate &&
+        available(`studio:after:${alternate}`) ? alternate : primary;
+      if (model === alternate) db.setArchitectMeta(`studio:after:${model}`, String(now + intervalMs));
+      try {
+        const response = await budget(model).call({ ...request, model, responseFormat: "json" });
+        db.setArchitectMeta(recovery, "0");
+        return response;
+      } catch (error) {
+        if (error instanceof Error && error.message === "Gateway call failed") {
+          db.setArchitectMeta(recovery, model === primary ? "1" : "0");
+        }
+        throw error;
+      }
     }
   };
 }

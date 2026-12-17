@@ -39,6 +39,28 @@ test("design critics share the budget, rotate across restarts and cannot retry t
   assert.equal(models.length, 3);
 });
 
+test("a failed plan switches model only in the next slot and restores primary after recovery", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const models: string[] = [];
+  const config = { geminiModel: "gemini-2.5-flash", priceTableVersion: "v1",
+    inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 250000, dailyTokenBudget: 200000 };
+  const interval = 1_200_000;
+  const studio = () => plannerProvider(config, db, { async generateText(req) {
+    models.push(req.model);
+    if (models.length === 1) throw new Error("timeout");
+    return { text: "{}", inputTokens: 100, outputTokens: 2 };
+  } }, interval);
+  await assert.rejects(studio().call(request), /Gateway call failed/);
+  await assert.rejects(studio().call(request), /interval/);
+  t.mock.timers.tick(interval);
+  await studio().call(request);
+  t.mock.timers.tick(interval);
+  await studio().call(request);
+  assert.deepEqual(models, ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]);
+});
+
 test("Gemini charges reasoning and total usage and rejects inconsistent usage", async () => {
   const original = globalThis.fetch;
   try {
