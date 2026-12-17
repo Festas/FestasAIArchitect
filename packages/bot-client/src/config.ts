@@ -90,8 +90,8 @@ export function loadArchitectConfig(env: NodeJS.ProcessEnv): ArchitectConfig | u
   if (limits.world !== world || limits.minY < -64 || limits.maxY > 319 ||
       limits.minX < zone.minX || limits.maxX > zone.maxX || limits.minZ < zone.minZ || limits.maxZ > zone.maxZ)
     throw new Error("AI_SETTLEMENT_BOUNDS must be inside the architect zone");
-  const plannerMinutes = positiveInteger(env.PLANNER_INTERVAL_MINUTES, "PLANNER_INTERVAL_MINUTES", 20);
-  if (plannerMinutes < 20 || plannerMinutes > 1_440) throw new Error("PLANNER_INTERVAL_MINUTES must be between 20 and 1440");
+  const plannerMinutes = positiveInteger(env.PLANNER_INTERVAL_MINUTES, "PLANNER_INTERVAL_MINUTES", 6);
+  if (plannerMinutes < 5 || plannerMinutes > 1_440) throw new Error("PLANNER_INTERVAL_MINUTES must be between 5 and 1440");
   return {
     redisHost: required(env.ARCHITECT_REDIS_HOST, "ARCHITECT_REDIS_HOST"),
     redisPort: positiveInteger(env.ARCHITECT_REDIS_PORT, "ARCHITECT_REDIS_PORT", 6380),

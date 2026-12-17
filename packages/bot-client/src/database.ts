@@ -556,6 +556,10 @@ export class BotDatabase {
     `).run(cell.i, cell.j, cell.state, cell.kind, cell.label, cell.attempts, cell.jobId, cell.updatedAt);
   }
 
+  deleteArchitectCell(i: number, j: number): void {
+    this.db.prepare("DELETE FROM architect_cells WHERE i = ? AND j = ?").run(i, j);
+  }
+
   listArchitectCells(): ArchitectCellRow[] {
     return (this.db.prepare("SELECT * FROM architect_cells").all() as unknown as RawArchitectCell[]).map(toArchitectCell);
   }

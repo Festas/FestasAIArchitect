@@ -69,6 +69,9 @@ build:
     - minecraft:gravel
   # Allows minecraft:air targets, but only over replaceable terrain.
   allow-clearing: false
+  # Lets the architect overwrite (or, with allow-clearing, demolish) blocks the bridge itself placed earlier,
+  # tracked in ownership/<world>.bin. Only allowed-materials, never block entities; claims stay enforced.
+  replace-own-builds: false
 claimProtection:
   required: false
   bot-uuid: "a5261064-fa26-49b7-8059-e483c6378c23"

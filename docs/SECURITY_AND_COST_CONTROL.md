@@ -30,8 +30,9 @@ Exponential Backoff mit Jitter und Obergrenze für Reconnects; Bounded Queues, D
 
 ## Harte Kosten- und Ratenlimits
 
-Gründung und Rezeptentwurf reservieren gemeinsam über SQLite mindestens 20 Minuten Abstand
-(`PLANNER_INTERVAL_MINUTES`). Bei HTTP 429 wird ein bekannter `PerDay`-Quota-Identifier als
+Gründung, Stadtplan, Stadtrundgang und Rezeptentwurf reservieren gemeinsam über SQLite einen Mindestabstand
+(`PLANNER_INTERVAL_MINUTES`, Standard 6, mindestens 5 Minuten; höchstens 288 Free-Tier-Aufrufe pro Tag, weit unter dem
+Flash-Lite-Tageslimit). Ein von älteren Releases gesetzter Wert 20 wird beim Deploy auf den neuen Standard migriert. Bei HTTP 429 wird ein bekannter `PerDay`-Quota-Identifier als
 Tageslimit behandelt (24 Stunden Pause); andere 429 respektieren `Retry-After` und den konfigurierten
 Mindestabstand. Provider-Fehlerdetails werden nicht geloggt. Die Provider-Sperre gilt auch für Chat.
 Bestehende Deployments mit `gemini-2.5-flash` verwenden den gleich bepreisten Text-Nachfolger
