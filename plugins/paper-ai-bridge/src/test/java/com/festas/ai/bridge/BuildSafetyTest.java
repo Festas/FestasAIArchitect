@@ -20,6 +20,15 @@ public final class BuildSafetyTest {
         blockEntriesNeedNoSchemaVersion();
         ownBuildsAreReplaceableOnlyWhenOwnedAndAllowlisted();
         botChatIsPlainTextOnly();
+        furnitureWorkstationsButNoRedstone();
+    }
+
+    private static void furnitureWorkstationsButNoRedstone() {
+        check(BuildService.isSafeSimpleTile("minecraft:crafting_table"), "crafting table is furniture");
+        check(BuildService.isSafeSimpleTile("minecraft:anvil"), "anvil is furniture");
+        check(!BuildService.isSafeSimpleTile("minecraft:oak_pressure_plate"), "pressure plates stay denied");
+        check(!BuildService.isSafeSimpleTile("minecraft:lever"), "levers stay denied");
+        check(!BuildService.isSafeSimpleTile("minecraft:composter"), "composter stays denied");
     }
 
     private static void botChatIsPlainTextOnly() {
