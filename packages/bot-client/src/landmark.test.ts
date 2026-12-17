@@ -5,7 +5,7 @@ import { fallbackCastle, generateCastle } from "@festas/city-planner";
 import { PhysicalProjectSchema, type Position } from "@festas/shared";
 import { MODEL_POOL, takeModelSlot } from "./architect-provider.js";
 import { BotDatabase, type ArchitectCellRow } from "./database.js";
-import { landmarkJob, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
+import { decodeSite, encodeSite, landmarkJob, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
 import { nearbyBatch } from "./project-batch.js";
 
 const cell = (i: number, j: number, state: ArchitectCellRow["state"] = "built"): ArchitectCellRow =>
@@ -54,12 +54,19 @@ test("parcel survey levels gentle terrain, clears trees and refuses player build
 
 test("landmark phases are valid physical jobs: platform first, then the castle in world coordinates", () => {
   const recipe = fallbackCastle(4, "Burg Tal", "plains");
-  const site = [{ position: [10, 64, 10] as Position, state: "minecraft:air" }];
-  const state = landmarkState(recipe, 90, 0, 0, [100, 64, 200], site);
-  const first = PhysicalProjectSchema.parse(landmarkJob(state, "AUTONOMOUS_SURVIVAL", "Tal"));
-  assert.deepEqual(first.blocks, site);
-  assert.equal(first.landmark?.phases, 1 + generateCastle(recipe, 90).phases.length);
-  const walls = PhysicalProjectSchema.parse(landmarkJob({ ...state, phase: 1 }, "AUTONOMOUS_SURVIVAL", "Tal"));
+  const origin: Position = [100, 64, 200];
+  const site = Array.from({ length: 5000 }, (_, n) => ({ position: [100 + n % 59, 60 + n % 17, 200 + Math.floor(n / 59)] as Position,
+    state: ["minecraft:air", "minecraft:dirt", "minecraft:grass_block[snowy=false]"][n % 3] }));
+  const chunks = encodeSite(site, origin);
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks.every(chunk => chunk.length < 65_536), "fits the architect_meta value limit");
+  assert.deepEqual(chunks.flatMap(chunk => decodeSite(chunk, origin)), site);
+  const state = landmarkState(recipe, 90, 0, 0, origin, chunks.length);
+  assert.ok(JSON.stringify(state).length < 65_536);
+  const first = PhysicalProjectSchema.parse(landmarkJob(state, "AUTONOMOUS_SURVIVAL", "Tal", decodeSite(chunks[0], origin)));
+  assert.equal(first.blocks.length, 3_800);
+  assert.equal(first.landmark?.phases, 2 + generateCastle(recipe, 90).phases.length);
+  const walls = PhysicalProjectSchema.parse(landmarkJob({ ...state, phase: 2 }, "AUTONOMOUS_SURVIVAL", "Tal"));
   assert.ok(walls.blocks.every(b => b.position[0] >= 100 && b.position[1] >= 64 && b.position[2] >= 200));
   assert.ok(walls.blocks.some(b => b.state.includes("[")));
 });
