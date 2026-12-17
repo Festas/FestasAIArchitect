@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateState } from "./block-states.js";
 import { CastleRecipeSchema, fallbackCastle, generateCastle, normalizeCastle, synthesizeCastle } from "./castle.js";
+import { INTERIOR_MATERIALS } from "./index.js";
+import { supported } from "./interior.js";
 
 const FACES = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 
@@ -34,7 +36,8 @@ test("rotation turns the footprint and block facings", () => {
   const north = generateCastle(recipe, 0), east = generateCastle(recipe, 90);
   assert.equal(east.blocks.length, north.blocks.length);
   assert.deepEqual([east.width, east.depth], [north.depth, north.width]);
-  const banners = (plan: typeof north) => plan.blocks.filter(b => b.state.includes("wall_banner")).map(b => b.state);
+  const banners = (plan: typeof north) => plan.phases.filter(p => p.name !== "interior").flatMap(p => p.blocks)
+    .filter(b => b.state.includes("wall_banner")).map(b => b.state);
   assert.ok(banners(north).every(s => s.includes("facing=south")));
   assert.ok(banners(east).every(s => s.includes("facing=west")));
 });
@@ -55,4 +58,33 @@ test("model output only selects bounded parameters", async () => {
   await assert.rejects(synthesizeCastle({ settlement: "Tal", climate: "", identity: "", materials: [], lessons: [], principles: [], previous: [] },
     "m", async () => ({ text: JSON.stringify({ ...valid, command: "/op" }) })));
   assert.throws(() => CastleRecipeSchema.parse({ ...valid, palette: "minecraft:tnt" }));
+});
+
+test("the keep is furnished: throne hall, banquet tables, chandeliers, library and armory", () => {
+  for (const seed of [1, 7, 21, 44, 90]) {
+    const plan = generateCastle(fallbackCastle(seed, "Burg", "minecraft:plains"));
+    const all = new Map(plan.blocks.map(b => [String(b.position), b.state]));
+    const keep = new Set(plan.phases.filter(p => p.name === "keep").flatMap(p => p.blocks.map(b => `${b.position[0]},${b.position[2]}`)));
+    const interior = plan.phases.filter(p => p.name === "interior").flatMap(p => p.blocks);
+    for (const b of interior) {
+      validateState(b.state);
+      assert.ok(INTERIOR_MATERIALS.includes(b.state.split("[")[0]), b.state);
+      assert.ok(supported(b, all), `supported ${b.state} at ${b.position}`);
+      assert.ok(keep.has(`${b.position[0]},${b.position[2]}`), "inside the keep");
+    }
+    for (const pattern of [/_stairs\[facing=north/, /chain/, /lantern\[hanging=true/, /bookshelf/, /anvil/, /_wall_banner/, /red_carpet/, /candle/]) {
+      assert.ok(interior.some(b => pattern.test(b.state)), `${seed}: ${pattern}`);
+    }
+    const ladders = interior.filter(b => b.state.includes("ladder")).length;
+    assert.ok(ladders >= 5 * (plan.recipe.keep.floors - 1), "a ladder links the floors");
+    const door = plan.phases.find(p => p.name === "keep")!.blocks.find(b => /_door\[.*half=lower/.test(b.state))!;
+    const [dx, , dz] = door.position;
+    assert.ok(!all.has(String([dx, 2, dz - 2])) && (all.get(String([dx, 1, dz - 2])) ?? "carpet").includes("carpet"), "entrance clear");
+    // Hanging fixtures follow their supports within the phase.
+    const order = new Map(interior.map((b, i) => [String(b.position), i]));
+    for (const b of interior.filter(b => /chain|hanging=true/.test(b.state))) {
+      const above = String([b.position[0], b.position[1] + 1, b.position[2]]);
+      assert.ok(!order.has(above) || order.get(above)! < order.get(String(b.position))!);
+    }
+  }
 });

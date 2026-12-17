@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateState } from "./block-states.js";
 import { fallbackHouse, generateHouse, HOUSE_PLOT, mutateHouse, normalizeHouse, synthesizeHouse } from "./house.js";
+import { INTERIOR_MATERIALS } from "./index.js";
+import { supported } from "./interior.js";
 
 const FACES = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 
@@ -44,4 +46,38 @@ test("evolution mutates one to three traits of a rated parent and stays buildabl
     for (const block of generateHouse(child, 0, "residence").blocks) validateState(block.state);
   }
   assert.ok(varied >= 25, "children differ from their parent");
+});
+
+test("interiors furnish every storey by purpose without blocking doors, windows or ladders", () => {
+  const signature: Record<string, RegExp> = { residence: /smooth_stone|white_wool/, workshop: /crafting_table|smithing_table|anvil|loom/,
+    civic: /cauldron/, warehouse: /hay_block|_wool/ };
+  for (const purpose of Object.keys(signature)) for (let seed = 1; seed <= 10; seed++) {
+    const plan = generateHouse(fallbackHouse(seed, purpose, "minecraft:plains"), 0, purpose);
+    const r = plan.recipe, cx = (HOUSE_PLOT - 1) / 2, x0 = cx - (r.width - 1) / 2, x1 = cx + (r.width - 1) / 2;
+    const zf = HOUSE_PLOT - 6, zb = zf - r.depth + 1;
+    const all = new Map(plan.blocks.map(b => [String(b.position), b.state]));
+    const interior = plan.phases.filter(p => p.name === "interior").flatMap(p => p.blocks);
+    assert.equal(plan.phases.at(-1)?.name, "interior", "interior is the last phase");
+    assert.ok(interior.length >= 30, `${purpose} ${seed}: furnished`);
+    assert.ok(plan.blocks.every(({ position: [x, , z] }) => x >= 0 && z >= 0 && x < HOUSE_PLOT && z < HOUSE_PLOT), "inside the plot");
+    for (const b of interior) {
+      const [x, y, z] = b.position;
+      validateState(b.state);
+      assert.ok(INTERIOR_MATERIALS.includes(b.state.split("[")[0]), b.state);
+      assert.ok(x > x0 && x < x1 && z >= zb - 1 && z <= zf && y > 0 && y < 4 * r.floors, `inside the walls ${b.position}`);
+      assert.ok(supported(b, all), `supported ${b.state} at ${b.position}`);
+      if (!b.state.includes("_carpet") && !b.state.includes("ladder")) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        assert.ok(!all.get(String([x + dx, y, z + dz]))?.includes("glass_pane"), `window kept clear at ${b.position}`);
+      }
+    }
+    for (const z of [zf - 1, zf - 2]) {
+      assert.ok(!all.has(String([cx, 2, z])) && (all.get(String([cx, 1, z])) ?? "carpet").includes("carpet"), "entrance clear");
+    }
+    assert.equal(interior.filter(b => b.state.includes("ladder")).length, 4 * (r.floors - 1), "a ladder reaches every storey");
+    assert.ok(interior.some(b => signature[purpose].test(b.state)), `${purpose} program`);
+    assert.ok(interior.some(b => /candle|potted_|lantern/.test(b.state)) && interior.some(b => b.state.includes("_carpet")));
+  }
+  const turned = generateHouse(fallbackHouse(3, "residence", "plains"), 90, "residence");
+  const keys = new Map(turned.blocks.map(b => [String(b.position), b.state]));
+  assert.ok(turned.phases.filter(p => p.name === "interior").flatMap(p => p.blocks).every(b => supported(b, keys)));
 });
