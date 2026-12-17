@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { SettlementEraSchema } from "@festas/shared";
 import { quotaLimited } from "./architect-provider.js";
-import type { CityArchitect } from "./architect-loop.js";
+import { SnapshotUnavailable, type CityArchitect } from "./architect-loop.js";
 import { ProviderQuotaError } from "./llm-http.js";
 import { designViewKey, SettlementLoop } from "./settlement-loop.js";
 import { actionAllowed } from "./project-site.js";
@@ -863,4 +863,30 @@ test("an unreachable intact first quarry block releases its reservation but a st
     assert.deepEqual(state.quarryCooldowns?.[0]?.corner, cursor === 0 ? parcel.min : undefined);
     assert.deepEqual(actions, []);
   }
+});
+
+test("a bot standing beside its own sign steps aside instead of stalling on an unauthorised spot", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const { bot } = setup();
+  const ops: string[] = [];
+  const reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite" | "applyProjectBatch"> = {
+    async surveyFoundingSite() { throw new Error("unexpected planning"); },
+    async applyProjectBatch() { throw new Error("unexpected write"); },
+    async snapshot(op, min, max, schema) {
+      ops.push(op);
+      if (op === "frontier") throw new SnapshotUnavailable("CLAIMS_UNKNOWN", "point-not-authorized");
+      return schema.parse({ schemaVersion: 1, snapshotId: crypto.randomUUID(), claimRevision: "a",
+        bounds: { world: "world", min, max }, capturedAt: new Date().toISOString(),
+        columns: [{ x: min[0], z: min[2], biome: "minecraft:plains", surfaceY: min[1], waterY: null, slope: 0, claim: "allowed" }] });
+    }
+  };
+  const loop = new SettlementLoop(db, reader, {
+    world: "world", zone: { minX: -50, maxX: 50, minZ: -50, maxZ: 50 }, minY: 50, maxY: 100,
+    maxRadiusCells: 2, intervalMs: 0, plannerIntervalMs: 1200000, resourceMode: "HYBRID_DEPOT",
+    bridgeBuild: true, frontier: true, redisHost: "", redisPort: 0, redisUsername: "", redisPassword: ""
+  }, ":memory:", "model", { ready: () => false, async call() { throw new Error("unexpected planning"); } });
+  assert.equal(await loop.step(bot, () => true), "bridge-stepped-aside");
+  assert.deepEqual(ops, ["frontier", "relocate"]);
+  assert.equal(await loop.step(bot, () => true), "bridge-unavailable", "relocation is rate limited");
 });

@@ -523,6 +523,9 @@ export class SettlementLoop {
           const [x,y,z] = PhysicalProjectSchema.parse(JSON.parse(work)).roads[0];
           if (await this.relocate(bot, [x,y+1,z])) return "bridge-relocated";
         }
+        // Standing beside its own signs or a marker makes the bot's own spot unauthorised; step aside.
+        if (error.code === "CLAIMS_UNKNOWN" && error.reason === "point-not-authorized" && await this.stepAside(bot))
+          return "bridge-stepped-aside";
         return "bridge-unavailable";
       }
       throw error;
@@ -1273,6 +1276,35 @@ export class SettlementLoop {
     await new Promise(resolve => setTimeout(resolve, 1_500));
     console.info("Architect bridge relocated");
     return true;
+  }
+
+  /** Moves the bot to the nearest free standing spot 4–10 blocks away that the bridge authorises. */
+  private async stepAside(bot: Bot) {
+    if (!this.bridgeBuild || Date.now() - this.lastRelocation < 30_000) return false;
+    this.lastRelocation = Date.now();
+    const [hx, hy, hz] = coords(bot.entity.position);
+    const at = (x: number, y: number, z: number) =>
+      bot.blockAt(bot.entity.position.offset(x - bot.entity.position.x, y - bot.entity.position.y, z - bot.entity.position.z));
+    const open = (name?: string) => name === "air" || name === "cave_air" || name === "short_grass" || name === "tall_grass";
+    let tries = 0;
+    for (const r of [4, 6, 8, 10]) for (const [dx, dz] of [[1,0],[0,1],[-1,0],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]]) {
+      const x = hx + dx*r, z = hz + dz*r;
+      for (let y = hy + 4; y >= hy - 6; y--) {
+        const ground = at(x, y, z)?.name;
+        if (!ground || open(ground)) continue;
+        if (/water|lava|leaves|fence|wall|sign|chest|bed/.test(ground) || !open(at(x,y+1,z)?.name) || !open(at(x,y+2,z)?.name)) break;
+        if (tries++ >= 6) return false;
+        try {
+          if (await actionAllowed(this.reader, this.bounds, [x, y+1, z], "relocate")) {
+            await new Promise(resolve => setTimeout(resolve, 1_500));
+            console.info("Architect stepped aside");
+            return true;
+          }
+        } catch { /* Try the next spot. */ }
+        break;
+      }
+    }
+    return false;
   }
 
   private reach() {
