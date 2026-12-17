@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import type { ResearchRequest } from "./architect-provider.js";
 import { knowledgeFor, learnPractices, type ResearchTopic } from "./research.js";
-import { ArcProgressSchema, currentChapter, fallbackArc, GRAND_WORKS, synthesizeArc, type ArcProgress } from "@festas/city-planner";
+import {
+  ArcProgressSchema, currentChapter, fallbackArc, fallbackCathedral, fallbackGarden, GRAND_WORKS, synthesizeArc, synthesizeCathedral,
+  synthesizeGarden, type ArcProgress
+} from "@festas/city-planner";
 import { dirname, join } from "node:path";
 import type { Bot } from "mineflayer";
 import {
@@ -27,7 +30,7 @@ import { ClaimUnavailable, coords, SurvivalActions, Unreachable, up } from "./su
 import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.js";
 import {
   decodeSite, demolishState, designOf, encodeSite, houseState, streetState, surveyStreet, inspectLandmark, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
-  rotationToward, surveyParcel, type Apron, type LandmarkState
+  rotationToward, surveyParcel, type Apron, type GrandKind, type GrandRecipe, type LandmarkState
 } from "./landmark.js";
 
 /** Cells that carry streets, plazas, parks or a running demolition rather than a building. */
@@ -72,6 +75,12 @@ function parseReview(value: unknown): LandmarkReview | undefined {
 type Queue = Pick<SurvivalQueue,"tick"|"stock">;
 const leaseTtl = 30_000;
 const maxPhysicalTurn = 120_000;
+
+/** Deterministic direction for the next sister town. */
+function hashAngle(seed: number, n: number) {
+  const x = Math.sin(seed * 12.9898 + n * 78.233) * 43758.5453;
+  return (x - Math.floor(x)) * Math.PI * 2;
+}
 
 export function designViewKey(scope: string, schematic: string) {
   return createHash("sha256").update(JSON.stringify(["view-v1", scope, schematic])).digest("hex");
@@ -774,48 +783,80 @@ export class SettlementLoop {
       Number(this.db.getArchitectMeta(this.key + "landmarkPartial") ?? 0);
     if (this.db.getArchitectMeta(this.key + "landmarkWant")) return true;
     const houses = this.db.listArchitectCells().filter(c => c.state === "built" && !INFRASTRUCTURE.has(c.kind)).length;
-    return count === 0 ? houses >= 1 : Number(this.db.getArchitectMeta(this.key + "housesSinceLandmark") ?? 0) >= 3;
+    return count === 0 ? houses >= 1 : Number(this.db.getArchitectMeta(this.key + "housesSinceLandmark") ?? 0) >= 2;
   }
 
   private landmarkWant(): { work: string; name: string } | undefined {
     try { return JSON.parse(this.db.getArchitectMeta(this.key + "landmarkWant") || "null") ?? undefined; } catch { return undefined; }
   }
 
-  private landmarkHistory(): { name: string; recipe: CastleRecipe; reviews: LandmarkReview[] }[] {
+  /**
+   * Which grand work comes next: the story decides when it asks for one; otherwise the bot rotates castle,
+   * garden and cathedral so the town gains all three kinds of landmark before repeating one.
+   */
+  private nextGrandKind(history: { kind?: GrandKind }[]): GrandKind {
+    const want = this.landmarkWant()?.work;
+    if (want === "castle" || want === "cathedral" || want === "garden") return want;
+    const counts = { castle: 0, garden: 0, cathedral: 0 } as Record<GrandKind, number>;
+    for (const h of history) counts[h.kind ?? "castle"]++;
+    return (["garden", "cathedral", "castle"] as GrandKind[]).sort((a, b) => counts[a] - counts[b])[0];
+  }
+
+  private landmarkHistory(): { name: string; kind?: GrandKind; recipe: GrandRecipe; reviews: LandmarkReview[] }[] {
     try { return JSON.parse(this.db.getArchitectMeta(this.key + "landmarks") ?? "[]"); } catch { return []; }
   }
 
   /** Design (model or deterministic), site, claim-check and queue a castle as phased bridge jobs. */
   private async planLandmark(bot: Bot, charter: ArchitecturalCharter, valid: () => boolean): Promise<string | undefined> {
     const recipeKey = this.key + "landmarkRecipe";
-    let recipe: CastleRecipe | undefined;
-    try { recipe = JSON.parse(this.db.getArchitectMeta(recipeKey) || "null") ?? undefined; } catch { recipe = undefined; }
+    let saved: { kind: GrandKind; recipe: GrandRecipe } | undefined;
+    try {
+      const raw = JSON.parse(this.db.getArchitectMeta(recipeKey) || "null");
+      saved = raw && "kind" in raw ? raw : raw ? { kind: "castle", recipe: raw } : undefined;
+    } catch { saved = undefined; }
     const history = this.landmarkHistory();
-    if (!recipe) {
+    if (!saved) {
+      const kind = this.nextGrandKind(history);
       const local = this.local();
       const seed = Math.floor(Math.random() * 2_147_483_647);
+      const climate = local.biomes.slice(0, 3).map(b => b.name).join(", ");
+      const lessons = history.filter(h => (h.kind ?? "castle") === kind).flatMap(h => h.reviews).slice(-6)
+        .map(r => ({ score: r.score, improve: r.improve.join("; ").slice(0, 240), note: r.note }));
+      const previous = history.filter(h => (h.kind ?? "castle") === kind).slice(-4).map(h => JSON.stringify(h.recipe).slice(0, 160));
+      const want = this.landmarkWant();
+      let recipe: GrandRecipe | undefined;
       if (this.planner.architectReady?.() && this.planner.architect) {
+        const call = (request: LLMTextRequest) => this.planner.architect!(request);
         try {
-          recipe = await synthesizeCastle({
-            settlement: charter.name, climate: local.biomes.slice(0, 3).map(b => b.name).join(", "),
-            identity: charter.identity, materials: [...local.woods, ...local.stones].slice(0, 12),
-            lessons: history.flatMap(h => h.reviews).slice(-6)
-              .map(r => ({ score: r.score, improve: r.improve.join("; ").slice(0, 240), note: r.note })),
-            principles: [...EXPERT_PRINCIPLES, ...this.practices(["castle-silhouettes", "roofs", "palettes", "interiors"])],
-            previous: history.slice(-4).map(h => `${h.recipe.palette}/${h.recipe.roof}/${h.recipe.towerShape}/${h.recipe.towerRoof}/${h.recipe.keep.roof}`)
-          }, "architect", request => this.planner.architect!(request));
+          if (kind === "cathedral") {
+            recipe = await synthesizeCathedral({ settlement: charter.name, climate, identity: charter.identity, lessons,
+              previous: [...previous, ...this.practices(["gothic-cathedrals", "roofs", "palettes"])] }, "architect", call);
+          } else if (kind === "garden") {
+            recipe = await synthesizeGarden({ settlement: charter.name, climate, identity: charter.identity, lessons,
+              previous: [...previous, ...this.practices(["formal-gardens", "terraforming"])] }, "architect", call);
+          } else {
+            recipe = await synthesizeCastle({
+              settlement: charter.name, climate, identity: charter.identity, materials: [...local.woods, ...local.stones].slice(0, 12),
+              lessons, principles: [...EXPERT_PRINCIPLES, ...this.practices(["castle-silhouettes", "roofs", "palettes", "interiors"])],
+              previous
+            }, "architect", call);
+          }
           recipe = { ...recipe, seed };
-          console.info("Architect landmark designed by model");
+          console.info(`Architect ${kind} designed by model`);
         } catch {
-          console.warn("Architect landmark design fallback");
+          console.warn(`Architect ${kind} design fallback`);
         }
         if (!valid()) return "paused";
       }
-      recipe ??= fallbackCastle(seed, `Burg ${charter.name}`.slice(0, 48), local.biomes[0]?.name ?? "");
-      const want = this.landmarkWant();
-      if (want) recipe = { ...recipe, name: want.name.replace(/[^\p{L}\p{N} .'’-]/gu, "").slice(0, 48) || recipe.name };
-      this.db.setArchitectMeta(recipeKey, JSON.stringify(recipe));
+      const title = (want?.name ?? "").replace(/[^\p{L}\p{N} .'’-]/gu, "").slice(0, 48);
+      recipe ??= kind === "cathedral" ? fallbackCathedral(seed, title || `Dom zu ${charter.name}`.slice(0, 48), climate)
+        : kind === "garden" ? fallbackGarden(seed, title || `Garten von ${charter.name}`.slice(0, 48), climate)
+        : fallbackCastle(seed, title || `Burg ${charter.name}`.slice(0, 48), local.biomes[0]?.name ?? "");
+      if (title) recipe = { ...recipe, name: title };
+      saved = { kind, recipe };
+      this.db.setArchitectMeta(recipeKey, JSON.stringify(saved));
     }
+    const { kind, recipe } = saved;
     const badKey = this.key + "landmarkBad";
     const bad = new Set<string>(JSON.parse(this.db.getArchitectMeta(badKey) ?? "[]"));
     const cells = this.db.listArchitectCells();
@@ -828,7 +869,7 @@ export class SettlementLoop {
       .map(c => ({ i: c.i, j: c.j, state: "pending" as const, kind: "town", label: "town", jobId: null, attempts: 0, updatedAt: 0 })) : [];
     for (const [i0, j0] of landmarkSites([...cells, ...reservedCells], bad).slice(0, 6)) {
       const rotation = rotationToward(i0, j0, cells);
-      const plan = generateCastle(recipe, rotation);
+      const plan = designOf({ kind, recipe, rotation });
       const [ox, oz] = parcelOrigin(i0, j0, plan);
       if (!within(this.bounds, [ox, this.bounds.min[1], oz]) ||
           !within(this.bounds, [ox + plan.width - 1, this.bounds.max[1], oz + plan.depth - 1])) {
@@ -851,7 +892,7 @@ export class SettlementLoop {
       this.db.setArchitectMeta(this.key + "landmarkRetryAt", String(Date.now() + 20 * 60_000));
       return;
     }
-    const plan = generateCastle(recipe, best.rotation);
+    const plan = designOf({ kind, recipe, rotation: best.rotation });
     // Paper owns claims: every column of the parcel must be buildable for the architect.
     // Tiles stay within the bridge's per-request claim verification bound (2 chunks per tick = 512 columns).
     const tile = 22;
@@ -884,7 +925,7 @@ export class SettlementLoop {
     this.db.setArchitectMeta(this.key + "landmarkClaimTries", "0");
     const origin: Position = [best.ox, best.y, best.oz];
     const site = encodeSite(best.blocks, origin);
-    const state = landmarkState(recipe, best.rotation, best.i0, best.j0, origin, site.length);
+    const state = landmarkState(recipe, best.rotation, best.i0, best.j0, origin, site.length, Date.now(), kind);
     const job = landmarkJob(state, this.mode, charter.name, decodeSite(site[0] ?? "", origin));
     this.db.transaction(() => {
       for (let a = 0; a < LANDMARK_CELLS; a++) for (let b = 0; b < LANDMARK_CELLS; b++) {
@@ -971,7 +1012,7 @@ export class SettlementLoop {
       this.db.setArchitectMeta(this.key + "housesSinceLandmark", "0");
       this.db.setArchitectMeta(this.key + "landmarkReview", JSON.stringify(state));
       this.db.setArchitectMeta(this.key + "landmarks", JSON.stringify([...this.landmarkHistory(),
-        { name: state.name, recipe: state.recipe, reviews: [] }].slice(-12)));
+        { name: state.name, kind: state.kind, recipe: state.recipe, reviews: [] }].slice(-12)));
       this.state.remember(`${state.name} ${complete ? "vollendet" : "teilweise errichtet"}: ${state.lore}`.slice(0, 240));
       if (this.frontier && complete) {
         const lines = [name.slice(0, 15) || "Burg", name.slice(15, 30) || `Wahrzeichen ${ordinal}`,
@@ -1125,7 +1166,21 @@ export class SettlementLoop {
       const next = nextStreetToward(plan, [target.i, target.j], done, blocked);
       if (next && !state.has(cellKey(next.i, next.j))) return this.planStreet(bot, charter, plan, next, cells, valid, walker);
     }
-    if (plan.radius >= 12) return undefined;
+    if (plan.radius >= 12) {
+      // A grown town founds a sister town beyond its edge; the old plan stays in the chronicle.
+      const towns: unknown[] = JSON.parse(this.db.getArchitectMeta(this.key + "townsDone") || "[]");
+      const angle = hashAngle(plan.seed, towns.length);
+      const reach = plan.radius + 8;
+      const center: [number, number] = [plan.plaza[0] + Math.round(Math.cos(angle) * reach), plan.plaza[1] + Math.round(Math.sin(angle) * reach)];
+      const sister = await this.nameTown(layoutTown({ seed: Math.floor(Math.random() * 2_147_483_647), center, cells }), charter, cells, valid);
+      this.db.transaction(() => {
+        this.db.setArchitectMeta(this.key + "townsDone", JSON.stringify([...towns, { plaza: plan!.plaza, name: plan!.names.plaza }].slice(-24)));
+        this.saveTown(sister);
+        this.state.remember(`${plan!.names.plaza} ist vollendet. Neue Siedlung: ${sister.names.plaza}. ${sister.names.lore}`.slice(0, 200));
+      });
+      this.say(bot, `Die Stadt ist voll ausgebaut. Ich gründe eine neue Siedlung: ${sister.names.plaza}.`);
+      return "town-founded";
+    }
     const grown = layoutTown({ seed: plan.seed, center: plan.plaza, cells, previous: plan });
     this.db.transaction(() => {
       this.saveTown(grown);
@@ -1436,7 +1491,7 @@ export class SettlementLoop {
     const [ox, oy, oz] = state.origin;
     const local = live.map(b => ({ position: [b.position[0]-ox, b.position[1]-oy, b.position[2]-oz] as Position, state: b.state }));
     const verdict = parseReview(await this.planner.review!(JSON.stringify({
-      name: state.name, recipe: { ...state.recipe, seed: undefined, name: undefined, lore: undefined },
+      name: state.name, kind: state.kind ?? "castle", recipe: { ...state.recipe, seed: undefined, name: undefined, lore: undefined },
       completion: Math.round(100 * live.length / design.length), metrics: castleMetrics(local),
       elevations: castleElevations(local)
     })));

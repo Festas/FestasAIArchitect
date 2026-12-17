@@ -254,3 +254,12 @@ Für Code-Rollback: Bot stoppen, Commit/Build-Hash und Datenstand notieren, auf 
 Nach Abschluss Service stoppen. Betreiber widerruft den temporären Gemini-Test-Key und Microsoft-Testaccount-Session nach dem eigenen Prozess und entscheidet über sichere Löschung oder Aufbewahrung des sensitiven Auth-Caches/Backups. Kein Produktions-Rollback oder Minecraft-Konfigurations-Rollback durchführen.
 
 Ergebnisprotokoll enthält nur geprüften Commit, nicht geheime Versions-/Preisquellen und Limits, Zeitpunkt, erfolgreiche/fehlgeschlagene Checklistenpunkte sowie unabhängige Survival- und Restart-Ergebnisse. Gesamtstatus `BESTANDEN` nur bei vollständigem Live-Nachweis; fehlender Zugang bleibt `OFFEN / NICHT AUSGEFÜHRT`.
+
+### Geschichten, große Wahrzeichen, Einrichtung und Chat
+
+- **Chat:** Der Bot spricht über die Bridge-Operationen `say`/`whisper` serverseitig (Paper erzwingt Secure Chat; hinter ViaBackwards fehlt der Chat-Schlüssel). Nur Klartext, keine Befehle, Farbcodes oder Links; 1,5 s Mindestabstand.
+- **Geschichten (`story.ts`):** Der Stadtplaner erfindet pro Ort eine Geschichte mit 3–6 Kapiteln (Wohnhaus, Werkstatt, Halle, Lager, Garten, Dom, Burg) und baut sie in Reihenfolge bis zum Ende; erst dann folgt die nächste. Meta-Schlüssel `<scope>arc`, `<scope>arcsTold`, `<scope>landmarkWant`.
+- **Wahrzeichen:** Nach jeweils zwei Häusern (oder wenn ein Kapitel es verlangt) ein großes Werk auf 3×3 Zellen: Burg, Dom (`cathedral.ts`, bis 63 Blöcke hoch, Buntglas) oder Garten (`garden.ts`, Parterre/Landschaftsgarten bis 59×59). Ohne Kapitelvorgabe kommt die seltenste Art zuerst. Die Jury bewertet alle drei Arten.
+- **Einrichtung (`interior.ts`):** Häuser und Burgen werden je Zweck möbliert (Küche, Tafel, Bibliothek, Werkstatt, Schankraum); nur speicherfreie Blöcke, Werkbänke sind in der Bridge als Möbel erlaubt, Redstone bleibt verboten.
+- **Lernen:** Alle 45 Minuten recherchiert der Free-Key mit Google-Suche Bau-Praktiken zu einem rotierenden Thema; die Wissensbasis (`<scope>knowledge`) fließt in Haus-, Stadt-, Geschichten- und Wahrzeichen-Entwürfe.
+- **Wachstum:** Der Stadtplan wächst ringweise bis Radius 12; danach gründet der Bot eine Schwesterstadt jenseits des Rands.
