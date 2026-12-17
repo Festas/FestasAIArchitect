@@ -42,6 +42,7 @@ export class SettlementLoop {
   private readonly bridgeBuild: boolean;
   private readonly bridgeReach: number;
   private narrowUntil = 0;
+  private lastRelocation = 0;
   private lastPublication = 0;
   private placed = -1;
 
@@ -208,6 +209,7 @@ export class SettlementLoop {
               const arrived = await approach(point) || (distance(point, here) > 8 && await approach(point, false, true));
               if (arrived) return "bridge-approach-arrived";
               console.info("Architect step bridge-approach-unavailable");
+              if (await this.relocate(bot, candidates[0].point)) return "bridge-relocated";
             }
           } else if (distance(here, job.origin) > 12 && this.advance("bridgeTravel") % 2 === 0 &&
               await approach(job.origin, false, true)) {
@@ -413,6 +415,22 @@ export class SettlementLoop {
           this.db.setArchitectMeta(this.key+"signTries","0");
         }
       });
+  }
+
+  // Server-checked teleport to a safe stance next to the job when walking there keeps failing.
+  private async relocate(bot: Bot, point: Position) {
+    if (!this.bridgeBuild || Date.now() - this.lastRelocation < 60_000) return false;
+    this.lastRelocation = Date.now();
+    bot.pathfinder?.setGoal(null);
+    try {
+      if (!await actionAllowed(this.reader, this.bounds, point, "relocate")) return false;
+    } catch {
+      console.warn("Architect bridge relocation denied");
+      return false;
+    }
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    console.info("Architect bridge relocated");
+    return true;
   }
 
   private reach() {

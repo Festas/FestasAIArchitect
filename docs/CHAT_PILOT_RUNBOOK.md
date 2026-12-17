@@ -17,6 +17,10 @@ dann fällt der Bot für 10 Minuten auf 5 Blöcke zurück. Im WorldBorder-Modus 
 in `build.replaceable-materials` gelistetes natürliches Terrain ersetzen (journalisiert, claim-geprüft).
 Ein Batch ohne verifizierbaren Readback blockiert höchstens 60 s nach seiner Deadline
 (`architect_bridge_readback_expired`); die Abschlusskontrolle des Bauplatzes erfasst Reste.
+Scheitert der Fußweg zum Bauplatz, versetzt die Bridge den Bot per `relocate` höchstens einmal pro
+Minute an den besten Standplatz neben dem Auftrag (`architect_bridge_relocated`). Paper prüft dabei
+Bauzone, WorldBorder, Claim `ALLOWED`, maximal 192 Blöcke Horizontaldistanz und einen sicheren Stand
+(fester Boden, zwei freie Blöcke, keine Lava/Wasser/Magma/Kakteen). Der Bot bekommt dafür weder OP noch Creative.
 
 Der Pilot startet nur `bot` über `docker-compose.chat-pilot.yml`. Er verwendet ein eigenes Compose-Projekt, ein eigenes persistentes `/data`-Volume und ein automatisch angelegtes projektlokales Netzwerk. Er bindet weder Paper-Bridge noch Redis ein, veröffentlicht keine Ports und führt keine Bauaktionen aus. Nicht das bestehende Compose-Projekt oder dessen `minecraft-internal`-Netzwerk verwenden. Der Chat hat weiterhin keine Aktions-Tools; Spielerwünsche bleiben unverbindliche Vorschläge.
 

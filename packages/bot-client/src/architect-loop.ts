@@ -343,7 +343,7 @@ export class CityArchitect {
   }
 
   async snapshot<T>(
-    operation: "terrain" | "volume" | "action_claim" | "frontier" | "assist" | "inscribe",
+    operation: "terrain" | "volume" | "action_claim" | "frontier" | "assist" | "inscribe" | "relocate",
     min: [number, number, number],
     max: [number, number, number],
     schema: { parse(input: unknown): T },

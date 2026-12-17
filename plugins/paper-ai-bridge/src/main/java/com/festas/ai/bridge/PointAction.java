@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -69,7 +70,13 @@ record PointAction(String operation, String material, String[] lines) {
                 || !LiveProtection.bounds(world, config).permits(x, x, z, z)) {
             throw new SnapshotException("BOUNDS", "Point outside permitted bounds");
         }
-        if (!operation.equals("action_claim")) {
+        if (operation.equals("relocate")) {
+            Location from = bot.getLocation();
+            double dx = from.getX() - (x + 0.5), dz = from.getZ() - (z + 0.5);
+            if (dx * dx + dz * dz > (double) RELOCATE_RANGE * RELOCATE_RANGE) {
+                throw new SnapshotException("BOUNDS", "Relocation too far");
+            }
+        } else if (!operation.equals("action_claim")) {
             int range = operation.equals("frontier") ? 4 : 6;
             if (!LiveProtection.withinReach(bot, x, y, z, range)) {
                 throw new SnapshotException("BOUNDS", "Bot outside point range");
@@ -82,6 +89,7 @@ record PointAction(String operation, String material, String[] lines) {
             throw new SnapshotException("CLAIMS_UNKNOWN", "Point not authorized");
         }
         Block target = world.getBlockAt(x, y, z);
+        if (operation.equals("relocate")) relocate(bot, world, target, deadline);
         String biome = world.getBiome(x, y, z).getKey().toString();
         if (material != null) {
             if (!target.getType().isAir() || !LiveProtection.supported(config, snapshot, world, x, y, z)) {
@@ -112,6 +120,31 @@ record PointAction(String operation, String material, String[] lines) {
         }
         return new Result(biome, target.getType() == Material.WATER || target.getType() == Material.BUBBLE_COLUMN,
                 status, snapshot.revision());
+    }
+
+    static final int RELOCATE_RANGE = 192;
+    private static final Set<Material> HAZARDS = Set.of(Material.LAVA, Material.MAGMA_BLOCK, Material.CACTUS,
+            Material.CAMPFIRE, Material.SOUL_CAMPFIRE, Material.FIRE, Material.SOUL_FIRE, Material.SWEET_BERRY_BUSH,
+            Material.POWDER_SNOW, Material.POINTED_DRIPSTONE, Material.WITHER_ROSE, Material.WATER);
+
+    /** Server-authoritative move of the bot to a safe stance inside the permitted, claim-checked zone. */
+    static void relocate(Player bot, World world, Block feet, long deadline) {
+        Block head = feet.getRelative(0, 1, 0);
+        Block ground = feet.getRelative(0, -1, 0);
+        if (!safeStance(feet.getType(), feet.isPassable(), head.getType(), head.isPassable(), ground.getType())) {
+            throw new SnapshotException("BOUNDS", "Unsafe relocation stance");
+        }
+        if (System.currentTimeMillis() >= deadline) throw new SnapshotException("TIMEOUT", "Relocation expired");
+        Location from = bot.getLocation();
+        Location to = new Location(world, feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5, from.getYaw(), from.getPitch());
+        bot.setFallDistance(0);
+        if (!bot.teleport(to)) throw new SnapshotException("INTERNAL", "Relocation failed");
+    }
+
+    static boolean safeStance(Material feet, boolean feetPassable, Material head, boolean headPassable, Material ground) {
+        return feetPassable && headPassable && ground.isSolid()
+                && !HAZARDS.contains(feet) && !HAZARDS.contains(head) && !HAZARDS.contains(ground)
+                && !feet.name().endsWith("_DOOR") && !feet.name().endsWith("_TRAPDOOR") && !feet.name().contains("PRESSURE_PLATE");
     }
 
     static void debit(Player bot, Material type) {

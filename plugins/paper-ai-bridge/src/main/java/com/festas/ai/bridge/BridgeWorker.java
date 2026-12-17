@@ -178,7 +178,7 @@ final class BridgeWorker {
                 return;
             }
 
-            boolean actionClaim = java.util.Set.of("action_claim", "frontier", "assist", "inscribe")
+            boolean actionClaim = java.util.Set.of("action_claim", "frontier", "assist", "inscribe", "relocate")
                     .contains(request.get("operation").getAsString());
             if (actionClaim && (!config.buildEnabled() || builds.paused())) {
                 throw new SnapshotService.SnapshotException("CLAIMS_UNKNOWN", "Physical actions disabled");

@@ -36,7 +36,7 @@ const snapshotRequest = z.object({
   schemaVersion: z.literal(1),
   requestId: uuid,
   deadline: timestamp,
-  operation: z.enum(["terrain", "volume", "claims", "action_claim", "frontier"]),
+  operation: z.enum(["terrain", "volume", "claims", "action_claim", "frontier", "relocate"]),
   bounds: SnapshotBoundsSchema
 }).strict();
 
