@@ -22,6 +22,23 @@ function project(blocks: Block[]): View[] {
   return views;
 }
 
+export function elevations(blocks: Block[]) {
+  const [north,,west] = project(blocks);
+  const legend: string[] = [];
+  const draw = (view: View, axis: 0 | 2) => {
+    const width = Math.max(...blocks.map(b => b.position[axis])) + 1;
+    const top = Math.max(...blocks.map(b => b.position[1]));
+    if (!(width >= 1 && width <= 32 && top >= 0 && top < 32)) throw new Error("Invalid elevation");
+    return Array.from({length: top+1}, (_, row) => Array.from({length: width}, (_, col) => {
+      const pixel = view.get(`${col},${top-row}`);
+      if (!pixel) return ".";
+      if (!legend.includes(pixel.name)) legend.push(pixel.name);
+      return String.fromCharCode(65 + legend.indexOf(pixel.name));
+    }).join(""));
+  };
+  return { front: draw(north,0), side: draw(west,2), legend };
+}
+
 export function visionScore(blocks: Block[], observed: (p: Position) => string | undefined): number {
   if (!blocks.length) return 0;
   const min = [...blocks[0].position], max = [...min];

@@ -67,6 +67,10 @@ test("a connected and stocked settlement advances once; catalogue avoids repetit
   const milestones = { completedBuildings: 3, connectedBuildings: 2, stockedMaterials: 64,
     hasDepot: true, hasWorkshop: false, hasCivicBuilding: false };
   assert.equal(nextSettlementEra("PIONEER_CAMP", milestones), "EARLY_VILLAGE");
+  const empty = { ...milestones, stockedMaterials: 0 };
+  assert.equal(nextSettlementEra("PIONEER_CAMP", empty), "PIONEER_CAMP");
+  assert.equal(nextSettlementEra("PIONEER_CAMP", empty, true), "EARLY_VILLAGE");
+  assert.equal(nextSettlementEra("PIONEER_CAMP", { ...empty, connectedBuildings: 1 }, true), "PIONEER_CAMP");
   assert.equal(nextSettlementEra("PIONEER_CAMP", { ...milestones, connectedBuildings: 1 }), "PIONEER_CAMP");
   const target = { era: "EARLY_VILLAGE", districtId: "river", purpose: "residence" } as const;
   const candidate = { ...target, id: "river-house", successfulBuilds: 2, failedBuilds: 0,

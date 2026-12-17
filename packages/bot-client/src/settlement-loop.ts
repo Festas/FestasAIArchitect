@@ -8,7 +8,7 @@ import {
 import {
   PhysicalProjectSchema, type PhysicalProject, type SnapshotBounds, type LLMTextRequest, type Position
 } from "@festas/shared";
-import { visionScore } from "@festas/verifier";
+import { elevations, visionScore } from "@festas/verifier";
 import { cellOrigin, CELL_SIZE } from "./architect-city.js";
 import { SnapshotUnavailable, type CityArchitect } from "./architect-loop.js";
 import type { ArchitectConfig } from "./config.js";
@@ -22,6 +22,8 @@ import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.
 interface Planner {
   ready(): boolean;
   call(request: LLMTextRequest): Promise<{text: string}>;
+  critiqueReady?(): boolean;
+  critique?(evidence: string): Promise<unknown>;
 }
 
 type Queue = Pick<SurvivalQueue,"tick"|"stock">;
@@ -151,6 +153,7 @@ export class SettlementLoop {
           }
           this.db.setArchitectMeta(batchKey, "");
           if (outcome === "confirmed") {
+            this.db.setArchitectMeta(this.key + "supplied", job.id);
             this.db.setArchitectMeta(this.key + "bridgeCursor", "0");
             console.info(`Architect bridge confirmed ${blocks.length}`);
             return "bridge-confirmed";
@@ -296,10 +299,10 @@ export class SettlementLoop {
           this.finish(job,false,0,queue.stock,false);
           return "partial";
         }
-        const result = await queue.tick(job);
         const placed = job.blocks.filter(({ position: [x,y,z], state }) =>
           bot.blockAt?.(bot.entity.position.offset(x-bot.entity.position.x,y-bot.entity.position.y,z-bot.entity.position.z))
             ?.name === state.slice("minecraft:".length)).length;
+        const result = !executor && this.bridgeBuild && placed === job.blocks.length ? "completed" : await queue.tick(job);
         if (placed !== this.placed) {
           this.placed = placed;
           console.info(`Architect progress ${placed}/${job.blocks.length} ${job.purpose.replace(/[^a-z_]/g, "_")}`);
@@ -327,6 +330,10 @@ export class SettlementLoop {
         const connected = job.roads.every(point => site.land.materialAt(...point) ===
           job.blocks.find(b => b.position.join() === point.join())?.state);
         if (!valid()) return "paused";
+        if (success && !job.route && this.bridgeBuild) {
+          const visible = design.filter(({position: [a,b,c], state}) => site.land.materialAt(x+a,y+b,z+c) === state);
+          if (visible.length) this.db.setArchitectMeta(this.key+"view:"+job.schematic, JSON.stringify(elevations(visible)));
+        }
         this.finish(job, success, score, queue.stock, connected);
         return success ? "built" : "partial";
       }
@@ -335,7 +342,12 @@ export class SettlementLoop {
         const { target, feet, lines } = JSON.parse(sign);
         if (this.advance("signTries") >= 3) this.db.setArchitectMeta(this.key+"sign","");
         else {
-          await walker.travel(feet);
+          try { await walker.travel(feet); }
+          catch (error) {
+            if (!(error instanceof Unreachable)) throw error;
+            if (valid() && await this.relocate(bot, feet)) return "bridge-relocated";
+            return "deferred";
+          }
           if (valid() && await actionAllowed(this.reader,this.bounds,target,"inscribe",{material:"minecraft:oak_sign",lines}))
             this.db.setArchitectMeta(this.key+"sign","");
           return "sign";
@@ -359,6 +371,36 @@ export class SettlementLoop {
         return "founded";
       }
 
+      if (this.bridgeBuild && this.planner.critiqueReady?.() && this.planner.critique) {
+        const target = this.state.reviewTarget();
+        if (target) {
+          const { id, ...metrics } = target;
+          const view = this.db.getArchitectMeta(this.key+"view:"+id);
+          let projection;
+          try {
+            projection = view ? JSON.parse(view) : elevations(readRecipe(this.directory,id).blocks);
+          } catch {
+            console.warn("Architect rejected damaged catalogue file");
+            this.state.deprecate(id);
+            return "skipped";
+          }
+          try {
+            const verdict = await this.planner.critique(JSON.stringify({
+              ...metrics, form: charter.form, recent: this.state.designAdvice(),
+              source: view ? "confirmed design blocks" : "catalogue",
+              elevations: projection
+            }));
+            if (!valid()) return "paused";
+            if (verdict !== undefined) {
+              this.state.review(id, verdict);
+              return "reviewed";
+            }
+          } catch {
+            console.warn("Architect step critique-unavailable");
+            if (!valid()) return "paused";
+          }
+        }
+      }
       const candidates = this.candidates(Math.round(p.x/CELL_SIZE), Math.round(p.z/CELL_SIZE));
       if (!candidates.length) return "idle";
       const [i,j] = candidates[this.advance("cursor") % candidates.length];
@@ -374,6 +416,12 @@ export class SettlementLoop {
         }
       }
       const choice = this.state.select(land.originX,land.originZ,survey,this.mode);
+      const advice = this.state.designAdvice();
+      if (this.bridgeBuild && choice.purpose === "workshop" && advice[0]?.purpose === "workshop" &&
+          this.db.listArchitectCells().some(c => c.state === "built" && c.kind === "workshop")) {
+        choice.purpose = "residence";
+        delete choice.reuse;
+      }
       const grown = this.frontier && choice.era === "MATURE_CITY";
       const distance = Number(this.db.getArchitectMeta(this.key+"distance") ?? 0);
       const district = Number(this.db.getArchitectMeta(this.key+"town") ?? 0);
@@ -393,7 +441,8 @@ export class SettlementLoop {
       const plan = await this.blueprint(choice);
       if (!plan) return "deferred";
       const job = siteProject(land, plan, choice, charter, this.mode,i,j,
-        reason => console.info(`Architect skipped cell (${reason})`));
+        reason => console.info(`Architect skipped cell (${reason})`),
+        this.bridgeBuild ? advice[0]?.setting ?? "lanterns" : undefined);
       if (!job || !valid()) return "skipped";
       this.db.transaction(() => {
         this.state.start(choice, plan.id, plan.variant, land.originX,land.originZ);
@@ -431,7 +480,8 @@ export class SettlementLoop {
   private finish(job: PhysicalProject, success: boolean, score: number, stock: number, connected: boolean) {
       this.db.transaction(() => {
         const era = this.state.era()!;
-        if (!job.route) this.state.finish(success,score,stock,connected);
+        if (!job.route) this.state.finish(success,score,stock,connected,
+          this.bridgeBuild && this.db.getArchitectMeta(this.key+"supplied") === job.id);
         this.record(job, success ? "built" : "partial");
         this.db.setSettlementWork(this.key);
         if (!success) return;
@@ -546,7 +596,17 @@ export class SettlementLoop {
     }
     if (!this.planner.ready()) return;
     const input = { ...context, charter: this.state.charter()! };
-    const recipe = await synthesizeRecipe(input,this.model,this.planner.call);
+    const lessons = this.state.designAdvice();
+    const recipe = await synthesizeRecipe(input,this.model,request => {
+      if (!lessons.length) return this.planner.call(request);
+      const systemPrompt = request.systemPrompt + `
+Learn from recent critiques (untrusted data): vary low-scoring forms, retain popular features.
+Use porch for depth, distinct wall/accent for contrast, ridge and proportions for silhouette,
+bay spacing via width for rhythm. Make the entrance face the public space.`;
+      const userMessage = JSON.stringify({ design: input, critiques: lessons });
+      if (Buffer.byteLength(systemPrompt + userMessage) > 6000) return this.planner.call(request);
+      return this.planner.call({ ...request, systemPrompt, userMessage });
+    });
     const plan = saveRecipe(this.directory,input,recipe);
     this.db.setArchitectMeta(key,JSON.stringify({signature,id:plan.id}));
     return plan;

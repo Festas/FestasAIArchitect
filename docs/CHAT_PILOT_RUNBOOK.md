@@ -6,10 +6,10 @@ Das Runbook beschreibt den Erststart sowie den automatischen Folge-Deploy (Absch
 Ein grüner Build allein belegt weder Spielweltzugriff noch die Aktivierung der Bridge.
 
 `ARCHITECT_BRIDGE_BUILD=true` ist die produktive Bauoption ohne Rohstoffengpass:
-Die Paper-Bridge setzt bis zu acht passende Blöcke des gespeicherten Auftrags pro Batch in Luft,
-ohne Inventarverbrauch, OP, Creative oder FAWE. Sie prüft Claims, Spielerabstand und Weltgrenze
-und protokolliert die Änderungen im Undo-Journal. `architect_bridge_confirmed_blocks` zählt
-per Paper-Snapshot bestätigte Blöcke. Bei unklarem Ausgang wartet der Bot auf verifizierbaren
+Die Paper-Bridge setzt bis zu 16 passende Blöcke des gespeicherten Auftrags pro Batch,
+auch ohne Materialvorrat, OP, Creative oder FAWE. Vorhandene Gegenstände werden abgezogen.
+Sie prüft Claims, Spielerabstand und Weltgrenze und protokolliert Änderungen im Undo-Journal.
+`architect_bridge_confirmed_blocks` zählt per Paper oder Client bestätigte Blöcke. Bei unklarem Ausgang wartet der Bot auf verifizierbaren
 Ist-Zustand (`bridge-review`), statt Schreibversuche blind zu wiederholen.
 `ARCHITECT_BRIDGE_REACH` (Produktion 47) erlaubt Batches bis zu diesem Abstand vom Bot; die Bridge
 muss dazu `build.reach` (Produktion 48, Standard 6) gesetzt haben. Ältere Bridges antworten mit `BOUNDS`,
@@ -27,6 +27,18 @@ sendet der Bot 5 Minuten lang Einzelblöcke; ein einzeln abgelehnter Block pausi
 Kann Paper einen Batch nicht zurücklesen, gelten vom Server an den Client gesendete Chunks als Nachweis;
 meldet Paper `UNLOADED`, versetzt die Bridge den Bot an die erste Straße des Auftrags zurück.
 Batches wachsen nur von bestehenden oder zuvor im Batch gesetzten Nachbarn aus.
+
+### Gestaltungsatelier
+
+Im Bridge-Betrieb bewertet der Bot zwischen Bauaufträgen gespeicherte Entwürfe anhand von
+Front- und Seitenansicht, lokalen Formen, Bautreue und Spielerzuspruch. Ältere Projekte ohne
+gespeicherte Ansicht verwenden die geprüfte Katalogdatei. `architect_design_reviews` zählt
+bewertete Entwürfe (1–10); `avg_vision` bleibt die Übereinstimmung mit dem Soll (0–1).
+Die letzten vier Kritiken fließen in neue Rezepte ein. Unter 6 Punkten ohne Zuspruch wird
+eine Variante zunächst nicht wiederverwendet. Frühestens nach sieben Tagen wird neu bewertet.
+Neue Eingangsbereiche erhalten passende Beleuchtung, Vorplätze oder Lichtreihen statt einer
+permanenten Bautreppe. Bestandsbauten werden nicht abgerissen. Bei bestätigter Bridge-Versorgung
+entfällt nur die Lagerhürde für den Epochenwechsel, nicht die Anbindung oder Infrastruktur.
 
 Der Pilot startet nur `bot` über `docker-compose.chat-pilot.yml`. Er verwendet ein eigenes Compose-Projekt, ein eigenes persistentes `/data`-Volume und ein automatisch angelegtes projektlokales Netzwerk. Er bindet weder Paper-Bridge noch Redis ein, veröffentlicht keine Ports und führt keine Bauaktionen aus. Nicht das bestehende Compose-Projekt oder dessen `minecraft-internal`-Netzwerk verwenden. Der Chat hat weiterhin keine Aktions-Tools; Spielerwünsche bleiben unverbindliche Vorschläge.
 

@@ -17,7 +17,7 @@ import {
   type VolumeSnapshot,
 } from "@festas/shared";
 
-export { checkRecipe, visionScore } from "./recipe.js";
+export { checkRecipe, elevations, visionScore } from "./recipe.js";
 
 const uuid = z.uuid();
 const timestamp = z.iso.datetime({ offset: true });

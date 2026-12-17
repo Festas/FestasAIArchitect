@@ -15,14 +15,14 @@ export class GeminiProvider implements LLMProvider {
   }
 
   supportsGatewayModel(model: string): boolean {
-    return this.disableThinking && ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"].includes(model);
+    return this.disableThinking && ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"].includes(model);
   }
 
   async generateText(request: LLMTextRequest): Promise<LLMTextResponse> {
     validateTextRequest(request);
     if (this.disableThinking && !this.supportsGatewayModel(request.model)) throw new Error("Unsupported Gemini model");
     const model = this.disableThinking && request.model === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : request.model;
-    const minimalThinking = model === "gemini-3.5-flash-lite";
+    const minimalThinking = model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite";
     const result = object(await postJson(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       { "x-goog-api-key": this.apiKey },

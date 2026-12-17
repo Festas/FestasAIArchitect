@@ -253,6 +253,12 @@ test("survival site fitting clears soft forest vegetation, avoids trunks and rep
   assert.ok(job.blocks.some(({ position: [x, y, z] }) => get(x, y, z) === "minecraft:tall_grass"));
   assert.equal(new Set(job.blocks.map(b => String(b.position))).size, job.blocks.length);
   assert.ok(job.roads.length >= CELL_SIZE);
+  const lit = siteProject(survey(get, 3, 3), plan, selection, charter, "AUTONOMOUS_SURVIVAL", 3, 3, undefined, "lanterns");
+  assert.ok(lit);
+  assert.ok(lit.blocks.filter(b => b.state === "minecraft:torch").length > 1);
+  assert.equal(new Set(lit.blocks.map(b => String(b.position))).size, lit.blocks.length);
+  assert.ok(lit.roads.every(p => !lit.blocks.some(b => b.position[0] === p[0] &&
+    b.position[2] === p[2] && b.position[1] > p[1])));
   for (let x = x0; x < x0 + CELL_SIZE; x++) for (let z = z0; z < z0 + CELL_SIZE; z++) world.set(`${x},65,${z}`, "minecraft:oak_log");
   assert.equal(siteProject(survey(get, 3, 3), plan, selection, charter, "AUTONOMOUS_SURVIVAL", 3, 3, r => reasons.push(r)), undefined);
   assert.ok(reasons.length === 1);
