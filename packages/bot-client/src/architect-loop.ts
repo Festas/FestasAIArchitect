@@ -18,6 +18,7 @@ import {
   type CellSurvey
 } from "./architect-city.js";
 import type { PresenceSite } from "./bot-presence.js";
+import { PROJECT_BATCH_MAX_VOLUME } from "./project-batch.js";
 
 export interface ArchitectBridge {
   request(input: unknown): Promise<BridgeResponse>;
@@ -331,7 +332,7 @@ export class CityArchitect {
   }
 
   applyProjectBatch(request: BuildApplyRequest) {
-    return this.options.bridge.applyBuild(request, 512);
+    return this.options.bridge.applyBuild(request, PROJECT_BATCH_MAX_VOLUME);
   }
 
   private async survey(x0: number, z0: number): Promise<CellSurvey> {

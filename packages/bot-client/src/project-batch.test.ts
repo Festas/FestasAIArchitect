@@ -4,7 +4,7 @@ import type { Bot } from "mineflayer";
 import type { Position } from "@festas/shared";
 import { validateBuildApplyRequest } from "@festas/shared";
 import type { CityArchitect } from "./architect-loop.js";
-import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.js";
+import { inspectBatch, nearbyBatch, PROJECT_BATCH_MAX_VOLUME, projectBatchRequest } from "./project-batch.js";
 
 test("journaled writes use only nearby air from the blueprint and exclude the bot's column", () => {
   const stone = (x: number, y: number, z: number) => ({
@@ -83,4 +83,25 @@ test("batches grow only from held neighbours and respect size limits and skipped
   assert.deepEqual(nearbyBatch(bot, blocks, 0), blocks.slice(0, 3));
   assert.deepEqual(nearbyBatch(bot, blocks, 0, bot.entity.position, 5, 1), [blocks[0]]);
   assert.deepEqual(nearbyBatch(bot, blocks, 0, bot.entity.position, 5, 16, new Set([String(blocks[0].position)])), []);
+});
+
+test("sparse landmark batches fit the write and readback bounding volume", () => {
+  const position = {
+    x: .5, y: 65, z: .5,
+    offset: (_x: number, y: number, _z: number) => 65 + y
+  };
+  const bot = {
+    entity: { position },
+    blockAt: (y: number) => ({ name: y === 64 ? "stone" : "air" })
+  } as unknown as Bot;
+  const blocks = ([[1, 65, 0], [31, 65, 0], [1, 65, 31], [31, 65, 31]] satisfies Position[])
+    .map(position => ({ position, state: "minecraft:stone_bricks" }));
+  for (let offset = 0; offset < blocks.length; offset++) {
+    const batch = nearbyBatch(bot, blocks, offset, bot.entity.position, 47, 48);
+    assert.ok(batch.includes(blocks[offset]));
+    assert.ok(batch.length > 0 && batch.length < blocks.length);
+    assert.doesNotThrow(() => validateBuildApplyRequest(
+      projectBatchRequest("world", "landmark", batch), PROJECT_BATCH_MAX_VOLUME
+    ));
+  }
 });
