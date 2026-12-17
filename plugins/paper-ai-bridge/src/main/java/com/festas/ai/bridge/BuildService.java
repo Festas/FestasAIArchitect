@@ -523,9 +523,11 @@ final class BuildService {
         return (int) value;
     }
 
-    private static void requireKeys(JsonObject object, String... required) throws BuildException {
+    static void requireKeys(JsonObject object, String... required) throws BuildException {
         Set<String> expected = Set.of(required);
         if (!object.keySet().equals(expected)) throw new BuildException("DENIED", "Build request contains unknown or missing fields");
+        // Block entries carry no version; only top-level requests declare one.
+        if (!expected.contains("schemaVersion")) return;
         if (!object.has("schemaVersion") || !object.get("schemaVersion").isJsonPrimitive()
                 || !object.getAsJsonPrimitive("schemaVersion").isNumber()
                 || object.get("schemaVersion").getAsDouble() != 2) {
