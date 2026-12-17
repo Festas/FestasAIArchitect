@@ -16,13 +16,14 @@ export const NATURAL_TERRAIN = new Set([
   "firefly_bush", "leaf_litter", "short_dry_grass", "tall_dry_grass", "wildflowers", "glow_lichen", "vine"
 ]);
 
-export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot.entity.position, reach = 5): Blocks {
+export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot.entity.position, reach = 5,
+  max = 16, skip: ReadonlySet<string> = new Set()): Blocks {
   const distance = ([x,y,z]: Position) => Math.hypot(x+.5-feet.x, y+.5-feet.y, z+.5-feet.z);
   const writable = ({position: [x,y,z], state}: Blocks[number]) => {
     const name = bot.blockAt(feet.offset(x-feet.x,y-feet.y,z-feet.z))?.name;
     return name !== undefined && "minecraft:" + name !== state && (name === "air" || NATURAL_TERRAIN.has(name));
   };
-  const air = blocks.filter(b => distance(b.position) <= reach && writable(b))
+  const air = blocks.filter(b => distance(b.position) <= reach && !skip.has(String(b.position)) && writable(b))
     .sort((a,b) => a.position[1] - b.position[1] || distance(a.position) - distance(b.position));
   // Keep the entire batch volume clear of the bot's bounding box, not just individual targets.
   const sides = [
@@ -39,7 +40,7 @@ export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot
   return seed.slice(offset % seed.length).filter(b => b.position[1] === first.position[1] &&
     sides.some(side => side(first) && side(b)))
     .reduce<Blocks>((batch, block) => {
-      if (batch.length < 16 && sides.some(side => side(block) && batch.every(side))) batch.push(block);
+      if (batch.length < max && sides.some(side => side(block) && batch.every(side))) batch.push(block);
       return batch;
     }, []);
 }

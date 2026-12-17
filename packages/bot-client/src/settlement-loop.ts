@@ -43,6 +43,7 @@ export class SettlementLoop {
   private readonly bridgeReach: number;
   private narrowUntil = 0;
   private lastRelocation = 0;
+  private singleUntil = 0;
   private lastPublication = 0;
   private placed = -1;
 
@@ -146,7 +147,11 @@ export class SettlementLoop {
           if (outcome === "unchanged") console.warn("Architect bridge readback unchanged");
         } else if (this.bridgeBuild && !executor && this.reader.applyProjectBatch && valid()) {
           const cursor = this.key + "bridgeCursor";
-          const blocks = nearbyBatch(bot, job.blocks, this.advance("bridgeCursor"), p, this.reach());
+          const deniedKey = this.key + "bridgeDenied";
+          const saved: { project?: string; positions?: string[] } = JSON.parse(this.db.getArchitectMeta(deniedKey) || "{}");
+          const denied = saved.project === job.id ? saved.positions ?? [] : [];
+          const blocks = nearbyBatch(bot, job.blocks, this.advance("bridgeCursor"), p, this.reach(),
+            Date.now() < this.singleUntil ? 1 : 16, new Set(denied));
           if (blocks.length) {
             const request = projectBatchRequest(this.bounds.world, job.id, blocks);
             const before = blocks.map(({position: [x,y,z]}) => bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name)
@@ -160,6 +165,16 @@ export class SettlementLoop {
             console.warn(`Architect build ${result.worldState === "unchanged" ? "deferred" : "partial"} (${result.error.code})`);
             // An older bridge without build.reach rejects distant targets; fall back to arm's length.
             if (result.error.code === "BOUNDS" && this.reach() > 5) this.narrowUntil = Date.now() + 10 * 60_000;
+            if (result.error.code === "DENIED" || result.error.code === "CONFLICT") {
+              console.warn(`Architect build denied ${result.error.message.toLowerCase().replace(/[^a-z]+/g, "-")
+                .replace(/^-+|-+$/g, "").slice(0, 48)}`);
+              // Isolate the offending block: retry singly, then leave it to the physical queue.
+              if (blocks.length > 1) this.singleUntil = Date.now() + 5 * 60_000;
+              else if (result.worldState === "unchanged" && denied.length < 4096) {
+                this.db.setArchitectMeta(deniedKey, JSON.stringify({ project: job.id,
+                  positions: [...denied, String(blocks[0].position)] }));
+              }
+            }
             if (result.worldState !== "unchanged") return "bridge-review";
             this.db.setArchitectMeta(batchKey, "");
             if (result.error.code === "PAUSED") return "paused";

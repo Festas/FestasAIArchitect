@@ -21,6 +21,9 @@ Scheitert der Fußweg zum Bauplatz, versetzt die Bridge den Bot per `relocate` h
 Minute an den besten Standplatz neben dem Auftrag (`architect_bridge_relocated`). Paper prüft dabei
 Bauzone, WorldBorder, Claim `ALLOWED`, maximal 192 Blöcke Horizontaldistanz und einen sicheren Stand
 (fester Boden, zwei freie Blöcke, keine Lava/Wasser/Magma/Kakteen). Der Bot bekommt dafür weder OP noch Creative.
+Im WorldBorder-Modus braucht jeder Bridge-Block wie beim Setzen von Hand einen nicht-flüssigen Nachbarn an
+irgendeiner Seite (Dachüberstände, Stürze). Lehnt Paper einen Batch ab (`architect_bridge_denied_<grund>`),
+sendet der Bot 5 Minuten lang Einzelblöcke; ein einzeln abgelehnter Block bleibt der physischen Queue überlassen.
 
 Der Pilot startet nur `bot` über `docker-compose.chat-pilot.yml`. Er verwendet ein eigenes Compose-Projekt, ein eigenes persistentes `/data`-Volume und ein automatisch angelegtes projektlokales Netzwerk. Er bindet weder Paper-Bridge noch Redis ein, veröffentlicht keine Ports und führt keine Bauaktionen aus. Nicht das bestehende Compose-Projekt oder dessen `minecraft-internal`-Netzwerk verwenden. Der Chat hat weiterhin keine Aktions-Tools; Spielerwünsche bleiben unverbindliche Vorschläge.
 
