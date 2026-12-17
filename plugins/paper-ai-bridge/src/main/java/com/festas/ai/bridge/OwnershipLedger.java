@@ -52,6 +52,7 @@ final class OwnershipLedger {
     private final Set<String> dirty = new HashSet<>();
     private final Object saveLock = new Object();
     private final AtomicBoolean saveScheduled = new AtomicBoolean();
+    private final Map<String, Map<Long, BitSet>> pendingRevocations = new HashMap<>();
     private volatile boolean ready;
     private long total;
     private boolean capLogged;
@@ -73,8 +74,16 @@ final class OwnershipLedger {
 
     /** Marks a position as bridge-owned; returns false if it is out of range or the size cap is reached. */
     synchronized boolean record(String world, int x, int y, int z) {
+        return record(world, x, y, z, true);
+    }
+
+    private boolean record(String world, int x, int y, int z, boolean live) {
         int bit = bit(x, y, z);
         if (bit < 0) return false;
+        if (live && !ready) {
+            BitSet revoked = pendingRevocations.getOrDefault(world, Map.of()).get(chunkKey(x, z));
+            if (revoked != null) revoked.clear(bit);
+        }
         BitSet bits = worlds.computeIfAbsent(world, ignored -> new HashMap<>())
                 .computeIfAbsent(chunkKey(x, z), ignored -> new BitSet());
         if (bits.get(bit)) return true;
@@ -92,18 +101,48 @@ final class OwnershipLedger {
         return true;
     }
 
-    synchronized void remove(String world, int x, int y, int z) {
+    /** Releases ownership in memory; returns true if the position was owned. Cheap enough for event handlers. */
+    synchronized boolean remove(String world, int x, int y, int z) {
+        return remove(world, x, y, z, true);
+    }
+
+    private boolean remove(String world, int x, int y, int z, boolean live) {
         int bit = bit(x, y, z);
-        if (bit < 0) return;
+        if (bit < 0) return false;
+        if (live && !ready) {
+            // Remember revocations until persisted ledgers and journal backfill have been merged.
+            pendingRevocations.computeIfAbsent(world, ignored -> new HashMap<>())
+                    .computeIfAbsent(chunkKey(x, z), ignored -> new BitSet()).set(bit);
+        }
         Map<Long, BitSet> chunks = worlds.get(world);
-        if (chunks == null) return;
+        if (chunks == null) return false;
         long key = chunkKey(x, z);
         BitSet bits = chunks.get(key);
-        if (bits == null || !bits.get(bit)) return;
+        if (bits == null || !bits.get(bit)) return false;
         bits.clear(bit);
         total -= 1;
         if (bits.isEmpty()) chunks.remove(key);
         dirty.add(world);
+        return true;
+    }
+
+    private void applyPendingRevocations() {
+        for (var world : pendingRevocations.entrySet()) {
+            Map<Long, BitSet> chunks = worlds.get(world.getKey());
+            if (chunks == null) continue;
+            for (var revoked : world.getValue().entrySet()) {
+                BitSet bits = chunks.get(revoked.getKey());
+                if (bits == null) continue;
+                int before = bits.cardinality();
+                bits.andNot(revoked.getValue());
+                int after = bits.cardinality();
+                if (after == before) continue;
+                total -= before - after;
+                if (bits.isEmpty()) chunks.remove(revoked.getKey());
+                dirty.add(world.getKey());
+            }
+        }
+        pendingRevocations.clear();
     }
 
     synchronized long size() {
@@ -173,7 +212,7 @@ final class OwnershipLedger {
             }
         }
         if (journal == null) {
-            ready = true;
+            markReady();
             flush();
             return;
         }
@@ -190,8 +229,13 @@ final class OwnershipLedger {
             if (persisted.contains(world)) continue;
             backfill(world, job);
         }
-        ready = true;
+        markReady();
         flush();
+    }
+
+    private synchronized void markReady() {
+        applyPendingRevocations();
+        ready = true;
     }
 
     /** Applies one journal job: completed/executing jobs mark non-air targets owned, air targets released. */
@@ -206,8 +250,8 @@ final class OwnershipLedger {
                 int x = block.get("x").getAsInt();
                 int y = block.get("y").getAsInt();
                 int z = block.get("z").getAsInt();
-                if (BuildRules.isAir(block.get("after").getAsString())) remove(world, x, y, z);
-                else record(world, x, y, z);
+                if (BuildRules.isAir(block.get("after").getAsString())) remove(world, x, y, z, false);
+                else record(world, x, y, z, false);
             }
         }
     }

@@ -125,8 +125,7 @@ test("street cells survey terrain, keep trees and other land, and run as a phase
     return y <= g ? "grass_block" : "air";
   });
   const survey = surveyStreet(bot, 0, 0, (x, z) => !(x === 19 && z === 19));
-  assert.notEqual(survey, "unloaded");
-  if (survey === "unloaded") return;
+  if (typeof survey === "string") return assert.fail(survey);
   assert.ok(survey.y === 64 || survey.y === 65);
   assert.equal(survey.ground[5 * 20 + 5], "#");
   assert.equal(survey.ground[19 * 20 + 19], "#");
@@ -138,6 +137,11 @@ test("street cells survey terrain, keep trees and other land, and run as a phase
   assert.ok(job.blocks.every(b => !(b.position[0] === 5 && b.position[2] === 5)));
   assert.ok(job.blocks.every(b => b.position[1] === (b.position[0] >= 10 ? 65 : 64) || b.state.includes("_slab")), "paving replaces the ground block");
   assert.ok(job.blocks.some(b => b.state.includes("_slab")), "a ramp where the street climbs");
+});
+
+test("a street cell that is mostly water is reported blocked, not unloaded", () => {
+  const bot = world((x, y) => y <= 62 ? "sand" : y <= 64 ? "water" : "air");
+  assert.equal(surveyStreet(bot, 0, 0, () => true), "blocked");
 });
 
 test("demolition clears above ground, restores meadow at ground level and fills below", () => {

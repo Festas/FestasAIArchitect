@@ -92,7 +92,7 @@ export function parcelOrigin(i0: number, j0: number, plan: Pick<CastlePlan, "wid
  * Read the parcel from the client's loaded chunks and plan a level platform: fill hollows with dirt and grass,
  * cut knolls and trees down to the median ground. Any player block or water in the footprint rejects the parcel.
  */
-export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">, ox: number, oz: number):
+export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">, ox: number, oz: number, tolerateSigns = false):
   { y: number; blocks: { position: Position; state: string }[] } | "unloaded" | "artificial" | "water" | "steep" | "costly" {
   const feet = bot.entity.position;
   const at = (x: number, y: number, z: number) => bot.blockAt(feet.offset(x - feet.x, y - feet.y, z - feet.z));
@@ -105,7 +105,7 @@ export function surveyParcel(bot: Bot, plan: Pick<CastlePlan, "width" | "depth">
       const block = at(x, y, z);
       if (!block) return "unloaded";
       const name = block.name;
-      if (EMPTY.has(name)) continue;
+      if (EMPTY.has(name) || tolerateSigns && name.endsWith("_sign")) continue;
       if (LIQUID.has(name)) return "water";
       if (GROUND.has(name)) { ground = y; break; }
       if (!NATURAL_TERRAIN.has(name) && !CLEAR.test(name)) return "artificial";
@@ -205,7 +205,7 @@ const VEGETATION = /(short_grass|tall_grass|fern|dandelion|poppy|orchid|allium|b
  * and columns to keep untouched (trees, player blocks, claims). Vegetation above used columns is cleared later.
  */
 export function surveyStreet(bot: Bot, ox: number, oz: number, allowed: (x: number, z: number) => boolean):
-  { y: number; ground: string; vegetation: Map<string, Position[]> } | "unloaded" {
+  { y: number; ground: string; vegetation: Map<string, Position[]> } | "unloaded" | "blocked" {
   const feet = bot.entity.position;
   const at = (x: number, y: number, z: number) => bot.blockAt(feet.offset(x - feet.x, y - feet.y, z - feet.z));
   const top = Math.floor(feet.y) + 40, bottom = Math.floor(feet.y) - 40;
@@ -235,7 +235,7 @@ export function surveyStreet(bot: Bot, ox: number, oz: number, allowed: (x: numb
     columns.set(`${x},${z}`, allowed(wx, wz) ? result : "keep");
   }
   const heights = [...columns.values()].filter((h): h is number => typeof h === "number").sort((a, b) => a - b);
-  if (heights.length < STREET_CELL * STREET_CELL * 0.4) return "unloaded";
+  if (heights.length < STREET_CELL * STREET_CELL * 0.4) return "blocked";
   const y = heights[Math.floor(heights.length / 2)];
   const ground = encodeGround((x, z) => { const h = columns.get(`${x},${z}`)!; return typeof h === "number" ? h - y : h; });
   return { y, ground, vegetation };

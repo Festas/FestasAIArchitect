@@ -82,6 +82,15 @@ final class BuildService {
         throw new BuildException("INTERNAL", "Unsupported build operation");
     }
 
+    /** Revokes bridge ownership for blocks changed by players or the world; main-thread safe, persisted async. */
+    void revokeOwnership(Iterable<Block> blocks) {
+        boolean changed = false;
+        for (Block block : blocks) {
+            changed |= ownership.remove(block.getWorld().getName(), block.getX(), block.getY(), block.getZ());
+        }
+        if (changed) ownership.requestSave(journalIo);
+    }
+
     boolean paused() {
         return paused;
     }

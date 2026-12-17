@@ -536,7 +536,8 @@ export class SettlementLoop {
    * makes every block, and the phased bridge pipeline levels the plot and builds it.
    */
   private async planHouse(bot: Bot, charter: ArchitecturalCharter, valid: () => boolean, choice: Selection,
-    i: number, j: number, ox: number, oz: number, survey: SiteSurvey, town: string, facing?: 0 | 90 | 180 | 270): Promise<string> {
+    i: number, j: number, ox: number, oz: number, survey: SiteSurvey, town: string, facing?: 0 | 90 | 180 | 270,
+    tolerateSigns = false): Promise<string> {
     const cells = this.db.listArchitectCells();
     const rotation = facing ?? rotationToward(i, j, cells, 1);
     const seed = Math.floor(Math.random() * 2_147_483_647);
@@ -560,7 +561,7 @@ export class SettlementLoop {
     recipe ??= fallbackHouse(seed, choice.purpose, climate, `${charter.name.slice(0, 24)} Haus`);
     const plan = generateHouse(recipe, rotation, choice.purpose);
     const offset = Math.floor((CELL_SIZE - HOUSE_PLOT) / 2);
-    const parcel = surveyParcel(bot, plan, ox + offset, oz + offset);
+    const parcel = surveyParcel(bot, plan, ox + offset, oz + offset, tolerateSigns);
     if (typeof parcel === "string") {
       console.info(`Architect skipped cell (${parcel})`);
       if (parcel !== "unloaded") this.db.putArchitectCell({ i, j, kind: "skipped", label: parcel, jobId: null,
@@ -813,6 +814,7 @@ export class SettlementLoop {
       } catch { /* Oversized views are simply not critiqued. */ }
       this.advance("housesSinceLandmark");
       this.advance("townWorks");
+      this.db.setArchitectMeta(`${this.key}house:${state.i0},${state.j0}`, JSON.stringify(state));
       const lines = signLines(job.town ?? this.state.charter()!.name, era, purpose, this.advance("ordinal") + 1);
       lines[1] = state.name.replace(/[^A-Za-z0-9ÄÖÜäöüß -]/g, "").slice(0, 15) || lines[1];
       this.state.remember(`${lines[0]}: ${state.name} (${lines[2]}), ${variant}.`.slice(0, 200));
@@ -828,14 +830,18 @@ export class SettlementLoop {
 
   /** The persisted town master plan, if any. */
   private townPlan(): TownPlan | undefined {
-    const raw = this.db.getArchitectMeta(this.key + "town");
+    const raw = this.db.getArchitectMeta(this.key + "townPlan");
     if (!raw) return undefined;
-    const parsed = TownPlanSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : undefined;
+    try {
+      const parsed = TownPlanSchema.safeParse(JSON.parse(raw));
+      return parsed.success ? parsed.data : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private saveTown(plan: TownPlan) {
-    this.db.setArchitectMeta(this.key + "town", JSON.stringify(TownPlanSchema.parse(plan)));
+    this.db.setArchitectMeta(this.key + "townPlan", JSON.stringify(TownPlanSchema.parse(plan)));
   }
 
   private townCells(): TownCell[] {
@@ -877,7 +883,7 @@ export class SettlementLoop {
     const plaza = streets.get(cellKey(...plan.plaza))!;
     if (state.get(cellKey(plaza.i, plaza.j))?.state === "skipped") {
       // The chosen square turned out unusable: draw a new plan around another plaza.
-      this.db.setArchitectMeta(this.key + "town", "");
+      this.db.setArchitectMeta(this.key + "townPlan", "");
       return "town-replan";
     }
     if (!state.has(cellKey(plaza.i, plaza.j))) return this.planStreet(bot, charter, plan, plaza, cells, valid, walker);
@@ -932,6 +938,12 @@ export class SettlementLoop {
   }
 
   private async approachCell(bot: Bot, walker: SurvivalActions, i: number, j: number) {
+    const tries = this.advance(`townApproach:${i},${j}`);
+    if (tries >= 8) {
+      this.db.setArchitectMeta(`${this.key}townApproach:${i},${j}`, "0");
+      this.skipCell(i, j, "unreachable");
+      return "skipped";
+    }
     const [x, z] = cellOrigin(i, j);
     const target: Position = [x + 9, Math.floor(bot.entity.position.y), z + 9];
     try {
@@ -966,7 +978,7 @@ export class SettlementLoop {
     if (!valid()) return "paused";
     const survey = surveyStreet(bot, ox, oz, (x, z) => land.column(x - ox, z - oz).claimAllowed && !reserved(this.db, x, z));
     if (survey === "unloaded") return this.approachCell(bot, walker, street.i, street.j);
-    if ([...survey.ground].filter(c => c !== "#" && c !== "~").length < CELL_SIZE * CELL_SIZE * 0.35) {
+    if (survey === "blocked") {
       // Water or other people's land: route the town around it.
       this.db.transaction(() => {
         this.skipCell(street.i, street.j, "street-blocked");
@@ -1009,9 +1021,11 @@ export class SettlementLoop {
     if (!this.loaded(bot, plot.i, plot.j)) return this.approachCell(bot, walker, plot.i, plot.j);
     const { land, survey } = await inspectSite(this.reader, this.bounds, plot.i, plot.j, this.local());
     if (!valid()) return "paused";
+    // A cleared redevelopment cell may keep our own lore sign; only claims and depots rule it out.
+    const redevelop = this.db.getArchitectMeta(this.key + "townRedevelop") === cellKey(plot.i, plot.j);
     for (let x = 0; x < CELL_SIZE; x++) for (let z = 0; z < CELL_SIZE; z++) {
       const column = land.column(x, z);
-      const reason = !column.claimAllowed ? "claim" : column.artificial ? "artificial" : reserved(this.db, ox + x, oz + z) ? "reserved" : undefined;
+      const reason = !column.claimAllowed ? "claim" : column.artificial && !redevelop ? "artificial" : reserved(this.db, ox + x, oz + z) ? "reserved" : undefined;
       if (reason) {
         this.skipCell(plot.i, plot.j, reason);
         return "skipped";
@@ -1022,8 +1036,9 @@ export class SettlementLoop {
     choice.purpose = plot.purpose;
     const district = plan.names.districts[plot.district] ?? plan.names.districts[0];
     choice.district = district.name.slice(0, 128);
-    this.db.setArchitectMeta(this.key + "townRedevelop", "");
-    return this.planHouse(bot, charter, valid, choice, plot.i, plot.j, ox, oz, survey, charter.name, FACING[plot.side]);
+    const outcome = await this.planHouse(bot, charter, valid, choice, plot.i, plot.j, ox, oz, survey, charter.name, FACING[plot.side], redevelop);
+    if (outcome !== "paused") this.db.setArchitectMeta(this.key + "townRedevelop", "");
+    return outcome;
   }
 
   private finishStreet(state: LandmarkState, job: PhysicalProject, complete: boolean) {
@@ -1066,6 +1081,7 @@ export class SettlementLoop {
       this.db.setArchitectMeta(this.key + "demolishPrevious", "");
       if (cleared) {
         this.db.deleteArchitectCell(state.i0, state.j0);
+        this.db.setArchitectMeta(`${this.key}house:${state.i0},${state.j0}`, "");
         this.db.setArchitectMeta(this.key + "townRedevelop", cellKey(state.i0, state.j0));
         this.state.remember(`${state.name} wurde abgetragen; an seiner Stelle entsteht etwas Besseres.`.slice(0, 200));
       } else {
@@ -1128,6 +1144,7 @@ export class SettlementLoop {
     const at = (x: number, y: number, z: number) => bot.blockAt(feet.offset(x - feet.x, y - feet.y, z - feet.z));
     const base = Math.floor(feet.y);
     const blocks: Position[] = [];
+    const logs: Position[] = [];
     const stances: Position[] = [];
     const grounds: number[] = [];
     for (let x = ox; x < ox + CELL_SIZE; x++) for (let z = oz; z < oz + CELL_SIZE; z++) {
@@ -1140,12 +1157,28 @@ export class SettlementLoop {
         if (["air", "cave_air", "void_air"].includes(name)) continue;
         if (/sign|chest|barrel|bed|shulker|banner|spawner|furnace|hopper|lectern|beacon/.test(name)) continue;
         if (/^(grass_block|dirt|coarse_dirt|rooted_dirt|stone|andesite|diorite|granite|sand|gravel|deepslate|tuff|podzol|mud|clay|dirt_path)$/.test(name)) { ground = y; break; }
-        if (/(_log|_leaves)$/.test(name) || /grass|fern|flower|tulip|poppy|dandelion|bush|petals/.test(name)) continue;
+        if (/_leaves$/.test(name) || /grass|fern|flower|tulip|poppy|dandelion|bush|petals/.test(name)) continue;
+        if (/_log$/.test(name)) { logs.push([x, y, z]); continue; }
         blocks.push([x, y, z]);
       }
       if (ground !== undefined && blocks.length === before) {
         grounds.push(ground);
         if ((x - ox) % 4 === 0 && (z - oz) % 4 === 0) stances.push([x, ground, z]);
+      }
+    }
+    // Timber frames go with the building; free-standing trees stay.
+    const building = new Set(blocks.map(String));
+    for (const log of logs) {
+      const touches = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+        .some(([a, b, c]) => building.has(String([log[0] + a, log[1] + b, log[2] + c])));
+      if (touches || bot.blockAt(feet.offset(log[0] - feet.x, log[1] - feet.y, log[2] - feet.z))?.name.startsWith("stripped_")) blocks.push(log);
+    }
+    // Our own expert design is known exactly: remove all of it.
+    const own = this.db.getArchitectMeta(`${this.key}house:${i},${j}`);
+    if (own) {
+      const known = new Set(blocks.map(String));
+      for (const b of landmarkBlocks(JSON.parse(own) as LandmarkState)) {
+        if (!known.has(String(b.position)) && !/sign|banner/.test(b.state)) { blocks.push(b.position); known.add(String(b.position)); }
       }
     }
     if (blocks.length < 20 || !stances.length) return "town-reviewed";

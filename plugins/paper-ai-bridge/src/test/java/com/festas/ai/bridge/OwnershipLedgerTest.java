@@ -16,6 +16,38 @@ public final class OwnershipLedgerTest {
         persistsAndReloads();
         capStopsRecording();
         backfillsOnceFromJournals();
+        externalChangesRevokeOwnership();
+    }
+
+    private static void externalChangesRevokeOwnership() throws Exception {
+        Path folder = Files.createTempDirectory("festas-ownership-revoke-");
+        try {
+            OwnershipLedger ledger = new OwnershipLedger(folder.resolve("ownership"), 100, null);
+            ledger.initialize(null);
+            ledger.record("survival", 3, 64, 3);
+            ledger.flush();
+            check(ledger.remove("survival", 3, 64, 3), "revoking an owned position reports a change");
+            check(!ledger.remove("survival", 3, 64, 3) && !ledger.remove("lobby", 3, 64, 3),
+                    "revoking unowned positions is a cheap no-op");
+            ledger.flush();
+            OwnershipLedger reloaded = new OwnershipLedger(folder.resolve("ownership"), 100, null);
+            reloaded.initialize(null);
+            check(!reloaded.isOwned("survival", 3, 64, 3), "revocation is persisted");
+
+            reloaded.record("survival", 4, 64, 4);
+            reloaded.record("survival", 5, 64, 5);
+            reloaded.flush();
+            OwnershipLedger starting = new OwnershipLedger(folder.resolve("ownership"), 100, null);
+            check(!starting.remove("survival", 4, 64, 4), "nothing is owned before the ledger is loaded");
+            starting.remove("survival", 5, 64, 5);
+            check(starting.record("survival", 5, 64, 5), "a later bridge placement supersedes the revocation");
+            starting.initialize(null);
+            check(!starting.isOwned("survival", 4, 64, 4), "revocations during startup survive the file merge");
+            check(starting.isOwned("survival", 5, 64, 5), "re-placed blocks stay owned");
+            check(starting.size() == 1, "size reflects startup revocations");
+        } finally {
+            delete(folder);
+        }
     }
 
     private static void recordRemoveAndBounds() {
