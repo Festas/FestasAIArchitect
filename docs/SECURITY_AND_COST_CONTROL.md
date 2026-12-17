@@ -46,6 +46,9 @@ Eingabe-/Ausgabetokens, nicht als Zusage eines Tarifs. Gleiches Tagesbudget und 
 429-Sperre wie beim Hauptmodell. Keine Web- oder Servertools. Nach Fehlern bleibt das betroffene
 Modell für Kritiken 24 Stunden gesperrt; das Hauptmodell ist Reserve. `llm_model_*` zeigt
 abgerechnete bzw. ungeklärte Anfragen pro UTC-Tag.
+Bei einem Gateway-Fehler des Hauptplaners kann der nächste reguläre Planungsaufruf
+3.1 Flash Lite nutzen, sofern dessen Wartezeit abgelaufen ist. Kein sofortiger
+Zweitversuch, kein Ausweichen bei 429 oder erschöpftem Budget.
 Der Bot handelt als Spieler ohne OP. Diese Aktionen sind nicht im `build.apply`-Undo-Journal.
 
 Alle Provider-Aufrufe müssen über ein gemeinsames Gateway und atomare SQLite-Reservierung laufen. `MAX_DAILY_LLM_BUDGET_USD` und `MAX_DAILY_LLM_TOKENS` gelten insgesamt für Chat, Planung, Vision und Retries; UTC-Tag. Beispielwerte in `.env.example` sind Obergrenzen, keine Zusicherung tatsächlicher Rechnungen. Zusätzlich standardmäßig max. 30 Chat-Aufrufe/Minute global und 3/Minute pro Spieler, 1 Planung/20 Minuten, 2 Vision-Läufe pro Projekt plus initiale Prüfung, 2 Repair-Iterationen pro Ursprungsprojekt. Eingabe-/Ausgabetoken und Bildanzahl/-größe je Anfrage begrenzen; Timeouts und Retries zählen ebenfalls.
