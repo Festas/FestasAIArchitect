@@ -272,8 +272,8 @@ test("the bot speaks through the bridge with plain, schema-valid text and falls 
     async request(input: unknown) {
       sent.push(BridgeRequestSchema.parse(input));
       const { requestId } = input as { requestId: string };
-      return (code ? { schemaVersion: 1, requestId, status: "error", error: { code, message: "x" } }
-        : { schemaVersion: 1, requestId, status: "ok", snapshotKey: "k" }) as BridgeResponse;
+      return (code ? { schemaVersion: 1, requestId, status: "error", snapshotKey: null, error: { code, message: "x" } }
+        : { schemaVersion: 1, requestId, status: "ok", snapshotKey: "k", error: null }) as BridgeResponse;
     },
     async getSnapshot() { throw new Error("unused"); }
   } as unknown as ArchitectBridge;
