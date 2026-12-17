@@ -1,6 +1,11 @@
 import type { LLMProvider, LLMTextRequest, LLMTextResponse } from "@festas/shared";
 import { object, postJson, providerHttpOptions, tokenCount, validateTextRequest } from "./llm-http.js";
 
+/** Tier-1 reasoning models used by the architect pool. They keep their default thinking; thoughts count as output. */
+export const REASONING_MODELS = new Set([
+  "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview"
+]);
+
 export class GeminiProvider implements LLMProvider {
   private readonly disableThinking: boolean;
 
@@ -15,7 +20,8 @@ export class GeminiProvider implements LLMProvider {
   }
 
   supportsGatewayModel(model: string): boolean {
-    return this.disableThinking && ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"].includes(model);
+    return this.disableThinking && (REASONING_MODELS.has(model) ||
+      ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"].includes(model));
   }
 
   async generateText(request: LLMTextRequest): Promise<LLMTextResponse> {
@@ -23,6 +29,7 @@ export class GeminiProvider implements LLMProvider {
     if (this.disableThinking && !this.supportsGatewayModel(request.model)) throw new Error("Unsupported Gemini model");
     const model = this.disableThinking && request.model === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : request.model;
     const minimalThinking = model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite";
+    const reasoning = REASONING_MODELS.has(model);
     const result = object(await postJson(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       { "x-goog-api-key": this.apiKey },
@@ -31,7 +38,7 @@ export class GeminiProvider implements LLMProvider {
         contents: [{ role: "user", parts: [{ text: request.userMessage }] }],
         generationConfig: { maxOutputTokens: request.maxOutputTokens, temperature: 0.7,
           ...(request.responseFormat === "json" ? { responseMimeType: "application/json" } : {}),
-          ...(this.disableThinking ? {
+          ...(this.disableThinking && !reasoning ? {
             thinkingConfig: minimalThinking ? { thinkingLevel: "MINIMAL" } : { thinkingBudget: 0 }
           } : {}) }
       },
@@ -47,7 +54,7 @@ export class GeminiProvider implements LLMProvider {
     const total = usage?.totalTokenCount;
     if (candidate?.finishReason !== "STOP" || !Array.isArray(parts) || parts.length < 1 ||
         !tokenCount(input) || !tokenCount(output) || !tokenCount(thoughts) || !tokenCount(total) ||
-        (this.disableThinking && !minimalThinking && thoughts !== 0) ||
+        (this.disableThinking && !minimalThinking && !reasoning && thoughts !== 0) ||
         !Number.isSafeInteger(input + output + thoughts) || total < input + output + thoughts ||
         (usage?.cachedContentTokenCount != null && (!tokenCount(usage.cachedContentTokenCount) || usage.cachedContentTokenCount > input)) ||
         (usage?.toolUsePromptTokenCount != null && usage.toolUsePromptTokenCount !== 0)) {

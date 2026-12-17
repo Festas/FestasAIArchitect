@@ -99,6 +99,12 @@ test("Gemini credentials can be read from a mounted file and invalid configurati
       () => loadConfig({ ...env, GEMINI_API_KEY: apiKey }),
       (error: unknown) => error instanceof Error && !error.message.includes(apiKey)
     );
+    const freePath = join(directory, "gemini-free");
+    writeFileSync(freePath, "free-key\n", { mode: 0o600 });
+    assert.equal(loadConfig({ ...env, GEMINI_FREE_API_KEY_FILE: freePath }).geminiFreeApiKey, "free-key");
+    writeFileSync(freePath, `${apiKey}\n`, { mode: 0o600 });
+    assert.equal(loadConfig({ ...env, GEMINI_FREE_API_KEY_FILE: freePath }).geminiFreeApiKey, undefined,
+      "the fallback copy of the main key is not treated as a separate free tier");
     writeFileSync(secretPath, "\n");
     assert.throws(() => loadConfig(env), /GEMINI_API_KEY_FILE must not be empty/);
     assert.throws(

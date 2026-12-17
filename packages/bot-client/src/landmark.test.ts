@@ -1,0 +1,89 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { Bot } from "mineflayer";
+import { fallbackCastle, generateCastle } from "@festas/city-planner";
+import { PhysicalProjectSchema, type Position } from "@festas/shared";
+import { MODEL_POOL, takeModelSlot } from "./architect-provider.js";
+import { BotDatabase, type ArchitectCellRow } from "./database.js";
+import { landmarkJob, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
+import { nearbyBatch } from "./project-batch.js";
+
+const cell = (i: number, j: number, state: ArchitectCellRow["state"] = "built"): ArchitectCellRow =>
+  ({ i, j, state, kind: "residence", label: "x", attempts: 1, jobId: null, updatedAt: 0 });
+
+function world(at: (x: number, y: number, z: number) => string | undefined) {
+  const position = { x: 0.5, y: 65, z: 0.5,
+    offset(dx: number, dy: number, dz: number) { return { x: this.x + dx, y: this.y + dy, z: this.z + dz }; } };
+  return { entity: { position },
+    blockAt: (p: { x: number; y: number; z: number }) => {
+      const name = at(Math.floor(p.x), Math.floor(p.y), Math.floor(p.z));
+      return name === undefined ? null : { name };
+    } } as unknown as Bot;
+}
+
+test("landmark parcels sit beside the settlement and face their gate toward it", () => {
+  const cells = [cell(0, 0), cell(1, 0), cell(0, 1, "pending")];
+  const sites = landmarkSites(cells, new Set());
+  assert.ok(sites.length > 0);
+  for (const [i0, j0] of sites) for (const c of cells) assert.ok(!(c.i >= i0 && c.i < i0 + 3 && c.j >= j0 && c.j < j0 + 3));
+  assert.ok(!landmarkSites(cells, new Set([sites[0].join(",")])).some(s => s.join() === sites[0].join()));
+  assert.equal(rotationToward(0, -4, cells), 0);
+  assert.equal(rotationToward(0, 3, cells), 180);
+  assert.equal(rotationToward(-4, 0, cells), 270);
+  assert.equal(rotationToward(3, 0, cells), 90);
+});
+
+test("parcel survey levels gentle terrain, clears trees and refuses player builds or water", () => {
+  const plan = { width: 20, depth: 20 };
+  const hill = (x: number, z: number) => 64 + (x > 15 ? 2 : 0) - (z < 2 ? 1 : 0);
+  const meadow = world((x, y, z) => {
+    if (x === 5 && z === 5 && y > 64 && y <= 69) return "oak_log";
+    if (Math.abs(x - 5) <= 1 && Math.abs(z - 5) <= 1 && y === 69) return "oak_leaves";
+    return y <= hill(x, z) ? "grass_block" : "air";
+  });
+  const site = surveyParcel(meadow, plan, 0, 0);
+  assert.ok(typeof site === "object");
+  assert.equal(site.y, 64);
+  assert.ok(site.blocks.some(b => String(b.position) === "5,66,5" && b.state === "minecraft:air"));
+  assert.ok(site.blocks.some(b => String(b.position) === "18,66,10" && b.state === "minecraft:air"));
+  assert.ok(site.blocks.some(b => String(b.position) === "3,64,0" && b.state.startsWith("minecraft:grass_block")));
+  assert.equal(surveyParcel(world((x, y, z) => x === 3 && z === 3 && y === 65 ? "chest" : y <= 64 ? "dirt" : "air"), plan, 0, 0), "artificial");
+  assert.equal(surveyParcel(world((x, y) => y <= 63 ? "dirt" : y === 64 ? (x === 2 ? "water" : "dirt") : "air"), plan, 0, 0), "water");
+  assert.equal(surveyParcel(world((x, y) => y <= 64 + (x >= 10 ? 20 : 0) ? "stone" : "air"), plan, 0, 0), "steep");
+});
+
+test("landmark phases are valid physical jobs: platform first, then the castle in world coordinates", () => {
+  const recipe = fallbackCastle(4, "Burg Tal", "plains");
+  const site = [{ position: [10, 64, 10] as Position, state: "minecraft:air" }];
+  const state = landmarkState(recipe, 90, 0, 0, [100, 64, 200], site);
+  const first = PhysicalProjectSchema.parse(landmarkJob(state, "AUTONOMOUS_SURVIVAL", "Tal"));
+  assert.deepEqual(first.blocks, site);
+  assert.equal(first.landmark?.phases, 1 + generateCastle(recipe, 90).phases.length);
+  const walls = PhysicalProjectSchema.parse(landmarkJob({ ...state, phase: 1 }, "AUTONOMOUS_SURVIVAL", "Tal"));
+  assert.ok(walls.blocks.every(b => b.position[0] >= 100 && b.position[1] >= 64 && b.position[2] >= 200));
+  assert.ok(walls.blocks.some(b => b.state.includes("[")));
+});
+
+test("stateful targets compare by base name and decorations wait for their supporting level", () => {
+  const blocks = [
+    { position: [2, 65, 0] as Position, state: "minecraft:stone_brick_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]" },
+    { position: [3, 65, 0] as Position, state: "minecraft:stone_bricks" },
+    { position: [3, 65, 1] as Position, state: "minecraft:red_wall_banner[facing=south]" }
+  ];
+  const before = world((x, y, z) => y === 64 ? "stone" : x === 2 && y === 65 && z === 0 ? "stone_brick_stairs" : "air");
+  assert.deepEqual(nearbyBatch(before, blocks, 0, undefined, 8).map(b => b.position), [[3, 65, 0]]);
+  const after = world((x, y, z) => y === 64 ? "stone" : y === 65 && z === 0 && x >= 2 ? "stone_bricks" : "air");
+  assert.deepEqual(nearbyBatch(after, blocks, 0, undefined, 8).map(b => b.position), [[3, 65, 1]]);
+});
+
+test("each pooled model keeps its own minimum gap and daily cap", () => {
+  const db = new BotDatabase(":memory:");
+  const model = { ...MODEL_POOL.architect[0], gapMs: 60_000, rpd: 2 };
+  const t0 = Date.parse("2026-12-20T10:00:00Z");
+  assert.equal(takeModelSlot(db, model, t0), true);
+  assert.equal(takeModelSlot(db, model, t0 + 30_000), false);
+  assert.equal(takeModelSlot(db, model, t0 + 60_000), true);
+  assert.equal(takeModelSlot(db, model, t0 + 600_000), false, "daily cap reached");
+  assert.equal(takeModelSlot(db, model, Date.parse("2026-12-21T00:01:00Z")), true, "new UTC day");
+  assert.equal(takeModelSlot(db, MODEL_POOL.architect[1], t0), true, "caps are per model");
+});

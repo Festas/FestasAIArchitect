@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
-import { VolumeSnapshotSchema, type BuildApplyRequest, type PhysicalProject, type Position } from "@festas/shared";
+import { baseBlock, VolumeSnapshotSchema, type BuildApplyRequest, type PhysicalProject, type Position } from "@festas/shared";
 import type { CityArchitect } from "./architect-loop.js";
 
 type Reader = Pick<CityArchitect, "snapshot">;
@@ -13,17 +13,26 @@ export const NATURAL_TERRAIN = new Set([
   "short_grass", "tall_grass", "fern", "large_fern", "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet",
   "red_tulip", "orange_tulip", "white_tulip", "pink_tulip", "oxeye_daisy", "cornflower", "lily_of_the_valley",
   "sunflower", "lilac", "rose_bush", "peony", "dead_bush", "sweet_berry_bush", "moss_carpet", "pink_petals", "bush",
-  "firefly_bush", "leaf_litter", "short_dry_grass", "tall_dry_grass", "wildflowers", "glow_lichen", "vine"
+  "firefly_bush", "leaf_litter", "short_dry_grass", "tall_dry_grass", "wildflowers", "glow_lichen", "vine",
+  "sandstone", "red_sandstone", "mud", "sugar_cane", "pumpkin", "melon", "brown_mushroom", "red_mushroom", "cactus",
+  "azalea", "flowering_azalea", "azalea_leaves", "flowering_azalea_leaves", "mangrove_roots",
+  ...["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak"]
+    .flatMap(wood => [`${wood}_log`, `${wood}_leaves`])
 ]);
+
+/** Blocks that need their supporting wall or post in place first; they go after structure on the same level. */
+const DECOR = /(lantern|banner|torch|_sign)$/;
 
 export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot.entity.position, reach = 5,
   max = 16, skip: ReadonlySet<string> = new Set()): Blocks {
   const distance = ([x,y,z]: Position) => Math.hypot(x+.5-feet.x, y+.5-feet.y, z+.5-feet.z);
   const writable = ({position: [x,y,z], state}: Blocks[number]) => {
     const name = bot.blockAt(feet.offset(x-feet.x,y-feet.y,z-feet.z))?.name;
-    return name !== undefined && "minecraft:" + name !== state && (name === "air" || NATURAL_TERRAIN.has(name));
+    return name !== undefined && name !== baseBlock(state) && (name === "air" || NATURAL_TERRAIN.has(name));
   };
-  const air = blocks.filter(b => distance(b.position) <= reach && !skip.has(String(b.position)) && writable(b))
+  const open = blocks.filter(b => distance(b.position) <= reach && !skip.has(String(b.position)) && writable(b));
+  const structural = Math.min(...open.filter(b => !DECOR.test(baseBlock(b.state))).map(b => b.position[1]));
+  const air = open.filter(b => !DECOR.test(baseBlock(b.state)) || b.position[1] < structural)
     .sort((a,b) => a.position[1] - b.position[1] || distance(a.position) - distance(b.position));
   // Keep the entire batch volume clear of the bot's bounding box, not just individual targets.
   const sides = [
@@ -94,7 +103,7 @@ export async function inspectBatch(reader: Reader, world: string, blocks: Blocks
   const height = max[1]-min[1]+1, depth = max[2]-min[2]+1;
   const actual = blocks.map(({position: [x,y,z]}) =>
     snap.palette[snap.indices[((x-min[0])*depth + z-min[2])*height + y-min[1]]]?.split("[")[0]);
-  if (actual.every((state,i) => state === blocks[i].state)) return "confirmed";
+  if (actual.every((state,i) => state === "minecraft:" + baseBlock(blocks[i].state))) return "confirmed";
   if (actual.every((state,i) => state === (before[i] ?? "minecraft:air"))) return "unchanged";
   console.warn("Architect bridge readback mismatch");
   return "unknown";

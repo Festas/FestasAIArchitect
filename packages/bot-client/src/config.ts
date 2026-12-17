@@ -15,6 +15,8 @@ export interface BotConfig {
   switchCooldownMs: number;
   sqlitePath: string;
   geminiApiKey: string;
+  /** Free-tier key for chat and lightweight planner calls; the main key then serves only the Tier-1 pool. */
+  geminiFreeApiKey?: string;
   geminiModel: string;
   priceTableVersion: string;
   dailyBudgetMicrousd: number;
@@ -28,6 +30,8 @@ export interface ArchitectConfig {
   frontier?: boolean;
   bridgeBuild?: boolean;
   bridgeReach?: number;
+  /** Use the Tier-1 model portfolio (architect, critics, designers) with per-model caps. */
+  modelPool?: boolean;
   redisHost: string;
   redisPort: number;
   redisUsername: string;
@@ -98,6 +102,7 @@ export function loadArchitectConfig(env: NodeJS.ProcessEnv): ArchitectConfig | u
     zone: { minX: limits.minX, maxX: limits.maxX, minZ: limits.minZ, maxZ: limits.maxZ },
     frontier: env.ARCHITECT_FRONTIER === "true" && !env.AI_SETTLEMENT_BOUNDS,
     bridgeBuild: env.ARCHITECT_BRIDGE_BUILD === "true",
+    modelPool: env.ARCHITECT_MODEL_POOL === "true",
     bridgeReach: Math.min(95, Math.max(1, Number.parseInt(env.ARCHITECT_BRIDGE_REACH ?? "5", 10) || 5)),
     intervalMs,
     maxRadiusCells,
@@ -173,6 +178,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     if (!geminiApiKey) throw new Error("GEMINI_API_KEY_FILE must not be empty");
   }
 
+  let geminiFreeApiKey: string | undefined;
+  const freeKeyFile = env.GEMINI_FREE_API_KEY_FILE?.trim();
+  if (freeKeyFile) {
+    try {
+      const freePath = resolve(freeKeyFile);
+      const freeStat = statSync(freePath);
+      if (freeStat.isFile() && freeStat.size > 0 && freeStat.size <= 4096) {
+        geminiFreeApiKey = readFileSync(freePath, "utf8").trim() || undefined;
+      }
+    } catch {
+      throw new Error("GEMINI_FREE_API_KEY_FILE could not be read");
+    }
+  }
+
   const priceTableVersion = required(env.LLM_PRICE_TABLE_VERSION, "LLM_PRICE_TABLE_VERSION");
   if (/^(?:replace|unverified)/i.test(priceTableVersion)) {
     throw new Error("LLM_PRICE_TABLE_VERSION must identify an operator-verified price table");
@@ -191,6 +210,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     switchCooldownMs: positiveInteger(env.MC_JOIN_SERVER_COOLDOWN_MS, "MC_JOIN_SERVER_COOLDOWN_MS", 60_000),
     sqlitePath,
     geminiApiKey,
+    ...(geminiFreeApiKey && geminiFreeApiKey !== geminiApiKey ? { geminiFreeApiKey } : {}),
     geminiModel: required(env.GEMINI_FLASH_MODEL, "GEMINI_FLASH_MODEL", "gemini-2.5-flash"),
     dailyBudgetMicrousd: parseUsdToMicrousd(budgetUsd),
     dailyTokenBudget: positiveInteger(env.MAX_DAILY_LLM_TOKENS, "MAX_DAILY_LLM_TOKENS", 200_000),

@@ -62,12 +62,15 @@ export function startBotClient(
   dependencies: BotRuntimeDependencies = {}
 ): () => Promise<void> {
   const gemini = config.geminiApiKey ? new GeminiProvider(config.geminiApiKey, { disableThinking: true }) : undefined;
+  // Chat and flash-lite planning stay on the free tier; the paid key only backs the premium model pool.
+  const light = config.geminiFreeApiKey ? new GeminiProvider(config.geminiFreeApiKey, { disableThinking: true }) : gemini;
   if (gemini && !gemini.supportsGatewayModel(config.geminiModel)) {
     throw new Error("Unsupported Gemini chat model");
   }
   if (config.architect && !gemini) throw new Error("Architect requires a Gemini provider");
   const db = new BotDatabase(config.sqlitePath);
-  const provider = gemini && quotaLimited(db, gemini);
+  const provider = light && quotaLimited(db, light);
+  if (config.geminiFreeApiKey) console.info("Gemini free-tier key serves chat and lightweight planning");
   const chat = new ChatService({
     db,
     provider,
@@ -103,7 +106,7 @@ export function startBotClient(
   }) : undefined;
   const settlement = architect && architectConfig && provider
     ? new SettlementLoop(db, architect, architectConfig, config.sqlitePath, config.geminiModel,
-      plannerProvider(config, db, provider, architectConfig.plannerIntervalMs),
+      plannerProvider(config, db, provider, architectConfig.plannerIntervalMs, architectConfig.modelPool ? gemini : undefined),
       (payload: string) => publishStatus(architectConfig, payload))
     : undefined;
   if (settlement) console.info("Architect autonomous settlement enabled");

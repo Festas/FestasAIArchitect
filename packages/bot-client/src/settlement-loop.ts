@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { Bot } from "mineflayer";
 import {
-  inventCharter, readRecipe, saveRecipe, synthesizeRecipe,
-  type GeneratedPlan, type Selection, type SiteSurvey
+  castleElevations, castleMetrics, EXPERT_PRINCIPLES, fallbackCastle, generateCastle, inventCharter, readRecipe, saveRecipe,
+  synthesizeCastle, synthesizeRecipe, type CastleRecipe, type GeneratedPlan, type Selection, type SiteSurvey
 } from "@festas/city-planner";
 import {
-  PhysicalProjectSchema, type PhysicalProject, type SnapshotBounds, type LLMTextRequest, type Position
+  baseBlock, PhysicalProjectSchema, TerrainSnapshotSchema, type ArchitecturalCharter, type PhysicalProject,
+  type SnapshotBounds, type LLMTextRequest, type Position
 } from "@festas/shared";
 import { elevations, visionScore } from "@festas/verifier";
 import { cellOrigin, CELL_SIZE } from "./architect-city.js";
@@ -18,12 +19,31 @@ import { reserved, SurvivalQueue } from "./survival.js";
 import { frontierRoad, inspectBuilt, signLines } from "./frontier.js";
 import { ClaimUnavailable, coords, SurvivalActions, Unreachable, up } from "./survival-actions.js";
 import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.js";
+import {
+  LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
+  rotationToward, surveyParcel, type LandmarkState
+} from "./landmark.js";
 
 interface Planner {
   ready(): boolean;
   call(request: LLMTextRequest): Promise<{text: string}>;
   critiqueReady?(): boolean;
   critique?(evidence: string): Promise<unknown>;
+  architectReady?(): boolean;
+  architect?(request: Omit<LLMTextRequest, "model">): Promise<{text: string}>;
+  review?(evidence: string): Promise<unknown>;
+}
+
+interface LandmarkReview { score: number; strengths: string[]; improve: string[]; note: string }
+const reviewText = (value: unknown, max: number) => typeof value === "string"
+  ? value.replace(/[^\p{L}\p{N} ,.;:'()%/-]/gu, "").trim().slice(0, max) : "";
+function parseReview(value: unknown): LandmarkReview | undefined {
+  if (!value || typeof value !== "object") return;
+  const v = value as Record<string, unknown>;
+  const score = Number(v.score);
+  if (v.schemaVersion !== 1 || !Number.isInteger(score) || score < 1 || score > 10) return;
+  const list = (items: unknown) => Array.isArray(items) ? items.slice(0, 3).map(i => reviewText(i, 80)).filter(Boolean) : [];
+  return { score, strengths: list(v.strengths), improve: list(v.improve), note: reviewText(v.note, 160) };
 }
 
 type Queue = Pick<SurvivalQueue,"tick"|"stock">;
@@ -146,7 +166,7 @@ export class SettlementLoop {
               console.warn(`Architect bridge readback distance ${Math.hypot(x-p.x,y-p.y,z-p.z) <= 48 ? "near" : "far"}`);
               // Server-sent client chunks are the fallback evidence when Paper cannot read the volume back.
               const seen = ordered.every(({position: [x,y,z], state}) =>
-                "minecraft:" + bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name === state);
+                bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name === baseBlock(state));
               return seen ? "confirmed" as const : "unknown" as const;
             });
           if (!valid()) return "bridge-review";
@@ -163,7 +183,11 @@ export class SettlementLoop {
             return "bridge-confirmed";
           }
           if (outcome === "unchanged") console.warn("Architect bridge readback unchanged");
-        } else if (this.bridgeBuild && !executor && this.reader.applyProjectBatch && valid()) {
+        } else if (job.landmark && !executor) {
+          const outcome = this.landmarkProgress(bot, job);
+          if (outcome) return outcome;
+        }
+        if (!pending && this.bridgeBuild && !executor && this.reader.applyProjectBatch && valid()) {
           const cursor = this.key + "bridgeCursor";
           const deniedKey = this.key + "bridgeDenied";
           const saved: { project?: string; retry?: Record<string, number> } =
@@ -171,7 +195,7 @@ export class SettlementLoop {
           const denied = Object.entries(saved.project === job.id ? saved.retry ?? {} : {})
             .filter(([, at]) => at > Date.now());
           const blocks = nearbyBatch(bot, job.blocks, this.advance("bridgeCursor"), p, this.reach(),
-            Date.now() < this.singleUntil ? 1 : 16, new Set(denied.map(([key]) => key)));
+            Date.now() < this.singleUntil ? 1 : job.landmark ? 48 : 16, new Set(denied.map(([key]) => key)));
           if (blocks.length) {
             const request = projectBatchRequest(this.bounds.world, job.id, blocks);
             const before = blocks.map(({position: [x,y,z]}) => bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name)
@@ -181,7 +205,12 @@ export class SettlementLoop {
             }));
             const result = await this.reader.applyProjectBatch(request);
             if (!valid()) return "paused";
-            if (result.status === "completed") return "bridge-written";
+            if (result.status === "completed") {
+              // The bridge reports completion after the last tick, so the readback may run on the next step.
+              this.db.setArchitectMeta(batchKey, JSON.stringify({ project: job.id, positions: blocks.map(b => String(b.position)),
+                deadline: Date.now(), before }));
+              return "bridge-written";
+            }
             console.warn(`Architect build ${result.worldState === "unchanged" ? "deferred" : "partial"} (${result.error.code})`);
             // An older bridge without build.reach rejects distant targets; fall back to arm's length.
             if (result.error.code === "BOUNDS" && this.reach() > 5) this.narrowUntil = Date.now() + 10 * 60_000;
@@ -287,6 +316,8 @@ export class SettlementLoop {
             }
           }
         }
+        // Landmarks are only ever placed through the guarded bridge, never gathered by hand.
+        if (job.landmark) return "landmark-building";
         const action = async (point: Position, material: string, lines?: string[]) => {
           if (!valid()) return false;
           if (distance(point, coords(bot.entity.position)) > 5) {
@@ -305,7 +336,7 @@ export class SettlementLoop {
         }
         const placed = job.blocks.filter(({ position: [x,y,z], state }) =>
           bot.blockAt?.(bot.entity.position.offset(x-bot.entity.position.x,y-bot.entity.position.y,z-bot.entity.position.z))
-            ?.name === state.slice("minecraft:".length)).length;
+            ?.name === baseBlock(state)).length;
         const result = !executor && this.bridgeBuild && placed === job.blocks.length ? "completed" : await queue.tick(job);
         if (placed !== this.placed) {
           this.placed = placed;
@@ -375,6 +406,19 @@ export class SettlementLoop {
         return "founded";
       }
 
+      const pendingReview = this.db.getArchitectMeta(this.key + "landmarkReview");
+      if (pendingReview && this.planner.review) {
+        const reviewed = await this.reviewLandmark(bot, JSON.parse(pendingReview) as LandmarkState).catch(() => {
+          console.warn("Architect landmark review unavailable");
+          return undefined;
+        });
+        if (!valid()) return "paused";
+        if (reviewed) return reviewed;
+      }
+      if (this.bridgeBuild && this.landmarkDue()) {
+        const outcome = await this.planLandmark(bot, charter, valid);
+        if (outcome) return outcome;
+      }
       if (this.bridgeBuild && this.planner.critiqueReady?.() && this.planner.critique) {
         const target = this.state.reviewTarget();
         if (target) {
@@ -471,6 +515,196 @@ export class SettlementLoop {
     }
   }
 
+  private landmarkDue() {
+    if (this.db.getArchitectMeta(this.key + "landmark")) return false;
+    if (Number(this.db.getArchitectMeta(this.key + "landmarkRetryAt") ?? 0) > Date.now()) return false;
+    const count = Number(this.db.getArchitectMeta(this.key + "landmarkCount") ?? 0);
+    const houses = this.db.listArchitectCells().filter(c => c.state === "built" && c.kind !== "landmark").length;
+    return count === 0 ? houses >= 1 : Number(this.db.getArchitectMeta(this.key + "housesSinceLandmark") ?? 0) >= 3;
+  }
+
+  private landmarkHistory(): { name: string; recipe: CastleRecipe; reviews: LandmarkReview[] }[] {
+    try { return JSON.parse(this.db.getArchitectMeta(this.key + "landmarks") ?? "[]"); } catch { return []; }
+  }
+
+  /** Design (model or deterministic), site, claim-check and queue a castle as phased bridge jobs. */
+  private async planLandmark(bot: Bot, charter: ArchitecturalCharter, valid: () => boolean): Promise<string | undefined> {
+    const recipeKey = this.key + "landmarkRecipe";
+    let recipe: CastleRecipe | undefined;
+    try { recipe = JSON.parse(this.db.getArchitectMeta(recipeKey) || "null") ?? undefined; } catch { recipe = undefined; }
+    const history = this.landmarkHistory();
+    if (!recipe) {
+      const local = this.local();
+      const seed = Math.floor(Math.random() * 2_147_483_647);
+      if (this.planner.architectReady?.() && this.planner.architect) {
+        try {
+          recipe = await synthesizeCastle({
+            settlement: charter.name, climate: local.biomes.slice(0, 3).map(b => b.name).join(", "),
+            identity: charter.identity, materials: [...local.woods, ...local.stones].slice(0, 12),
+            lessons: history.flatMap(h => h.reviews).slice(-6)
+              .map(r => ({ score: r.score, improve: r.improve.join("; ").slice(0, 240), note: r.note })),
+            principles: EXPERT_PRINCIPLES,
+            previous: history.slice(-4).map(h => `${h.recipe.palette}/${h.recipe.roof}/${h.recipe.towerShape}/${h.recipe.towerRoof}/${h.recipe.keep.roof}`)
+          }, "architect", request => this.planner.architect!(request));
+          recipe = { ...recipe, seed };
+          console.info("Architect landmark designed by model");
+        } catch {
+          console.warn("Architect landmark design fallback");
+        }
+        if (!valid()) return "paused";
+      }
+      recipe ??= fallbackCastle(seed, `Burg ${charter.name}`.slice(0, 48), local.biomes[0]?.name ?? "");
+      this.db.setArchitectMeta(recipeKey, JSON.stringify(recipe));
+    }
+    const badKey = this.key + "landmarkBad";
+    const bad = new Set<string>(JSON.parse(this.db.getArchitectMeta(badKey) ?? "[]"));
+    const cells = this.db.listArchitectCells();
+    let best: { i0: number; j0: number; rotation: 0 | 90 | 180 | 270; ox: number; oz: number; y: number;
+      blocks: LandmarkState["site"] } | undefined;
+    const reasons: string[] = [];
+    for (const [i0, j0] of landmarkSites(cells, bad).slice(0, 6)) {
+      const rotation = rotationToward(i0, j0, cells);
+      const plan = generateCastle(recipe, rotation);
+      const [ox, oz] = parcelOrigin(i0, j0, plan);
+      if (!within(this.bounds, [ox, this.bounds.min[1], oz]) ||
+          !within(this.bounds, [ox + plan.width - 1, this.bounds.max[1], oz + plan.depth - 1])) {
+        bad.add(`${i0},${j0}`);
+        continue;
+      }
+      const parcel = surveyParcel(bot, plan, ox, oz);
+      if (typeof parcel === "string") {
+        reasons.push(parcel);
+        if (parcel !== "unloaded") bad.add(`${i0},${j0}`);
+        continue;
+      }
+      if (!best || parcel.blocks.length < best.blocks.length) best = { i0, j0, rotation, ox, oz, ...parcel };
+    }
+    this.db.setArchitectMeta(badKey, JSON.stringify([...bad].slice(-256)));
+    if (!best) {
+      console.info(`Architect landmark unsited (${[...new Set(reasons)].join(",") || "none"})`);
+      this.db.setArchitectMeta(this.key + "landmarkRetryAt", String(Date.now() + 20 * 60_000));
+      return;
+    }
+    const plan = generateCastle(recipe, best.rotation);
+    // Paper owns claims: every column of the parcel must be buildable for the architect.
+    for (let x = best.ox; x < best.ox + plan.width; x += 30) for (let z = best.oz; z < best.oz + plan.depth; z += 30) {
+      const min: Position = [x, best.y - 4, z];
+      const max: Position = [Math.min(x + 29, best.ox + plan.width - 1), best.y + 4, Math.min(z + 29, best.oz + plan.depth - 1)];
+      const terrain = await this.reader.snapshot("terrain", min, max, TerrainSnapshotSchema);
+      if (!valid()) return "paused";
+      if (terrain.columns.some(column => column.claim !== "allowed")) {
+        console.info("Architect landmark skipped parcel (claim)");
+        bad.add(`${best.i0},${best.j0}`);
+        this.db.setArchitectMeta(badKey, JSON.stringify([...bad].slice(-256)));
+        return "skipped";
+      }
+    }
+    const state = landmarkState(recipe, best.rotation, best.i0, best.j0, [best.ox, best.y, best.oz], best.blocks);
+    const job = landmarkJob(state, this.mode, charter.name);
+    this.db.transaction(() => {
+      for (let a = 0; a < LANDMARK_CELLS; a++) for (let b = 0; b < LANDMARK_CELLS; b++) {
+        this.db.putArchitectCell({ i: best.i0 + a, j: best.j0 + b, kind: "landmark", label: job.schematic, jobId: job.id,
+          attempts: 1, updatedAt: Date.now(), state: "pending" });
+      }
+      this.db.setArchitectMeta(this.key + "landmark", JSON.stringify(state));
+      this.db.setArchitectMeta(recipeKey, "");
+      this.store(job);
+      this.state.remember(`${state.name}: Grundstein gelegt. ${state.lore}`.slice(0, 240));
+    });
+    console.info(`Architect landmark queued ${plan.blocks.length + best.blocks.length} blocks in ${state.phases} phases`);
+    return "landmark-queued";
+  }
+
+  /** Track live progress of the current landmark phase; advance when done or stalled for 15 minutes. */
+  private landmarkProgress(bot: Bot, job: PhysicalProject) {
+    const p = bot.entity.position;
+    const loaded = job.blocks.map(({ position: [x,y,z], state }) => {
+      const block = bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z));
+      return block ? block.name === baseBlock(state) : undefined;
+    });
+    if (loaded.some(seen => seen === undefined)) return;
+    const placed = loaded.filter(Boolean).length;
+    const key = this.key + "landmarkProgress";
+    const saved: { id?: string; placed?: number; at?: number } = JSON.parse(this.db.getArchitectMeta(key) || "{}");
+    const now = Date.now();
+    if (saved.id !== job.id || placed > (saved.placed ?? -1)) {
+      this.db.setArchitectMeta(key, JSON.stringify({ id: job.id, placed, at: now }));
+      if (placed !== this.placed) {
+        this.placed = placed;
+        console.info(`Architect progress ${placed}/${job.blocks.length} landmark ${job.landmark!.phase + 1}/${job.landmark!.phases}`);
+      }
+      if (placed < job.blocks.length) return;
+    } else if (placed < job.blocks.length && now - (saved.at ?? now) < 15 * 60_000) return;
+    if (placed < job.blocks.length) console.warn(`Architect landmark phase stalled ${placed}/${job.blocks.length}`);
+    let state: LandmarkState | undefined;
+    try { state = JSON.parse(this.db.getArchitectMeta(this.key + "landmark") || "null") ?? undefined; } catch { state = undefined; }
+    if (!state || state.id !== job.landmark!.id) {
+      this.db.setSettlementWork(this.key);
+      return "landmark-reset";
+    }
+    if (state.phase + 1 < state.phases) {
+      const next = { ...state, phase: state.phase + 1, site: state.phase + 1 < state.siteChunks ? state.site : [] };
+      this.db.transaction(() => {
+        this.db.setArchitectMeta(this.key + "landmark", JSON.stringify(next));
+        this.db.setSettlementWork(this.key);
+        this.store(landmarkJob(next, this.mode, job.town ?? state.name));
+      });
+      return "landmark-phase";
+    }
+    const era = this.state.era() ?? "EARLY_VILLAGE";
+    const ordinal = this.advance("landmarkCount") + 1;
+    const sign = landmarkSign(state);
+    const name = state.name.replace(/[^A-Za-z0-9ÄÖÜäöüß -]/g, "").trim();
+    const lines = [name.slice(0, 15) || "Burg", name.slice(15, 30) || `Wahrzeichen ${ordinal}`,
+      era.replaceAll("_", " ").slice(0, 15), "Erbaut vom KI"];
+    this.db.transaction(() => {
+      for (let a = 0; a < LANDMARK_CELLS; a++) for (let b = 0; b < LANDMARK_CELLS; b++) {
+        this.db.putArchitectCell({ i: state.i0 + a, j: state.j0 + b, kind: "landmark", label: job.schematic, jobId: job.id,
+          attempts: 1, updatedAt: Date.now(), state: "built" });
+      }
+      this.db.setSettlementWork(this.key);
+      this.db.setArchitectMeta(this.key + "landmark", "");
+      this.db.setArchitectMeta(this.key + "housesSinceLandmark", "0");
+      this.db.setArchitectMeta(this.key + "landmarkReview", JSON.stringify({ ...state, site: [] }));
+      this.db.setArchitectMeta(this.key + "landmarks", JSON.stringify([...this.landmarkHistory(),
+        { name: state.name, recipe: state.recipe, reviews: [] }].slice(-12)));
+      this.state.remember(`${state.name} vollendet: ${state.lore}`.slice(0, 240));
+      if (this.frontier) {
+        this.db.setArchitectMeta(this.key+"sign",JSON.stringify({ target: sign.target, feet: sign.feet, lines }));
+        this.db.setArchitectMeta(this.key+"signTries","0");
+      }
+    });
+    console.info(`Architect landmark built ${state.name.replace(/[^A-Za-z0-9 -]/g, "")}`);
+    return "landmark-built";
+  }
+
+  /** Expert jury on the real, live blocks of a finished castle; the verdict steers the next design. */
+  private async reviewLandmark(bot: Bot, state: LandmarkState) {
+    const p = bot.entity.position;
+    const design = landmarkBlocks(state);
+    const live = design.filter(({ position: [x,y,z], state: block }) =>
+      bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name === baseBlock(block));
+    if (!live.length) return;
+    const [ox, oy, oz] = state.origin;
+    const local = live.map(b => ({ position: [b.position[0]-ox, b.position[1]-oy, b.position[2]-oz] as Position, state: b.state }));
+    const verdict = parseReview(await this.planner.review!(JSON.stringify({
+      name: state.name, recipe: { ...state.recipe, seed: undefined, name: undefined, lore: undefined },
+      completion: Math.round(100 * live.length / design.length), metrics: castleMetrics(local),
+      elevations: castleElevations(local)
+    })));
+    if (verdict === undefined) return;
+    const history = this.landmarkHistory();
+    const entry = [...history].reverse().find(h => h.name === state.name);
+    if (entry) entry.reviews = [...entry.reviews, verdict].slice(-3);
+    this.db.transaction(() => {
+      this.db.setArchitectMeta(this.key + "landmarks", JSON.stringify(history));
+      this.db.setArchitectMeta(this.key + "landmarkReview", "");
+      if (verdict.note) this.state.remember(`Urteil über ${state.name}: ${verdict.note}`.slice(0, 240));
+    });
+    console.info(`Architect landmark reviewed ${verdict.score}/10`);
+    return "landmark-reviewed";
+  }
+
   private store(job: PhysicalProject) {
       this.record(job,"pending");
       this.db.setSettlementWork(this.key, JSON.stringify(job));
@@ -489,6 +723,7 @@ export class SettlementLoop {
         this.record(job, success ? "built" : "partial");
         this.db.setSettlementWork(this.key);
         if (!success) return;
+        if (!job.route) this.advance("housesSinceLandmark");
         if (job.route) this.advance("distance");
         else if (["harbor","outpost"].includes(job.purpose)) {
           this.advance("town");

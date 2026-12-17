@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { blockNameSchema, positionSchema } from "./blueprints.js";
+import { blockNameSchema, blockStateSchema, positionSchema } from "./blueprints.js";
 
 export const SettlementEraSchema = z.enum(["PIONEER_CAMP", "EARLY_VILLAGE", "GROWING_TOWN", "MATURE_CITY"]);
 export type SettlementEra = z.infer<typeof SettlementEraSchema>;
@@ -45,9 +45,16 @@ export const PhysicalProjectSchema = z.strictObject({
   repair: z.int().min(0).max(2).optional(),
   route: z.enum(["road", "bridge"]).optional(),
   town: z.string().max(60).optional(),
+  /** Phase of a multi-phase landmark (castle). Landmark blocks may carry full block states. */
+  landmark: z.strictObject({
+    id: z.uuid(), name: z.string().min(1).max(48), phase: z.int().min(0).max(63), phases: z.int().min(1).max(64)
+  }).optional(),
   i: z.int(), j: z.int(),
   origin: positionSchema,
-  blocks: z.array(z.strictObject({ position: positionSchema, state: blockNameSchema })).min(1).max(4096),
+  blocks: z.array(z.strictObject({ position: positionSchema, state: blockStateSchema })).min(1).max(4096),
   roads: z.array(positionSchema).min(1).max(100)
 });
 export type PhysicalProject = z.infer<typeof PhysicalProjectSchema>;
+
+/** Block name without namespace and properties, e.g. "oak_stairs" for "minecraft:oak_stairs[facing=north]". */
+export const baseBlock = (state: string) => state.replace(/^minecraft:/, "").split("[")[0];

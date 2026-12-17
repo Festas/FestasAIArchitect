@@ -113,6 +113,7 @@ jobs:
         shell: bash
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_API_KEY_FREE: ${{ secrets.GEMINI_API_KEY_FREE }}
           AI_BOT_REDIS_PASSWORD: ${{ secrets.AI_BOT_REDIS_PASSWORD }}
           RELEASE: ${{ github.sha }}
         run: |
@@ -137,6 +138,16 @@ jobs:
             f=$HOME/.config/festas-ai/chat-pilot/secrets/gemini_api_key
             cat > "$f.tmp"; test -s "$f.tmp"; mv "$f.tmp" "$f"'
           unset GEMINI_API_KEY
+          # Free-tier key for chat and lightweight planning; Tier 1 stays reserved for the premium model pool.
+          if [[ -n "$GEMINI_API_KEY_FREE" ]]; then
+            printf '%s' "$GEMINI_API_KEY_FREE" | ssh -F "$SSH_CFG" pilot 'set -eu; umask 077
+              f=$HOME/.config/festas-ai/chat-pilot/secrets/gemini_api_key_free
+              cat > "$f.tmp"; test -s "$f.tmp"; mv "$f.tmp" "$f"'
+            echo "Free-tier Gemini key uploaded."
+          else
+            echo "::warning::Repository secret GEMINI_API_KEY_FREE is missing; chat falls back to GEMINI_API_KEY."
+          fi
+          unset GEMINI_API_KEY_FREE
           printf '%s' "$AI_BOT_REDIS_PASSWORD" | ssh -F "$SSH_CFG" pilot 'set -eu; umask 077
             f=$HOME/.config/festas-ai/chat-pilot/secrets/redis_bot_password
             cat > "$f.tmp"; test -s "$f.tmp"; mv "$f.tmp" "$f"'
