@@ -234,6 +234,13 @@ export function startBotClient(
             else if (error instanceof Error && error.message === "Charter contains unsuitable or unobserved materials") {
               console.warn("Architect failure (charter-materials)");
             }
+            else {
+              // Class name and a fixed message fingerprint only; never coordinates or model text.
+              const name = error instanceof Error ? error.constructor.name.replace(/[^A-Za-z]/g, "").toLowerCase() : "unknown";
+              const kind = error instanceof Error ? error.message.toLowerCase().replace(/[^a-z]+/g, "-")
+                .replace(/^-+|-+$/g, "").split("-").slice(0, 4).join("-") : "";
+              console.warn(`Architect failure (${name || "error"}-${kind || "none"})`);
+            }
           })
           .finally(() => {
             activeArchitectTask = undefined;
