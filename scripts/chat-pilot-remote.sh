@@ -102,6 +102,18 @@ if (row) {
   console.log(`architect_workbench_saved=${Number(Array.isArray(state.crafting_table))}`);
   console.log(`architect_depot_chest_saved=${Number(Array.isArray(state.chest))}`);
 }
+const has = name => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+if (has("architect_cells")) for (const r of db.prepare("SELECT state, COUNT(*) n FROM architect_cells GROUP BY state").all())
+  console.log(`architect_cells_${r.state}=${r.n}`);
+if (has("settlement_state")) for (const r of db.prepare("SELECT era FROM settlement_state").all())
+  if (/^[A-Z_]+$/.test(r.era)) console.log(`architect_era=${r.era}`);
+if (has("blueprint_metrics")) {
+  const m = db.prepare(`SELECT COUNT(*) n, SUM(deprecated) d, SUM(successful_builds) s, SUM(failed_builds) f,
+    ROUND(AVG(CASE WHEN successful_builds + failed_builds > 0 THEN vision_score END), 2) v FROM blueprint_metrics`).get();
+  console.log(`architect_catalog=designs:${m.n} deprecated:${m.d ?? 0} built_ok:${m.s ?? 0} built_failed:${m.f ?? 0} avg_vision:${m.v ?? "n/a"}`);
+}
+if (has("city_chronicle")) console.log(`architect_chronicle_projects=${db.prepare("SELECT COUNT(*) n FROM city_chronicle").get().n}`);
+if (has("districts")) console.log(`architect_districts=${db.prepare("SELECT COUNT(*) n FROM districts").get().n}`);
 JS
   if ! logs="$(bot_logs)"; then
     echo "Could not read the pilot container logs" >&2
