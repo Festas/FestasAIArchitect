@@ -72,6 +72,9 @@ build:
   # Lets the architect overwrite (or, with allow-clearing, demolish) blocks the bridge itself placed earlier,
   # tracked in ownership/<world>.bin. Only allowed-materials, never block entities; claims stay enforced.
   replace-own-builds: false
+  # Solid hulls and piers may replace water, never drain it to air or create new sources.
+  displace-water: false
+  living-details: false
 claimProtection:
   required: false
   bot-uuid: "a5261064-fa26-49b7-8059-e483c6378c23"

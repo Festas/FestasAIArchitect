@@ -6,7 +6,8 @@ const vector = z.tuple([z.int(), z.int(), z.int()]);
 
 export const BuildBlockSchema = z.object({
   position: vector,
-  state: z.string().min(1).max(256).regex(/^[a-z0-9_.-]+:[a-z0-9_./-]+(?:\[[a-z0-9_.,=-]+\])?$/)
+  state: z.string().min(1).max(256).regex(/^[a-z0-9_.-]+:[a-z0-9_./-]+(?:\[[a-z0-9_.,=-]+\])?$/),
+  expectedMaterial: z.string().max(128).regex(/^minecraft:[a-z0-9_]+$/).optional()
 }).strict();
 
 export const BuildApplyRequestSchema = z.object({
@@ -39,8 +40,25 @@ export const BuildUndoRequestSchema = z.object({
   jobId: uuid
 }).strict();
 
-export const BuildRequestSchema = z.discriminatedUnion("operation", [
+const story = z.string().trim().min(1).max(240).regex(/^[\p{L}\p{N} .,:;!?'()_-]+$/u);
+export const SiteDetailSchema = z.discriminatedUnion("kind",[
+  z.strictObject({ kind:z.literal("biome"),position:vector,biome:z.enum(["meadow","cherry_grove","flower_forest","lush_caves"]) }),
+  z.strictObject({ kind:z.literal("resident"),position:vector,species:z.enum(["sheep","cow","villager"]) }),
+  z.strictObject({ kind:z.literal("chronicle"),position:vector,title:story.max(32),pages:z.array(story).min(1).max(8) }),
+  z.strictObject({ kind:z.literal("channel"),position:vector,fluid:z.enum(["water","lava"]) })
+]);
+
+/** A separate post-construction pass; never combine detail effects with a voxel write or undo. */
+export const LivingBuildRequestSchema = z.strictObject({
+  schemaVersion:z.literal(3),requestId:uuid,jobId:uuid,deadline:timestamp,operation:z.literal("build.apply"),
+  world:z.string().min(1).max(128),details:z.array(SiteDetailSchema).min(1).max(32)
+}).refine(r => new Set(r.details.map(d => `${d.kind}:${d.position}`)).size === r.details.length,"Duplicate site detail");
+export type SiteDetail = z.infer<typeof SiteDetailSchema>;
+export type LivingBuildRequest = z.infer<typeof LivingBuildRequestSchema>;
+
+export const BuildRequestSchema = z.union([
   BuildApplyRequestSchema,
+  LivingBuildRequestSchema,
   BuildUndoRequestSchema
 ]);
 

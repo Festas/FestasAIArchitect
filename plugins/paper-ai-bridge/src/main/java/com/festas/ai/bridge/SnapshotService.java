@@ -270,6 +270,11 @@ final class SnapshotService {
         return output;
     }
 
+    // A volume is not a height map. There may be no solid block at all after a removal or above a roof.
+    static int volumeProbeY(int surfaceY, int minY) {
+        return surfaceY == Integer.MIN_VALUE ? minY : surfaceY;
+    }
+
     private JsonObject volumeSnapshot(
             String worldName, int[] min, int[] max, CaptureData captured, String snapshotId, Instant deadline
     ) throws Exception {
@@ -284,13 +289,10 @@ final class SnapshotService {
                         break;
                     }
                 }
-                if (surfaceY == Integer.MIN_VALUE) {
-                    throw new SnapshotException("UNLOADED", "Surface could not be determined within the requested bounds");
-                }
                 JsonObject column = new JsonObject();
                 column.addProperty("x", x);
                 column.addProperty("z", z);
-                column.addProperty("surfaceY", surfaceY);
+                column.addProperty("surfaceY", volumeProbeY(surfaceY, min[1]));
                 claimColumns.add(column);
             }
         }
@@ -303,15 +305,14 @@ final class SnapshotService {
         JsonObject output = baseSnapshot(worldName, min, max, snapshotId, captured.claimSnapshot().revision());
         JsonArray palette = new JsonArray();
         JsonArray indices = new JsonArray();
-        Map<String, Integer> paletteIndex = new LinkedHashMap<>();
+        Map<Material, Integer> paletteIndex = new HashMap<>();
         for (int x = min[0]; x <= max[0]; x += 1) {
             for (int z = min[2]; z <= max[2]; z += 1) {
                 ChunkSnapshot chunk = captured.snapshots().get(chunkKey(Math.floorDiv(x, 16), Math.floorDiv(z, 16)));
                 for (int y = min[1]; y <= max[1]; y += 1) {
-                    String material = chunk.getBlockType(Math.floorMod(x, 16), y, Math.floorMod(z, 16))
-                            .getKey().toString();
+                    Material material = chunk.getBlockType(Math.floorMod(x, 16), y, Math.floorMod(z, 16));
                     int index = paletteIndex.computeIfAbsent(material, key -> {
-                        palette.add(key);
+                        palette.add(key.getKey().toString());
                         return palette.size() - 1;
                     });
                     indices.add(index);

@@ -21,6 +21,54 @@ public final class BuildSafetyTest {
         ownBuildsAreReplaceableOnlyWhenOwnedAndAllowlisted();
         botChatIsPlainTextOnly();
         furnitureWorkstationsButNoRedstone();
+        adaptiveSlicesAndVolumeReadback();
+        livingDetailContracts();
+    }
+
+    private static void livingDetailContracts() throws Exception {
+        JsonObject entry = new JsonObject();
+        JsonArray point = new JsonArray();
+        point.add(0); point.add(65); point.add(-8);
+        entry.add("position", point);
+        entry.addProperty("kind", "chronicle");
+        entry.addProperty("title", "Am Fluss");
+        JsonArray pages = new JsonArray();
+        pages.add("Hier lagen einst die Werften.");
+        entry.add("pages", pages);
+        check(LivingDetail.parse(entry).pages().size() == 1, "plain text chronicle");
+        pages.add("/op FestasArchitect");
+        rejectDetail(entry);
+        entry.remove("pages");
+        entry.remove("title");
+        entry.addProperty("kind", "resident");
+        entry.addProperty("species", "creeper");
+        rejectDetail(entry);
+        entry.addProperty("species", "sheep");
+        check(LivingDetail.parse(entry).value().equals("sheep"), "livestock");
+        entry.addProperty("command", "arbitrary");
+        rejectDetail(entry);
+    }
+
+    private static void rejectDetail(JsonObject input) {
+        try {
+            LivingDetail.parse(input);
+            throw new AssertionError("Unexpected living detail accepted");
+        } catch (BuildService.BuildException expected) {
+            check(expected.code().equals("DENIED"), "invalid detail denied");
+        }
+    }
+
+    private static void adaptiveSlicesAndVolumeReadback() {
+        check(BuildRules.displacesWater("minecraft:water[level=0]", "minecraft:spruce_planks"), "hull displaces water");
+        check(!BuildRules.displacesWater("minecraft:water", "minecraft:air"), "no draining lakes");
+        check(!BuildRules.displacesWater("minecraft:lava", "minecraft:stone_bricks"), "never displace lava");
+        check(!BuildRules.displacesWater("minecraft:water", "minecraft:rail"), "requires solid hull or pier");
+        check(SnapshotService.volumeProbeY(Integer.MIN_VALUE, 207) == 207, "all-air sky slices still probe claims");
+        check(SnapshotService.volumeProbeY(54, -64) == 54, "solid columns keep their actual surface");
+        check(BuildService.sliceSize(128, 10_000, 15) == 128, "cheap operations use the configured slice");
+        check(BuildService.sliceSize(128, 100_000, 15) == 20, "costly operations fit the two millisecond target");
+        check(BuildService.sliceSize(128, 100_000, 48) < 20, "high MSPT reduces the slice");
+        check(BuildService.sliceSize(128, 3_000_000, 49) == 1, "slow slices always make progress");
     }
 
     private static void furnitureWorkstationsButNoRedstone() {
@@ -236,7 +284,7 @@ public final class BuildSafetyTest {
         return new BridgeConfig("127.0.0.1", 6379, "", "", false, 0, "festas:ai", "test",
                 "survival", live, 256, -16, 31, 0, 127, -16, 31, 16, 2, 65_536, 1, 5_000, 30, 18.0,
                 false, null, false, 262_144, 64, 300_000, List.of("minecraft:stone", "minecraft:oak_sign"),
-                List.of("minecraft:grass_block", "minecraft:short_grass"), true, false, 6,
+                List.of("minecraft:grass_block", "minecraft:short_grass"), true, false, false, false, 6,
                 new BridgeZone("survival", -16, 31, 0, 127, -16, 31));
     }
 
