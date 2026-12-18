@@ -277,10 +277,19 @@ export class GeminiQuotaRouter implements LLMProvider {
     try {
       const response = await provider.generateText({ ...job.request, timeoutMs });
       const total = response.inputTokens + response.outputTokens;
-      if (!positive(response.inputTokens, 10_000_000) || !positive(response.outputTokens, job.request.maxOutputTokens)) {
-        throw new Error("Invalid Gemini token usage");
+      const validCounts = positive(response.inputTokens, 10_000_000) && positive(response.outputTokens, 10_000_000);
+      const invalid = !validCounts || response.outputTokens > job.request.maxOutputTokens;
+      const now = this.now();
+      const state = this.read(now);
+      if (job.tier === "paid" && (invalid || total > job.reservation)) {
+        if (validCounts) state.paid.tokens += Math.max(0,total - job.reservation);
+        state.paid.blockedUntil = Math.max(state.paid.blockedUntil, (Math.floor(now / DAY) + 1) * DAY);
+        this.write(state);
+        throw new Error("Paid Gemini usage outside its reservation", { cause: "router-usage" });
       }
-      const state = this.read(this.now());
+      if (invalid) {
+        throw new Error("Invalid Gemini token usage", { cause: "router-usage" });
+      }
       if (job.tier === "free") {
         const event = state.free.events.find(([, , id]) => id === sequence);
         if (event) {
@@ -288,11 +297,6 @@ export class GeminiQuotaRouter implements LLMProvider {
           event[1] = total;
         }
         if (!job.request.grounding && state.free.blockedUntil <= state.free.at) state.free.strikes = 0;
-      } else if (total > job.reservation) {
-        state.paid.tokens += total - job.reservation;
-        state.paid.blockedUntil = Math.max(state.paid.blockedUntil, (Math.floor(this.now() / DAY) + 1) * DAY);
-        this.write(state);
-        throw new Error("Paid Gemini usage exceeded its reservation");
       }
       this.write(state);
       return response;

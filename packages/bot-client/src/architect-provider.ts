@@ -6,6 +6,16 @@ import { failureCategory, IMAGE_INPUT_TOKENS, ProviderQuotaError } from "./llm-h
 import { QuotaDeferredError, type EscalationReason, type GeminiQuotaRouter } from "@festas/world-brain";
 
 const quotaKey = "gemini-quota-until";
+const planningLimits = {
+  maxInputTokens: 7_200, maxInputBytes: 6_000, maxOutputTokens: 1_500, maxResponseBytes: 8_192, maxTimeoutMs: 15_000
+};
+
+const studioFailure = (role: "studio" | "vision") => (error:unknown): never => {
+  const cause = error instanceof ProviderQuotaError ? "quota" : error instanceof QuotaDeferredError
+    ? "deferred" : failureCategory(error) ?? "error";
+  console.warn(`Architect llm ${role} failed (${cause})`);
+  throw error;
+};
 
 /** Price ceilings, not a fallback chain. Only the single configured flagship is eligible. */
 export interface PoolModel { model: string; gapMs: number; rpd: number; inputUsd: number; outputUsd: number }
@@ -118,7 +128,7 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
         ? { maxInputTokens: 32_000, maxInputBytes: 6_000, maxOutputTokens: 1_024, maxResponseBytes: 8_192, maxTimeoutMs: 30_000 }
         : kind === "vision"
           ? { maxInputTokens: 9_000, maxInputBytes: 7_500, maxOutputTokens: 2_048, maxResponseBytes: 8_192, maxTimeoutMs: 60_000 }
-          : { maxInputTokens: 7_200, maxInputBytes: 6_000, maxOutputTokens: 1_500, maxResponseBytes: 8_192, maxTimeoutMs: 15_000 })
+          : planningLimits)
     }
   });
   const recovery = "studio:planner-recovery";
@@ -162,12 +172,18 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
       if (!db.reserveCharterSurvey(visionKey, now, now + gap)) return undefined;
       const input = { systemPrompt: request.systemPrompt, userMessage: request.userMessage, images: request.images };
       const response = await budget(primary, "vision").call({ ...input, model: primary,responseFormat:"json",
-        maxOutputTokens: Math.min(request.maxOutputTokens, 2_048), timeoutMs: Math.min(request.timeoutMs, 60_000) });
+        maxOutputTokens: Math.min(request.maxOutputTokens, 2_048), timeoutMs: Math.min(request.timeoutMs, 60_000) })
+        .catch(studioFailure("vision"));
       return { text: response.text, model: primary };
     },
     studioReady: () => available(quotaKey),
     async studio(request: Omit<LLMTextRequest, "model">) {
-      const response = await budget(primary, "studio").call({ ...request, model: primary });
+      // Short commissions do not need the 34k input reservation of an entire DesignScript.
+      const compact = options.freeTier && !request.grounding && !request.images &&
+        request.maxOutputTokens <= planningLimits.maxOutputTokens && request.timeoutMs <= planningLimits.maxTimeoutMs &&
+        Buffer.byteLength(request.systemPrompt) + Buffer.byteLength(request.userMessage) <= planningLimits.maxInputBytes;
+      const response = await budget(primary, compact ? "plain" : "studio").call({ ...request, model: primary })
+        .catch(studioFailure("studio"));
       return { ...response, model: primary };
     },
     architectReady: () => available(quotaKey),

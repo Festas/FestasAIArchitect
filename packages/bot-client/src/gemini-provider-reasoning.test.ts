@@ -329,6 +329,23 @@ test("gateway reserves a fixed token charge per image and enforces image limits"
 const studioConfig = { geminiModel: "gemini-3.5-flash-lite", priceTableVersion: "v1",
   inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 5_000_000, dailyTokenBudget: 2_000_000 };
 
+test("a refused free vision response reports only the cause and keeps its full unknown reservation", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const logs:string[] = [];
+  t.mock.method(console,"warn",(message:string) => { logs.push(message); });
+  const router = route(db,{
+    async generateText() { throw new Error("private response",{cause:"max-tokens"}); }
+  },{ async generateText() { assert.fail("paid spillover"); } });
+  const config = { ...studioConfig,dailyTokenBudget:11_058 };
+  const studio = plannerProvider(config,db,router,60_000,router,{freeTier:true});
+  await assert.rejects(studio.see({systemPrompt:"s",userMessage:"private image",images:[png()],maxOutputTokens:768,timeoutMs:45_000}),
+    {message:"Gateway call failed",cause:"max-tokens"});
+  assert.deepEqual(logs,["Architect llm vision failed (max-tokens)"]);
+  assert.equal(db.reserveUsage("gemini","flash","free-tier-v1",0,1,config),undefined);
+  assert.equal(JSON.parse(db.getArchitectMeta("gemini-router-v1")!).paid.requests,0);
+});
+
 test("routine visual critique remains on free multimodal key through quota exhaustion", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const db = new BotDatabase(":memory:");
@@ -391,6 +408,24 @@ test("routine studio drafting uses the free provider with a wider input window",
   assert.deepEqual(freeModels, ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]);
   assert.deepEqual(paid, []);
   await assert.rejects(studio().studio({ ...large, userMessage: "x".repeat(33_000) }), /Invalid gateway request/);
+});
+
+test("short free commissions fit the planning window; an unknown result stays charged without retrying", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const logs:string[] = [];
+  t.mock.method(console,"warn",(message:string) => { logs.push(message); });
+  let calls = 0;
+  const router = route(db,{async generateText() {
+    calls++;
+    throw new Error("private details",{cause:"http-server"});
+  }},{async generateText() { assert.fail("paid spillover"); }});
+  const planner = plannerProvider({...studioConfig,dailyTokenBudget:10_000},db,router,60_000,router,{freeTier:true});
+  const brief = {systemPrompt:"s",userMessage:"u",maxOutputTokens:512,timeoutMs:15_000};
+  await assert.rejects(planner.studio(brief),{cause:"http-server"});
+  assert.deepEqual(logs,["Architect llm studio failed (http-server)"]);
+  await assert.rejects(planner.studio(brief),{cause:"budget"});
+  assert.equal(calls,1);
 });
 
 test("only a completed grand landmark with conflicting free image verdicts can charge the flagship", async t => {

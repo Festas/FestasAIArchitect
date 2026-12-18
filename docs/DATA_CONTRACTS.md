@@ -117,7 +117,10 @@ Nach der letzten Phase prüft der Bot das ganze Werk live. Fehlende Blöcke beko
 höchstens einen Reparaturauftrag; bleiben Ziele fehlend oder unbestätigt, gilt das Werk als Teilbau.
 Forge-Aufträge speichern Rezept, vermessene Profile und temporäre Stützen als `landmark.kind=forge`.
 `world_constructs` speichert komprimierte Positions- und Materialmasken, `world_surveys` vermessene
-Geländekacheln. Beim Rückbau müssen sämtliche Phasen zusammen vollständig bestätigt sein; bei Lücken
+Geländekacheln. `version=legacy-recipe` kennzeichnet importierte Einzelparzellen: Nur passende
+Rezepte aus `<scope>house:i,j` mit bestätigter Identität und vollständig geladenem Sollbereich
+liefern beobachtete Blöcke für die Maske. Beim Rückbau müssen sämtliche Phasen zusammen
+vollständig bestätigt sein; bei Lücken
 bleibt die Ursprungsmaske erhalten. `world_renewals` enthält die exakten Wiederholungsphasen
 einschließlich der geplanten Restmaterialien einer Ruine. Der v3-Auftrag unter `<scope>details`
 behält die Job-ID und setzt mit neuer Request-ID beim ersten unbestätigten Detail fort.

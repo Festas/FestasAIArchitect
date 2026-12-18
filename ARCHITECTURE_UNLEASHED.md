@@ -193,18 +193,29 @@ Vor Replay werden Hash und Schema erneut geprüft. Die Registry umfasst bis zu 6
 3. `renderIso` zeichnet gegenüberliegende Ansichten (SW/NE) aus bestätigten Blöcken.
    Die Free-Bildkritik beurteilt Komposition, Silhouette, Licht und Einpassung. Die
    Warteschlange hält bis zu 32 Prüfungen. Ungültige Urteile wandern nach hinten,
-   nach drei ungültigen Antworten werden sie protokolliert und verworfen. Studioentwürfe
+   nach drei ungültigen Antworten werden sie protokolliert und verworfen. Bei einem
+   technischen Fehler wartet nur die betroffene Prüfung zunächst zwei Minuten, dann
+   doppelt so lange bis maximal eine Stunde. Erst nach `MAX_TOKENS` darf dieselbe
+   Free-Prüfung 1.536 statt 768 Ausgabetokens anfordern. Lokale Verschiebungen und
+   429 verändern weder Reihenfolge noch Fehlversuche. Studioentwürfe
    haben eine eigene Vorher-/Nachher-Prüfung und Motivbibliothek. Keine Kamera nimmt
    fremden Chat auf. Das Rendering ist keine Messung der Live-Lichtengine.
 4. `dueNearby` sucht im Umkreis von acht Zellen nach Bauten mit veralteter Prüfversion
    oder mindestens 24 Stunden alter CPU-Prüfung. Nur eine neue CPU-Prüfung verschiebt
-   diesen Zeitpunkt. Effektive Note: `min(integrity, visual ?? 10)`.
+   diesen Zeitpunkt. Effektive Note: `min(integrity, visual ?? 10)`. Ohne vorrangige
+   Prüfung oder Erneuerung untersucht `auditLegacy` im selben Planungstakt zusätzlich
+   eine geladene Altparzelle. Die gespeicherte Haus- oder DesignScript-Rezeptur muss
+   zu Zelle, Drehung und vollständiger oder früherer achtstelliger Kennung passen.
+   Erst wenn alle Positionen lesbar sind, archiviert der Bot die tatsächlich
+   vorgefundenen passenden Blöcke mit ihrem Zustand. Die ursprüngliche Startzeit
+   bleibt erhalten (`version=legacy-recipe`); CPU-Note und Prüfzeit sind neu.
+   Die Bildkritik folgt separat. Das zählt nicht als neuer Generatorerfolg.
 5. `weak` liefert alte schwache Ein-Parzellen-Häuser und Studioentwürfe sowie fällige
    Abrisswiederholungen. `renewalDistrict` reiht zusammenhängende Grundstücke derselben
    Region inklusive Nachbarn über eine Straße hinweg. Vor jedem Rückbau prüft der
    Director erneut Note, aktuelle Belegung, Identität, Straßenzugang und Ladezustand.
-   Kein Löschen einer ganzen Bounding Box: Altbestand braucht eine Maske oder ein
-   eindeutig zugeordnetes wiederholbares Rezept.
+   Kein Löschen einer ganzen Bounding Box: Auch beim Altbestand gilt ausschließlich
+   die archivierte Ist-Maske, nie ein bloßes Soll-Rezept oder eine pauschale Note.
 6. `demolishState` entfernt oberhalb der Geländehöhe von oben nach unten und füllt
    darunter von unten nach oben mit Erde und Wiese. `weatheredFabric` kann stattdessen
    Mauerwerk und Holz erodieren und vermooste, gerissene oder bewachsene Reste **innerhalb**
@@ -275,7 +286,8 @@ kein Snapshot der Umgebung. `architect_cells` gehört zum einen aktiven Weltkont
 | `world-skills-v1`, `SHA256(programJSON)` | Index `{version:1,entries:[{id,version,kind,generator,description,digest,seed,successfulRuns,averageScore}]}`; eigene Programme separat unter dem Digest |
 | `world-learning-v1`, `architect-chronicle-v1` | Jeweils letzte 64 Einträge: `{id,category,summary,score,recordedAt}` bzw. `{id,at,event,summary,model?,tokenCount?}` |
 | `world-brain-last-decision-v1` | `{goal,chosenAt,productiveMode:cpu/llm,score}` |
-| `<scope>townPlan`, `region`, `tradeRoad`, `orders`, `rules`, `visionQueue`, `renewalDistrict` | Stadt, aktive Region, Straßenauftrag, Kommissionen, Lernregeln, ausstehende Urteile und Abrisskampagne; alle Schlüssel mit Scope |
+| `<scope>townPlan`, `region`, `tradeRoad`, `orders`, `rules`, `renewalDistrict` | Stadt, aktive Region, Straßenauftrag, Kommissionen, Lernregeln und Abrisskampagne; alle Schlüssel mit Scope |
+| `<scope>visionQueue`, `legacyCursor` | Ausstehende Urteile `[{id,kind,summary,rejected?,failures?,retryAt?,truncated?}]` und umlaufender Index für geladene Altparzellen |
 | `<scope>landmark`, `landmarkSiteN`, `bridgePending`, `details`, `renew:i,j` | Rezept und Phase, kompaktes Gelände oder Palettenphase, `{project,positions,deadline,before}`, v3-Auftrag, Vorgänger-ID |
 
 `SAVEPOINT settlement_job` gruppiert zusammengehörige Fortschrittsänderungen. Ein

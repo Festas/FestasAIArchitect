@@ -575,6 +575,17 @@ export class BotDatabase {
     return (this.db.prepare("SELECT * FROM architect_cells").all() as unknown as RawArchitectCell[]).map(toArchitectCell);
   }
 
+  legacyPlots(scope:string, i:number, j:number, radius:number) {
+    return this.db.prepare(`SELECT c.i,c.j,c.kind,c.label,c.state,m.value FROM architect_cells c
+      JOIN architect_meta m ON m.key=? || 'house:' || c.i || ',' || c.j
+      WHERE c.i BETWEEN ? AND ? AND c.j BETWEEN ? AND ? AND c.state IN ('built','partial')
+        AND (c.label GLOB 'house-*' OR c.label GLOB 'design-*') AND m.value<>''
+        AND NOT EXISTS (SELECT 1 FROM world_constructs w WHERE w.scope=? AND w.i=c.i AND w.j=c.j
+          AND w.disposition IN ('active','partial','ruin'))
+      ORDER BY c.updated_at,c.i,c.j`).all(scope,i-radius,i+radius,j-radius,j+radius,scope)
+      .map(r => ({ i:Number(r.i),j:Number(r.j),kind:String(r.kind),label:String(r.label),state:r.state,recipe:String(r.value) }));
+  }
+
   close(): void {
     this.db.close();
   }

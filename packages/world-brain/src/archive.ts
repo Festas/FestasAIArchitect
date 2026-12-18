@@ -56,10 +56,11 @@ export class WorldArchive {
       if (!palette.has(state)) palette.set(blockStateSchema.parse(state),palette.size);
       return [position,palette.get(state)];
     });
-    this.db.prepare(`INSERT INTO world_constructs(${columns},auditedAt,auditedVersion,integrity,mask)
+    const result = this.db.prepare(`INSERT INTO world_constructs(${columns},auditedAt,auditedVersion,integrity,mask)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,id) DO NOTHING`).run(
         h.scope,h.id,h.regionId,h.kind,h.i,h.j,h.baseY,h.version,h.builtAt,h.score,h.disposition,h.builtAt,h.version,
         h.score,pack({ v:1, palette:[...palette.keys()],blocks }));
+    return result.changes === 1;
   }
 
   mask(scope: string, id: string): ConstructRecord["mask"] {
