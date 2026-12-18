@@ -1175,3 +1175,4 @@ export function assertActionAllowed(
   }
 }
 export { planQuarryTerraces } from "./quarry.js";
+export { renderIso, encodePng, blockColor, type RenderBlock, type RenderOptions, type RenderView } from "./render.js";

@@ -13,7 +13,31 @@ export function providerHttpOptions(options: ProviderHttpOptions): { fetch: type
   return { fetch: options.fetch ?? globalThis.fetch, maxResponseBytes };
 }
 
-export function validateTextRequest(request: LLMTextRequest): void {
+export const MAX_REQUEST_IMAGES = 2;
+export const MAX_IMAGE_BYTES = 600_000;
+/** Conservative fixed input-token charge per image for budget reservations. */
+export const IMAGE_INPUT_TOKENS = 1_290;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** Number of valid images in the request; throws on any malformed, oversized or non-PNG image. */
+export function validateImages(images: unknown): number {
+  if (images === undefined) return 0;
+  if (!Array.isArray(images) || images.length < 1 || images.length > MAX_REQUEST_IMAGES ||
+      images.some(image => !image || typeof image !== "object" || image.mimeType !== "image/png" ||
+        !(image.data instanceof Uint8Array) || image.data.length < PNG_SIGNATURE.length || image.data.length > MAX_IMAGE_BYTES ||
+        PNG_SIGNATURE.some((byte, i) => image.data[i] !== byte) ||
+        Object.keys(image).some(key => key !== "mimeType" && key !== "data"))) {
+    throw new Error("Invalid request images");
+  }
+  return images.length;
+}
+
+/** Validates a text request; images are rejected unless the adapter explicitly supports them. */
+export function validateTextRequest(request: LLMTextRequest, options: { images?: boolean } = {}): void {
+  if (request?.images !== undefined) {
+    if (options.images !== true) throw new Error("Invalid provider request");
+    try { validateImages(request.images); } catch { throw new Error("Invalid provider request"); }
+  }
   if (!request || typeof request.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(request.model) ||
       typeof request.systemPrompt !== "string" || typeof request.userMessage !== "string" ||
       Buffer.byteLength(request.systemPrompt, "utf8") + Buffer.byteLength(request.userMessage, "utf8") > 1_000_000 ||

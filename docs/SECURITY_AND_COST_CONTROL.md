@@ -55,6 +55,17 @@ abgerechnete bzw. ungeklärte Anfragen pro UTC-Tag.
 Bei einem Gateway-Fehler des Hauptplaners kann der nächste reguläre Planungsaufruf
 3.1 Flash Lite nutzen, sofern dessen Wartezeit abgelaufen ist. Kein sofortiger
 Zweitversuch, kein Ausweichen bei 429 oder erschöpftem Budget.
+
+Bildkritik (`see`): Der Renderer `renderIso` (`@festas/verifier`) erzeugt deterministisch
+PNG-Isometrien des Entwurfs. Nur der Gemini-Adapter akzeptiert Bilder (höchstens 2 PNGs à
+≤600 KB, Signatur geprüft, als `inlineData` nach dem Text); andere Adapter lehnen Bilder ab,
+Antworten mit `inlineData` werden weiterhin verworfen. Byte-/Tokenlimits des Gateways gelten für
+den Text; jedes Bild reserviert zusätzlich pauschal 1.290 Eingabetokens. Zuerst der Free-Key
+(Flash-Lite-Hauptmodell), mit eigenem Mindestabstand von 6 Minuten (`studio:vision`) und ohne
+Aufruf während einer 429-Sperre; nur bei Free-Tier-Quote oder -Fehler springt die Pool-Rolle
+`critic` (`gemini-3.6-flash`) ein. Die Rolle `studio` (Design-Studio: 3.1 Pro → Gemini 4
+Hydrogen → 3.8 Flash) erhält als einzige erweiterte Pool-Grenzen (32.000 Bytes / 20.000
+Eingabetokens; die Bytes zählen weiter als Token-Obergrenze, effektiv also rund 18.900 Bytes Text).
 Der Bot handelt als Spieler ohne OP. Diese Aktionen sind nicht im `build.apply`-Undo-Journal.
 
 Alle Provider-Aufrufe müssen über ein gemeinsames Gateway und atomare SQLite-Reservierung laufen. `MAX_DAILY_LLM_BUDGET_USD` und `MAX_DAILY_LLM_TOKENS` gelten insgesamt für Chat, Planung, Vision und Retries; UTC-Tag. Beispielwerte in `.env.example` sind Obergrenzen, keine Zusicherung tatsächlicher Rechnungen. Zusätzlich standardmäßig max. 30 Chat-Aufrufe/Minute global und 3/Minute pro Spieler, 1 Planung/20 Minuten, 2 Vision-Läufe pro Projekt plus initiale Prüfung, 2 Repair-Iterationen pro Ursprungsprojekt. Eingabe-/Ausgabetoken und Bildanzahl/-größe je Anfrage begrenzen; Timeouts und Retries zählen ebenfalls.
