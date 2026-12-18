@@ -66,7 +66,7 @@ const nextKey = "planner-next-call";
 const researchKey = "studio:research";
 /** Grounded web research runs at most this often and never more often than the planner. */
 export const RESEARCH_INTERVAL_MS = minutes(45);
-export const RESEARCH_MODEL = "gemini-2.5-flash-lite";
+export const RESEARCH_MODEL = "gemini-3.1-flash-lite";
 export type ResearchRequest = Pick<LLMTextRequest, "systemPrompt" | "userMessage" | "maxOutputTokens" | "timeoutMs">;
 const visionKey = "studio:vision";
 /** Minimum gap between picture critiques, free or pooled. */

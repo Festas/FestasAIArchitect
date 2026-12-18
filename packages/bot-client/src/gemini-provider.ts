@@ -42,7 +42,7 @@ export class GeminiProvider implements LLMProvider {
 
   async generateText(request: LLMTextRequest): Promise<LLMTextResponse> {
     validateTextRequest(request, { images: true });
-    if (this.disableThinking && !this.supportsGatewayModel(request.model)) throw new Error("Unsupported Gemini model");
+    if (this.disableThinking && !this.supportsGatewayModel(request.model)) throw new Error("Unsupported Gemini model", { cause: "unsupported-model" });
     const model = this.disableThinking && request.model === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : request.model;
     const minimalThinking = model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite";
     const reasoning = REASONING_MODELS.has(model);
@@ -92,12 +92,12 @@ export class GeminiProvider implements LLMProvider {
       if (!item || typeof item.text !== "string" || item.thought === true ||
           item.functionCall != null || item.functionResponse != null || item.inlineData != null ||
           item.executableCode != null || item.codeExecutionResult != null) {
-        throw new Error("Invalid Gemini response");
+        throw new Error("Invalid Gemini response", { cause: item?.thought === true ? "thought-part" : "bad-part" });
       }
       texts.push(item.text);
     }
     const text = texts.join("").trim();
-    if (!text) throw new Error("Invalid Gemini response");
+    if (!text) throw new Error("Invalid Gemini response", { cause: "empty" });
     // Search results fed back to the model are billed as input.
     const inputTokens = input + toolUse;
     if (!grounding) return { text, inputTokens, outputTokens: total - inputTokens };
