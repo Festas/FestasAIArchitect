@@ -5,7 +5,8 @@ import { DesignStudio, parseVerdict, STUDIO_MAX_FAILURES, STUDIO_MAX_ITERATIONS,
 
 const brief: StudioBrief = { key: "Gilde#0", footprint: "plot", purpose: "civic", name: "Gildehalle", brief: "Eine Gildehalle am Markt." };
 
-function harness(scores: number[], options: { studioReady?: () => boolean; visionReady?: () => boolean; failDrafts?: number } = {}) {
+function harness(scores: number[], options: { studioReady?: () => boolean; visionReady?: () => boolean; failDrafts?: number;
+  milestone?: StudioDeps["milestone"] } = {}) {
   const meta = new Map<string, string>();
   const calls: string[] = [];
   const logs: string[] = [];
@@ -19,6 +20,7 @@ function harness(scores: number[], options: { studioReady?: () => boolean; visio
       return { text: JSON.stringify(fallbackDesign(calls.length, "plot", "civic", `Entwurf ${calls.length}`)) };
     },
     visionReady: options.visionReady ?? (() => true),
+    milestone: options.milestone,
     async see(request) {
       assert.equal(request.images.length, 1);
       assert.deepEqual([...request.images[0].data.slice(1, 4)], [80, 78, 71], "a PNG is shown to the critic");
@@ -68,6 +70,18 @@ test("built designs are judged from real blocks and teach later drafts with thei
   assert.equal(entry?.builtScore, 8);
   assert.equal(studio.library().length, 1);
   assert.match(studio.lessons()[0], /Halle/);
+});
+
+test("grand audit never rounds a smaller disagreement up into paid eligibility", async () => {
+  let calls = 0;
+  const { studio } = harness([5.4, 5, 5], { async milestone() { calls++; return undefined; } });
+  const built = { name:"Halle", brief:{ ...brief,footprint:"grand" as const },script:fallbackDesign(4,"grand","civic","Halle"),
+    designScore:8,variant:"v",blocks:[{ position:[0,0,0] as [number,number,number],state:"minecraft:stone" }],completion:95 };
+  assert.equal((await studio.reviewBuilt(built))?.builtScore,5.4);
+  await studio.reviewBuilt({ ...built,completion:94.9 });
+  assert.equal(calls,0);
+  await studio.reviewBuilt(built);
+  assert.equal(calls,1);
 });
 
 test("critic verdicts are bounded and sanitised", () => {

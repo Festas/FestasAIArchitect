@@ -42,6 +42,8 @@ final class BuildService {
     private final Set<String> allowedMaterials;
     private final Set<String> replaceable;
     private long nanosPerBlock = 50_000;
+    private long peakSliceNanos;
+    private long placedBlocks;
     private final ExecutorService journalIo = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "festas-paper-build-journal");
         thread.setDaemon(true);
@@ -106,8 +108,14 @@ final class BuildService {
 
     String status() {
         BuildRun run = active.get();
+        double mspt = Bukkit.getAverageTickTime();
+        World world = Bukkit.getWorld(config.world());
         return "Architect build bridge is " + (paused ? "paused" : "running")
-                + (run == null ? "; no active job." : "; active job " + run.jobId() + ".");
+                + (run == null ? "; no active job." : "; active job " + run.jobId() + ".")
+                + " bot_in_survival=" + (world != null && LiveProtection.bot(world, config) != null)
+                + " bridge_perf=mspt_us:" + Math.round(mspt * 1_000) + " tps_100:" + Math.round(Bukkit.getTPS()[0] * 100)
+                + " next_slice:" + sliceSize(config.maxBuildBlocksPerTick(), nanosPerBlock, mspt)
+                + " placed:" + placedBlocks + " peak_slice_us:" + peakSliceNanos / 1_000;
     }
 
     CompletableFuture<Void> setPaused(boolean value) {
@@ -480,7 +488,9 @@ final class BuildService {
     }
 
     private void measureSlice(long start, int size) {
-        long measured = Math.max(1L, (System.nanoTime() - start) / size);
+        long elapsed = System.nanoTime() - start;
+        peakSliceNanos = Math.max(peakSliceNanos, elapsed);
+        long measured = Math.max(1L, elapsed / size);
         nanosPerBlock = measured > nanosPerBlock ? measured : (7 * nanosPerBlock + measured) / 8;
     }
 
@@ -893,6 +903,7 @@ final class BuildService {
                         return;
                     }
                     applied += 1;
+                    if (!undo) placedBlocks++;
                 }
                 ownership.requestSave(journalIo);
                 measureSlice(start, batch.size());

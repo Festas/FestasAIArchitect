@@ -132,7 +132,7 @@ record BridgeConfig(
                 || maxBlocksPerRequest < 1 || maxBlocksPerRequest > 65_536
                 || maxConcurrentJobs < 1 || maxConcurrentJobs > 2
                 || requestTimeoutMs < 100 || requestTimeoutMs > 5_000
-                || requestsPerMinute < 1 || requestsPerMinute > 30
+                || requestsPerMinute < 1 || requestsPerMinute > 90
                 || !Double.isFinite(minimumTps) || minimumTps < 1 || minimumTps > 20) {
             throw new IllegalArgumentException("Invalid or unsafe Paper bridge performance limits");
         }

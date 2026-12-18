@@ -14,10 +14,14 @@ runtime_secret="$cfg/runtime/gemini_api_key"
 runtime_redis_secret="$cfg/runtime/redis_bot_password"
 runtime_free_secret="$cfg/runtime/gemini_api_key_free"
 
-# Without a dedicated free-tier key, chat keeps using the main key exactly as before.
-free_key_source() {
-  if [ -s "$cfg/secrets/gemini_api_key_free" ]; then echo "$cfg/secrets/gemini_api_key_free"
-  else echo "$cfg/secrets/gemini_api_key"; fi
+require_distinct_keys() {
+  local paid free file
+  for file in "$cfg/secrets/gemini_api_key" "$cfg/secrets/gemini_api_key_free"; do
+    [[ -f "$file" && -s "$file" && $(wc -c < "$file") -le 4096 ]] || return 1
+  done
+  paid=$(<"$cfg/secrets/gemini_api_key")
+  free=$(<"$cfg/secrets/gemini_api_key_free")
+  [[ "$paid" =~ ^[^[:space:]]+$ && "$free" =~ ^[^[:space:]]+$ && "$paid" != "$free" ]]
 }
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -39,7 +43,7 @@ prepare_runtime_secret() {
   chmod 700 "$cfg/runtime"
   rm -f "$runtime_secret" "$runtime_redis_secret" "$runtime_free_secret"
   install -m 0400 "$cfg/secrets/gemini_api_key" "$runtime_secret"
-  install -m 0400 "$(free_key_source)" "$runtime_free_secret"
+  install -m 0400 "$cfg/secrets/gemini_api_key_free" "$runtime_free_secret"
   install -m 0400 "$cfg/secrets/redis_bot_password" "$runtime_redis_secret"
   docker run --rm --network none --user 0:0 --cap-drop ALL --cap-add CHOWN \
     --entrypoint chown -v "$cfg/runtime:/secret" "${project}-bot" node:node \
@@ -77,9 +81,9 @@ status_report() {
   echo "bot_state=$state"
   echo "bot_memory=$(docker stats --no-stream --format '{{.MemUsage}} cpu={{.CPUPerc}}' "$container" 2>/dev/null || echo unknown)"
   docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container" | awk '
-    /^ARCHITECT_ZONE_(MIN|MAX)_[XZ]=-?[0-9]+$/ ||
-    /^ARCHITECT_WORLD=[a-zA-Z0-9_-]+$/ ||
-    /^ARCHITECT_(FRONTIER|ENABLED|BRIDGE_BUILD)=(true|false)$/ { print }
+    /^GEMINI_FREE_(RPM|TPM|RPD)=[0-9]+$/ ||
+    /^GEMINI_PAID_MAX_DAILY_(REQUESTS|TOKENS)=[0-9]+$/ ||
+    /^ARCHITECT_(FRONTIER|ENABLED|BRIDGE_BUILD|MODEL_POOL)=(true|false)$/ { print }
     /^ARCHITECT_BRIDGE_REACH=[0-9]+$/ { print }
     /^AI_SETTLEMENT_BOUNDS=./ { bounds=1 }
     END { print "custom_settlement_bounds=" (bounds ? "yes" : "no") }
@@ -99,14 +103,20 @@ for (const r of db.prepare(`SELECT model, state, COUNT(*) n FROM llm_usage_ledge
   WHERE utc_day=? GROUP BY model,state`).all(day))
   if (/^gemini-[0-9a-z.-]{1,40}$/.test(r.model) && /^(settled|unknown|reserved)$/.test(r.state))
     console.log(`llm_model_${r.model}_${r.state}=${r.n}`);
-// Own per-model caps of the Tier-1 pool (counts only).
-for (const r of db.prepare("SELECT key, value FROM architect_meta WHERE key LIKE 'rate:gemini-%'").all()) {
-  try {
-    const s = JSON.parse(r.value);
-    if (/^rate:gemini-[0-9a-z.-]{1,40}$/.test(r.key))
-      console.log(`llm_pool_${r.key.slice(5)}=today:${s.day === day ? s.count : 0} cooled:${Number((s.until ?? 0) > Date.now())}`);
-  } catch {}
+const meta = key => JSON.parse(db.prepare("SELECT value FROM architect_meta WHERE key=?").get(key)?.value || "null");
+const quota = meta("gemini-router-v1");
+if (quota) {
+  const now = Date.now(), recent = quota.free.events.filter(([at]) => now - at < 60000);
+  const today = quota.paid.day === day;
+  console.log(`llm_free=rpm:${recent.length} tpm:${recent.reduce((n,e) => n+Number(e[1]),0)} rpd:${quota.free.events.filter(([at]) => now-at<86400000).length} paused:${Number(quota.free.blockedUntil>now)}`);
+  const carried = today ? quota.paid.carried : undefined;
+  console.log(`llm_paid=requests:${today ? quota.paid.requests-Number(carried?.requests ?? 0) : 0} reserved_tokens:${today ? quota.paid.tokens-Number(carried?.tokens ?? 0) : 0} prior_requests:${Number(carried?.requests ?? 0)} prior_tokens:${Number(carried?.tokens ?? 0)}`);
 }
+const goal = meta("world-brain-last-decision-v1");
+if (/^(survey|infrastructure|seed-build|critique|renewal|lore)$/.test(goal?.goal)) {
+  console.log(`architect_goal=${goal.goal} mode:${goal.productiveMode === "cpu" ? "cpu" : "llm"}`);
+}
+console.log(`architect_skills=${Number(meta("world-skills-v1")?.entries?.length ?? 0)}`);
 for (const r of db.prepare("SELECT key, value FROM architect_meta WHERE key LIKE 'town:%:landmarkCount' OR key LIKE 'town:%:landmark'").all()) {
   if (r.key.endsWith("landmarkCount")) console.log(`architect_landmarks_built=${Number(r.value) || 0}`);
   else if (r.value) { try { const l = JSON.parse(r.value); console.log(`architect_landmark_phase=${l.phase + 1}/${l.phases}`); } catch {} }
@@ -134,23 +144,6 @@ for (const r of db.prepare("SELECT value FROM architect_meta WHERE key LIKE 'tow
   } catch {}
 }
 JS
-  # Model IDs only (generateContent-capable); never the key or any response body.
-  docker exec -i "$container" node --no-warnings - <<'JS' 2>/dev/null || echo "gemini_models=unavailable"
-const key = require("node:fs").readFileSync(process.env.GEMINI_API_KEY_FILE, "utf8").trim();
-(async () => {
-  const names = [];
-  for (let page = "", n = 0; n < 10; n++) {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200${page ? "&pageToken=" + encodeURIComponent(page) : ""}`,
-      { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(8000) });
-    if (!res.ok) { console.log(`gemini_models=http_${res.status}`); return; }
-    const body = await res.json();
-    for (const m of body.models ?? []) if ((m.supportedGenerationMethods ?? []).includes("generateContent") &&
-      /^models\/[a-z0-9.-]{1,64}$/.test(m.name)) names.push(m.name.slice(7));
-    if (!(page = body.nextPageToken)) break;
-  }
-  console.log(`gemini_models=${names.sort().join(",")}`);
-})().catch(() => console.log("gemini_models=unavailable"));
-JS
   # Report only counts and presence flags; never print stored coordinates or JSON.
   docker exec -i "$container" node --no-warnings - <<'JS' 2>/dev/null || echo "architect_resource_state=unavailable"
 const { DatabaseSync } = require("node:sqlite");
@@ -166,6 +159,18 @@ if (row) {
   console.log(`architect_depot_chest_saved=${Number(Array.isArray(state.chest))}`);
 }
 const has = name => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+if (has("world_constructs")) for (const r of db.prepare("SELECT disposition, COUNT(*) n FROM world_constructs GROUP BY disposition").all())
+  if (/^(active|partial|ruin|replaced|demolished)$/.test(r.disposition)) console.log(`architect_constructs_${r.disposition}=${r.n}`);
+if (has("world_surveys")) console.log(`architect_survey_tiles=${db.prepare("SELECT COUNT(*) n FROM world_surveys").get().n}`);
+if (has("world_renewals")) console.log(`architect_renewal_retries=${db.prepare("SELECT COUNT(*) n FROM world_renewals").get().n}`);
+if (has("architect_meta")) {
+  const queued = db.prepare(`SELECT COALESCE(SUM(json_array_length(value,?)),0) n
+    FROM architect_meta WHERE key LIKE ? AND json_valid(value)`);
+  for (const name of ["orders","details","visionQueue","renewalDistrict"]) {
+    const n = queued.get(name === "details" ? "$.details" : "$",`town:%:${name}`).n;
+    console.log(`architect_${name}=${n}`);
+  }
+}
 if (has("architect_cells")) for (const r of db.prepare("SELECT state, COUNT(*) n FROM architect_cells GROUP BY state").all())
   console.log(`architect_cells_${r.state}=${r.n}`);
 if (has("settlement_state")) for (const r of db.prepare("SELECT era FROM settlement_state").all())
@@ -249,7 +254,7 @@ JS
     /Error: (Failed to obtain profile data for |Your account currently does not have an Xbox profile)/ { profile++ }
     /Error: (Xbox Live authentication failed|Authentication failed, timed out|Failed to acquire authorization code|Failed to request live[.]com device code)/ { auth++ }
     /Error: (getaddrinfo (ENOTFOUND|EAI_AGAIN)|connect (ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH))/ { network++ }
-    /GEMINI_API_KEY_FILE could not be read/ { keyfile++ }
+    /GEMINI_(API_KEY(_FREE)?|FREE_API_KEY)_FILE could not be read/ { keyfile++ }
     # OAuth error enums and numeric Xbox XErr codes are fixed identifiers, not credentials.
     match($0, /from device token \([a-z_]{1,40}\)/) { oauth[substr($0, RSTART + 19, RLENGTH - 20)]++ }
     match($0, /XErr: [0-9]{1,12}/) { xerr[substr($0, RSTART + 6, RLENGTH - 6)]++ }
@@ -334,7 +339,7 @@ case "$action" in
     require_docker
     [[ "${2:-}" =~ ^[0-9a-f]{40}$ ]] || exit 64
     release="$base/releases/$2"
-    test -s "$cfg/secrets/gemini_api_key" || { echo "gemini key file missing"; exit 2; }
+    require_distinct_keys || { echo "Two distinct Gemini key files are required" >&2; exit 2; }
     test -s "$cfg/secrets/redis_bot_password" || { echo "redis bot password file missing"; exit 2; }
     # Keep operator overrides, auth and storage paths. Seed only missing options.
     env_file="$cfg/pilot.env.next"
@@ -356,8 +361,8 @@ case "$action" in
     # compose config needs the secret source to exist before the image is built.
     mkdir -p "$cfg/runtime"
     [ -e "$runtime_secret" ] || install -m 0400 "$cfg/secrets/gemini_api_key" "$runtime_secret"
-    [ -e "$runtime_free_secret" ] || install -m 0400 "$(free_key_source)" "$runtime_free_secret"
-    if [ -s "$cfg/secrets/gemini_api_key_free" ]; then echo "gemini_free_key=present"; else echo "gemini_free_key=missing"; fi
+    [ -e "$runtime_free_secret" ] || install -m 0400 "$cfg/secrets/gemini_api_key_free" "$runtime_free_secret"
+    echo "gemini_free_key=present"
     [ -e "$runtime_redis_secret" ] || install -m 0400 "$cfg/secrets/redis_bot_password" "$runtime_redis_secret"
     compose config --quiet
     if ! compose build bot >"$cfg/last-build.log" 2>&1; then

@@ -8,6 +8,8 @@ export type { GeneratedTemplate, GeneratorOptions, TemplateKind } from "./genera
 export { TemplateRegistry } from "./template-registry.js";
 export type { RegisteredTemplate } from "./template-registry.js";
 export { BlockStateRotator, PaletteSwapper } from "./blueprint-transforms.js";
+export { validateState, formatState, collision, type ValidatedState } from "./block-states.js";
+export { Grid, finalize, pruneFloating, noise2, hash } from "./voxel-kit.js";
 export { BuildOrderPlanner } from "./build-order.js";
 export { surveySite, inventCharter, nextSettlementEra, chooseCatalogueEntry } from "./settlement.js";
 export type { SiteSurvey } from "./settlement.js";

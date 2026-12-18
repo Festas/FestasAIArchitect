@@ -1,4 +1,9 @@
-# Architektur-Zielbild
+# Architektur-Zielbild der isolierten Meilensteine
+
+> **Produktiver Siedlungsloop:** [Unleashed World-Builder v2](../ARCHITECTURE_UNLEASHED.md)
+> beschreibt die laufenden Module, die getrennten Gemini-Budgets, die Paper-Bridge ab 0.3
+> und die Unterschiede zum ursprünglichen Zielbild unten. Betriebsanleitung:
+> [Hetzner](CHAT_PILOT_RUNBOOK.md). Die Test-Executor-API ist nicht der Siedlungsloop.
 
 > Zielarchitektur mit Read-only-Snapshot-/Claim-RPCs und einem eng begrenzten, verifier-gesteuerten Paper-Schreibpfad, Offline-Blueprint-Pipeline und isolierten Planner-/Executor-APIs. Der Bot-Client bietet Login/Reconnect, natürliche Idle-Präsenz, tool-freien Chat und SQLite-Gedächtnis. Planner und Test-Executor sind nicht mit Chat oder Modell direkt zur Bauausführung verbunden. Der Bridge-Schreibpfad ist standardmäßig deaktiviert; vor einer Live-Freigabe ist der echte Velocity-/Paper-26.2-Integrationstest erforderlich.
 

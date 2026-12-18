@@ -1,12 +1,193 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Bot } from "mineflayer";
-import { fallbackCastle, fallbackHouse, generateCastle } from "@festas/city-planner";
-import { PhysicalProjectSchema, type Position } from "@festas/shared";
-import { MODEL_POOL, takeModelSlot } from "./architect-provider.js";
+import { encodeGround, fallbackCastle, fallbackHouse, generateCastle } from "@festas/city-planner";
+import { PhysicalProjectSchema, SiteDetailSchema, type Position } from "@festas/shared";
+import { walkPath } from "@festas/voxel-forge";
+import { FLAGSHIPS, takeModelSlot } from "./architect-provider.js";
 import { BotDatabase, type ArchitectCellRow } from "./database.js";
-import { decodeSite, demolishState, designOf, encodeSite, houseState, inspectLandmark, landmarkJob, streetState, surveyStreet, landmarkSites, landmarkState, rotationToward, surveyParcel } from "./landmark.js";
+import { decodeSite, demolishState, designOf, encodeSite, houseState, inspectLandmark, landmarkBlocks, landmarkJob, streetState, surveyStreet, landmarkSites, landmarkState, rotationToward, surveyParcel, weatheredFabric } from "./landmark.js";
 import { nearbyBatch } from "./project-batch.js";
+import { forgeCrossing, forgePlot, joinTiles, livingDetails, type SurveyTile } from "./forge-site.js";
+import { analyzeSpatialContext } from "@festas/world-brain";
+import { surveyCell } from "./architect-city.js";
+
+function tile(river: boolean | "east" | "sea" | "hills" | "shoal", ox = 0, oz = 0): SurveyTile {
+  const min: Position = [ox,40,oz], max: Position = [ox+19,120,oz+19];
+  const header = { schemaVersion: 1 as const, bounds: { world:"world", min, max }, capturedAt: new Date().toISOString(),
+    claimRevision:"test",snapshotId:crypto.randomUUID() };
+  const indices: number[] = [], columns = [];
+  for (let x=ox; x<ox+20; x++) for (let z=oz; z<oz+20; z++) {
+    const wet = river === "sea" || river === "shoal" || river === "east" && x > 4 && x < 16 ||
+      river === true && z > 4 && z < 16;
+    const surfaceY = river === "hills" ? 64 + Math.floor((x+2*z)/9) : river === "shoal" ? 62 :
+      wet ? 54 + (river === "east" ? z : x)%3 : 64;
+    for (let y=min[1]; y<=max[1]; y++) indices.push(y <= surfaceY ? 1 : wet && y < 64 ? 2 : 0);
+    columns.push({ x,z,surfaceY,waterY:wet ? 63 : null,claim:"allowed" as const,biome:"minecraft:river",slope:0 });
+  }
+  const volume = { ...header,indices,palette:["minecraft:air","minecraft:stone","minecraft:water"] };
+  return { land:surveyCell(ox,oz,columns,volume),spatial:analyzeSpatialContext({ ...header,columns },volume) };
+}
+
+test("a route over a river becomes a staged, bed-anchored bridge; no bridge on dry level terrain", () => {
+  const wet = tile(true);
+  const crossing = forgeCrossing(wet,["n","s"],"Talweg",44,0,0);
+  assert.ok(crossing);
+  assert.equal(crossing.purpose,"bridge");
+  const plan = designOf(crossing);
+  assert.ok(plan.blocks.some(b => b.position[1] < -5));
+  assert.ok(plan.blocks.every(b => b.position[1] >= -10));
+  assert.equal(forgeCrossing(tile(false),["n","s"],"Talweg",44,0,0),undefined);
+  for (let phase=0; phase<crossing.phases; phase++) {
+    PhysicalProjectSchema.parse(landmarkJob({ ...crossing,phase },"HYBRID_DEPOT","Tal"));
+  }
+});
+
+test("aerial staging builds its support first and removes exactly that support last", () => {
+  const plot = forgePlot(tile(false),{ kind:"balloon", seed:3 },1,1);
+  assert.ok(plot);
+  const plan = designOf(plot);
+  assert.equal(plan.phases[0].name,"scaffold");
+  const last = plan.phases.at(-1)!;
+  assert.equal(last.name,"unrig");
+  assert.ok(last.blocks.every(b => b.state === "minecraft:air"));
+  assert.deepEqual(last.blocks.map(b => b.position).reverse(),plan.phases[0].blocks.map(b => b.position));
+  assert.deepEqual(designOf(JSON.parse(JSON.stringify(plot))).blocks,plan.blocks);
+});
+
+test("rotating the river rotates the pier samples and both deck ends", () => {
+  const land = tile("east");
+  const state = forgeCrossing(land,["w","e"],"Ostweg",48,0,0);
+  assert.ok(state);
+  const blocks = landmarkBlocks(state);
+  for (let x=0; x<20; x++) assert.ok(blocks.some(b => String(b.position) === `${x},64,10`));
+  for (let z=8; z<=12; z++) {
+    const pier = blocks.filter(b => b.position[2] === z && b.position[1] < 64);
+    assert.equal(Math.min(...pier.map(b => b.position[1])),54+z%3);
+  }
+});
+
+test("a sailing ship displaces actual water and is moored to its measured bed, not a shallow shoal", () => {
+  const sea = tile("sea");
+  const order = {kind:"ship",seed:22,scale:2} as const;
+  const ship = forgePlot(sea,order,0,0);
+  assert.ok(ship);
+  assert.equal(ship.origin[1],63);
+  const blocks = landmarkBlocks(ship);
+  const keel = blocks.filter(b => b.position[1] <= 63);
+  assert.ok(keel.length > 40);
+  assert.ok(keel.every(b => sea.land.materialAt(...b.position) === "minecraft:water"));
+  const foot = keel.sort((a,b) => a.position[1]-b.position[1])[0].position;
+  assert.equal(sea.land.materialAt(foot[0],foot[1]-1,foot[2]),"minecraft:stone");
+  assert.ok(blocks.some(b => b.state.includes("wool") && b.position[1] > 66));
+  assert.equal(forgePlot(tile("shoal"),order,0,0),undefined);
+});
+
+test("channels replay as sealed empty chambers before finishing; the cavern route stays open", () => {
+  for (const kind of ["farm","cavern"] as const) {
+    const state = forgePlot(tile(false),{kind,seed:9},0,0);
+    assert.ok(state);
+    const blocks = landmarkBlocks(state);
+    const byPosition = new Map(blocks.map(b => [String(b.position),b.state]));
+    const details = livingDetails(state,blocks.filter(b => b.state !== "minecraft:air"),[],
+      p => (byPosition.get(String(p)) ?? "minecraft:air") === "minecraft:air");
+    details.forEach(d => SiteDetailSchema.parse(d));
+    const channel = details.find(d => d.kind === "channel");
+    assert.ok(channel);
+    assert.ok(!livingDetails(state,[],[],() => true).some(d => d.kind === "channel"));
+    assert.equal(channel.fluid,kind === "farm" ? "water" : "lava");
+    const [x,y,z] = channel.position;
+    for (const dx of [-1,0,1]) {
+      assert.equal(byPosition.get(`${x+dx},${y},${z}`),"minecraft:air");
+      assert.equal(byPosition.get(`${x+dx},${y+1},${z}`),"minecraft:glass");
+      for (const [dy,dz] of [[0,-1],[-1,0],[0,1]]) {
+        assert.equal(byPosition.get(`${x+dx},${y+dy},${z+dz}`),"minecraft:stone_bricks");
+      }
+    }
+    for (const dx of [-2,2]) assert.equal(byPosition.get(`${x+dx},${y},${z}`),"minecraft:stone_bricks");
+    assert.ok(details.some(d => d.kind === "biome"));
+    if (kind === "farm") assert.ok(details.some(d => d.kind === "resident"));
+    else {
+      const plan = designOf(state);
+      assert.ok(walkPath({schemaVersion:1,kind,id:"vault",dimensions:{x:plan.width,y:plan.height,z:plan.depth},
+        blocks:plan.blocks},[0,1,-8],[0,1,8]));
+    }
+    assert.deepEqual(landmarkBlocks(JSON.parse(JSON.stringify(state))),blocks);
+  }
+});
+
+test("living details use observed supports and separate free positions for public books and villagers", () => {
+  const state = streetState({schemaVersion:1,kind:"plaza",name:"Markt West",links:["n","s"],gates:[],wood:"oak",
+    stone:"stone_bricks",ground:encodeGround(() => 0),seed:7},0,0,[0,64,0],0);
+  state.lore = "Tal & Fluss";
+  const mask = [1,2,3].map(x => ({position:[x,64,1] as Position,state:"minecraft:stone_bricks"}));
+  const details = livingDetails(state,mask,["Zunft: Weber."],([x,y]) => x !== 1 || y !== 66);
+  const book = details.find(d => d.kind === "chronicle");
+  const resident = details.find(d => d.kind === "resident");
+  assert.ok(book && resident);
+  assert.equal(resident.species,"villager");
+  assert.deepEqual(book.pages,["Tal Fluss","Zunft: Weber."]);
+  assert.deepEqual([book.position[0],resident.position[0]].sort(),[2,3]);
+  assert.deepEqual(livingDetails(state,[],[],() => true),[]);
+  for (const d of details) SiteDetailSchema.parse(d);
+});
+
+test("a nine-tile expedition follows terrain seams, splits phases and replays a large craft", () => {
+  const tiles = Array.from({length:9},(_,n) => tile(false,(n%3-1)*20,(Math.floor(n/3)-1)*20));
+  const site = joinTiles(tiles);
+  assert.throws(() => joinTiles([...tiles.slice(1),tiles[1]]),/Missing survey tile/);
+  const massif = forgePlot(site,{kind:"mountain",seed:37,scale:3},-1,-1);
+  assert.ok(massif);
+  const mountain = landmarkBlocks(massif);
+  assert.ok(mountain.length > 12_000);
+  assert.ok(mountain.some(b => b.position[1] > 88));
+  assert.ok(JSON.stringify(massif).length < 65_536);
+  const ship = forgePlot(site,{kind:"spaceship",seed:37,scale:3},-1,-1);
+  assert.ok(ship);
+  assert.equal(ship.cells,3);
+  const design = designOf(ship);
+  assert.ok(design.depth > 50);
+  assert.equal(design.phases.at(-1)?.name,"unrig");
+  assert.deepEqual(landmarkBlocks(JSON.parse(JSON.stringify(ship))),landmarkBlocks(ship));
+  for (const state of [massif,ship]) {
+    for (let phase=0; phase<state.phases; phase++) {
+      const job = PhysicalProjectSchema.parse(landmarkJob({...state,phase},"HYBRID_DEPOT","Mosaik"));
+      assert.deepEqual([job.i,job.j],[0,0]);
+    }
+  }
+});
+
+test("terrain profiles use the measured grid, and riverbanks keep the wet channel unobstructed", () => {
+  const hills = tile("hills");
+  const forest = forgePlot(hills,{kind:"forest",seed:3},0,0);
+  assert.ok(forest);
+  const trunks = landmarkBlocks(forest).filter(b => b.state.includes("_log"));
+  assert.ok(trunks.some(({position:[x,y,z]}) => y === hills.land.column(x,z).ground!+1));
+  const river = tile(true);
+  const bank = forgePlot(river,{kind:"riverbank",seed:8},0,0);
+  assert.ok(bank);
+  const ground = landmarkBlocks(bank);
+  assert.ok(ground.some(b => /sand|gravel/.test(b.state)));
+  assert.ok(ground.every(({position:[x,,z]}) => !river.land.column(x,z).water));
+});
+
+test("renewal weathers a recorded home in place and persists every remaining target without enlarging its mask", () => {
+  const origin:Position = [-17060,64,24520];
+  const home = houseState(fallbackHouse(317,"residence","plains"),"residence",90,-853,1226,origin,0);
+  const original = landmarkBlocks(home);
+  const retained = weatheredFabric(original,64,187);
+  assert.ok(retained);
+  const {state,site} = demolishState(original.map(b => b.position),64,[origin],-853,1226,origin,"Säulenhof",1,retained);
+  const targets = site.flatMap(chunk => decodeSite(chunk,state.origin));
+  assert.deepEqual(new Set(targets.map(b => String(b.position))),new Set(original.map(b => String(b.position))));
+  assert.ok(targets.some(b => b.state === "minecraft:air"));
+  assert.ok(targets.some(b => /moss|cracked|leaves/.test(b.state)));
+  for (const {position,state} of targets) {
+    const preserved = retained.get(String(position));
+    if (preserved) assert.equal(state,preserved);
+  }
+  assert.throws(() => decodeSite("1.1.1?",origin),/Invalid site phase/);
+});
 
 const cell = (i: number, j: number, state: ArchitectCellRow["state"] = "built"): ArchitectCellRow =>
   ({ i, j, state, kind: "residence", label: "x", attempts: 1, jobId: null, updatedAt: 0 });
@@ -81,28 +262,30 @@ test("landmark phases are valid physical jobs: platform first, then the castle i
   assert.ok(walls.blocks.some(b => b.state.includes("[")));
 });
 
-test("stateful targets compare by base name and decorations wait for their supporting level", () => {
+test("stateful targets compare by base name and a wall banner follows its support in placement order", () => {
   const blocks = [
     { position: [2, 65, 0] as Position, state: "minecraft:stone_brick_stairs[facing=north,half=bottom,shape=straight,waterlogged=false]" },
     { position: [3, 65, 0] as Position, state: "minecraft:stone_bricks" },
     { position: [3, 65, 1] as Position, state: "minecraft:red_wall_banner[facing=south]" }
   ];
   const before = world((x, y, z) => y === 64 ? "stone" : x === 2 && y === 65 && z === 0 ? "stone_brick_stairs" : "air");
-  assert.deepEqual(nearbyBatch(before, blocks, 0, undefined, 8).map(b => b.position), [[3, 65, 0]]);
+  assert.deepEqual(nearbyBatch(before, [blocks[2]], 0, undefined, 8), []);
+  assert.deepEqual(nearbyBatch(before, blocks, 0, undefined, 8).map(b => b.position), [[3, 65, 0], [3, 65, 1]]);
+  assert.deepEqual(nearbyBatch(before, blocks, 0, undefined, 8, 1).map(b => b.position), [[3, 65, 0]]);
   const after = world((x, y, z) => y === 64 ? "stone" : y === 65 && z === 0 && x >= 2 ? "stone_bricks" : "air");
   assert.deepEqual(nearbyBatch(after, blocks, 0, undefined, 8).map(b => b.position), [[3, 65, 1]]);
 });
 
 test("each pooled model keeps its own minimum gap and daily cap", () => {
   const db = new BotDatabase(":memory:");
-  const model = { ...MODEL_POOL.architect[0], gapMs: 60_000, rpd: 2 };
+  const model = { ...FLAGSHIPS[0], gapMs: 60_000, rpd: 2 };
   const t0 = Date.parse("2026-12-20T10:00:00Z");
   assert.equal(takeModelSlot(db, model, t0), true);
   assert.equal(takeModelSlot(db, model, t0 + 30_000), false);
   assert.equal(takeModelSlot(db, model, t0 + 60_000), true);
   assert.equal(takeModelSlot(db, model, t0 + 600_000), false, "daily cap reached");
   assert.equal(takeModelSlot(db, model, Date.parse("2026-12-21T00:01:00Z")), true, "new UTC day");
-  assert.equal(takeModelSlot(db, MODEL_POOL.architect[1], t0), true, "caps are per model");
+  assert.equal(takeModelSlot(db, FLAGSHIPS[1], t0), true, "caps are per model");
 });
 
 test("expert houses run through the phased pipeline on one parcel with their own purpose", () => {
@@ -148,7 +331,8 @@ test("demolition clears above ground, restores meadow at ground level and fills 
   const { state, site } = demolishState([[0, 66, 0], [0, 65, 0], [0, 64, 0], [1, 63, 0]], 64, [[3, 64, 3]], 1, 1, [0, 63, 0], "Haus");
   assert.equal(state.kind, "demolish");
   const blocks = site.flatMap(chunk => decodeSite(chunk, state.origin));
-  assert.deepEqual(blocks.map(b => b.state), ["minecraft:air", "minecraft:air", "minecraft:grass_block[snowy=false]", "minecraft:dirt"]);
+  assert.deepEqual(blocks.map(b => b.state), ["minecraft:air", "minecraft:air", "minecraft:dirt", "minecraft:grass_block[snowy=false]"]);
+  assert.deepEqual(blocks.map(b => b.position[1]),[66,65,63,64],"remove top down, then fill from below");
   const job = PhysicalProjectSchema.parse(landmarkJob(state, "HYBRID_DEPOT", "Ort", decodeSite(site[0], state.origin)));
   assert.equal(job.purpose, "demolition");
   assert.deepEqual(job.roads, [[3, 64, 3]]);

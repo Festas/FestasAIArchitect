@@ -6,6 +6,7 @@ import {
   VolumeSnapshotSchema,
   type BridgeResponse,
   type BuildApplyRequest,
+  type LivingBuildRequest,
   type BuildResult
 } from "@festas/shared";
 import {
@@ -333,6 +334,10 @@ export class CityArchitect {
 
   applyProjectBatch(request: BuildApplyRequest) {
     return this.options.bridge.applyBuild(request, PROJECT_BATCH_MAX_VOLUME);
+  }
+
+  applySiteDetails(request:LivingBuildRequest) {
+    return this.options.bridge.applyBuild(request);
   }
 
   private async survey(x0: number, z0: number): Promise<CellSurvey> {

@@ -1,0 +1,26 @@
+{
+  "name": "@festas/world-brain",
+  "version": "2.0.0",
+  "description": "Unleashed autonomous World-Brain: dual-key Gemini router, spatial context engine, lore graph, lifecycle registry, critique, demolition/renewal and utility-AI orchestration.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@festas/shared": "1.0.0",
+    "@festas/verifier": "1.0.0",
+    "@festas/voxel-forge": "2.0.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12"
+  }
+}

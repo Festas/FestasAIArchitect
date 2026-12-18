@@ -102,9 +102,14 @@ test("Gemini credentials can be read from a mounted file and invalid configurati
     const freePath = join(directory, "gemini-free");
     writeFileSync(freePath, "free-key\n", { mode: 0o600 });
     assert.equal(loadConfig({ ...env, GEMINI_FREE_API_KEY_FILE: freePath }).geminiFreeApiKey, "free-key");
+    assert.equal(loadConfig({ ...env, GEMINI_API_KEY_FREE_FILE: freePath }).geminiFreeApiKey, "free-key");
+    assert.equal(loadConfig({ ...env, GEMINI_API_KEY_FREE: "free-key" }).geminiFreeApiKey, "free-key");
+    assert.throws(() => loadConfig({ ...env, GEMINI_API_KEY_FREE: "free-key", GEMINI_API_KEY_FREE_FILE: freePath }),
+      /Configure GEMINI_API_KEY_FREE or its file/);
+    assert.throws(() => loadConfig({ ...env, GEMINI_API_KEY_FREE_FILE: freePath, GEMINI_FREE_API_KEY_FILE: freePath }),
+      /Configure only one free Gemini key file/);
     writeFileSync(freePath, `${apiKey}\n`, { mode: 0o600 });
-    assert.equal(loadConfig({ ...env, GEMINI_FREE_API_KEY_FILE: freePath }).geminiFreeApiKey, undefined,
-      "the fallback copy of the main key is not treated as a separate free tier");
+    assert.throws(() => loadConfig({ ...env, GEMINI_FREE_API_KEY_FILE: freePath }), /must be distinct/);
     writeFileSync(secretPath, "\n");
     assert.throws(() => loadConfig(env), /GEMINI_API_KEY_FILE must not be empty/);
     assert.throws(
@@ -272,7 +277,7 @@ test("settlement work stays fenced across lobby fallback, respawn, rejoin and ki
   const config = loadConfig({
     AUTH_CACHE_DIR: join(directory, "auth-cache"), SQLITE_PATH: join(directory, "runtime.sqlite"),
     MAX_DAILY_LLM_BUDGET_USD: "0.25", MAX_DAILY_LLM_TOKENS: "20000",
-    LLM_PRICE_TABLE_VERSION: "operator-verified-test", GEMINI_API_KEY: "test",
+    LLM_PRICE_TABLE_VERSION: "operator-verified-test", GEMINI_API_KEY: "test", GEMINI_API_KEY_FREE: "test-free",
     GEMINI_FLASH_INPUT_USD_PER_MILLION: "0.3", GEMINI_FLASH_OUTPUT_USD_PER_MILLION: "2.5",
     MC_JOIN_SERVER_DELAY_MS: "1000", MC_JOIN_SERVER_COOLDOWN_MS: "2000"
   });

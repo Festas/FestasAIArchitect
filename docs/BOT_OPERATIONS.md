@@ -6,7 +6,12 @@ Dieses Runbook ist für einen **dedizierten Testaccount** auf einer isolierten T
 
 **Live-Gate: OFFEN / NICHT AUSGEFÜHRT.** In diesem Repository-Lauf liegen keine Zugangsdaten und kein Zugriff auf den tatsächlichen Velocity-/Paper-Server vor. Die Tests mit Fakes belegen nur das lokale Verhalten; sie sind kein Nachweis für Microsoft-Login, ViaVersion/ViaBackwards-Kompatibilität, Resourcepack-Verhalten oder Survival-Routing. Ein Betreiber muss die ausgefüllte Checkliste und nicht geheime Versions-/Ergebnisdaten anhängen, bevor Betriebsbereitschaft behauptet wird.
 
-Für einen getrennten, manuell freizugebenden Erststart des Chat-Clients ohne Paper-Bridge/Redis siehe [CHAT_PILOT_RUNBOOK.md](CHAT_PILOT_RUNBOOK.md). Dieses Runbook ergänzt die folgenden Live-Integrationsprüfungen, ersetzt sie nicht.
+Für das **separate Produktivsystem** gilt [Betrieb auf Hetzner](CHAT_PILOT_RUNBOOK.md).
+Trotz des historischen Namens `chat-pilot` führt dieser Dienst echte Siedlungsaufträge aus.
+Er verwendet `settlement_work`, die bestätigte Blockmaske und die Live-Rücklesung, nicht
+die isolierten Testjobs unten. Nach einem Verbindungsverlust zuerst den Release- und
+Containerstatus sowie `bot_in_survival` und die geladene JAR prüfen. Keine Testaufträge
+gegen die produktive Datenbank einspielen und keine offenen Chargen von Hand wiederholen.
 
 ## Meilenstein 5: Planner-Live-Gate
 
