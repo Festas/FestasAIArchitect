@@ -189,7 +189,31 @@ wegwerfbaren Prüfskript außerhalb des Repos zur Gegenprüfung benutzt.
 5. **Wegverschmelzung** (MGAIA-Idee): Straßen, die nahe beieinander verlaufen, zu einer gemeinsamen Achse relaxieren.
 6. **`getAreaByUnloaded`** der Lands-API für Claim-Prüfungen in nicht geladenen Chunks (geringer Nutzen).
 
-## Live-Nachweis und offene Punkte
+## Live-Nachweis Runde 2 (FestasAIBridge 0.5.0)
+
+Ausgeliefert über den gehosteten Ablauf (Bot-Deploy, Config-Deploy, JAR mit angekündigtem Neustart). Der gehostete
+Build kompiliert die Paper-Schicht der Bridge mit der echten Paper-API und führt `AtlasTest` aus (grün).
+
+- Diagnose nach dem Neustart: `Enabling FestasAIBridge v0.5.0`, `bridge_atlas=true`, `bridge_trail=true`,
+  `trail_sampler=on`, `atlas_bluemap=found`, `bot_in_survival=true`; Paper bei 19,97 TPS (`tps_100:1997`), MSPT 5,1 ms.
+  `atlas.json` ist mit den Baustoff-Zeilen von 22.759 auf 42.856 Bytes gewachsen.
+- Bot-Status: `architect_atlas_published=2`, `architect_atlas_bluemap_active=2`, `architect_atlas_unavailable=0`.
+  **Eine** Ablehnung `architect_atlas_rejected_INTERNAL=1` trat im Zeitfenster des Neustarts auf; danach wurde ein Atlas
+  mit den neuen Popups angenommen, der Zähler blieb bei 1. Die Ursache ist **nicht bewiesen**. Gegenprobe: Der echte
+  Java-Validator akzeptiert lokal einen realistischen Atlas mit den neuen Zeilen (40 Bauten, 81 Marker).
+- BlueMap (Screenshots des Workflows, Artefakt): Das Set `festas-trail` mit einer Linie erscheint, sobald der
+  Architekt sich bewegt hat; die gelbe Linie liegt neben dem Spielermarker des Architekten. Acht Minuten nach dem
+  Neustart fehlte das Set noch, der Bot stand offenbar still (weniger als zwei Messpunkte). Das ist das vorgesehene
+  Verhalten. Atlas-Sets (`regions` 4, `constructs` 36 bzw. 37, `chronicle` 1, `quality` 36 bzw. 37) und fremde Sets
+  (`me.angeschossen.lands`, `CMIWarps`) blieben unberührt.
+
+**Nicht live beobachtet:** Rubrik und Palettenbericht (laufen erst im nächsten Studio-Zyklus mit Bildjury),
+Reparaturhinweise (nur bei einem fehlerhaften Motiv), Geländekosten (erst wenn eine Stadt den Radius 12 erreicht und
+eine Schwestersiedlung gründet), `.litematic` (die Bibliothek ist leer) und das Aussehen der Baustoff-Zeile im Popup
+(geprüft wurde nur die Menge der Marker). Für diese Teile gelten Unit-Tests, die Gegenprüfung der Dateien und der
+gehostete Build, nicht ein Produktivlauf.
+
+## Live-Nachweis und offene Punkte (Runde 1)
 
 Geprüft am Produktivserver nach dem Neustart mit FestasAIBridge 0.4.0:
 
