@@ -29,5 +29,5 @@ export {
   type WorldGoal
 } from "./world-state.js";
 export { WorldArchive, type ConstructRecord, type ConstructHeader, type ConstructFootprint } from "./archive.js";
-export { convexHull, footprintOf, simplifyRing, type Footprint } from "./footprint.js";
-export { buildAtlas, plain, type AtlasInput } from "./atlas.js";
+export { convexHull, footprintOf, materialsOf, simplifyRing, stackSize, type Footprint } from "./footprint.js";
+export { buildAtlas, plain, shoppingList, type AtlasInput } from "./atlas.js";

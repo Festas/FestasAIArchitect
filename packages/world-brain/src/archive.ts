@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { blockStateSchema, positionSchema, type PhysicalProject } from "@festas/shared";
 import { z } from "zod";
-import { footprintOf, MAX_CENTRE, MAX_HULL, type Footprint } from "./footprint.js";
+import { footprintOf, MAX_CENTRE, MAX_HULL, MAX_MATERIALS, type Footprint } from "./footprint.js";
 import type { SpatialSummary } from "./world-state.js";
 
 const header = z.strictObject({
@@ -17,7 +17,9 @@ export type ConstructFootprint = ConstructHeader & { footprint: Footprint };
 const footprintV1 = z.strictObject({
   x0: z.int(), x1: z.int(), y0: z.int(), y1: z.int(), z0: z.int(), z1: z.int(), blocks: z.int().nonnegative(),
   hull: z.array(z.tuple([z.number(),z.number()])).min(3).max(MAX_HULL),
-  centre: z.array(z.tuple([z.int(),z.int(),z.int()])).max(MAX_CENTRE)
+  centre: z.array(z.tuple([z.int(),z.int(),z.int()])).max(MAX_CENTRE),
+  // Outlines cached before materials existed lack this field and are completed once, from the mask.
+  materials: z.array(z.tuple([z.string().min(1).max(64),z.int().nonnegative()])).max(MAX_MATERIALS).optional()
 });
 const columns = "scope,id,regionId,kind,i,j,baseY,version,builtAt,score,disposition";
 const maskV1 = z.strictObject({
@@ -111,13 +113,26 @@ export class WorldArchive {
     for (const { footprint, ...row } of rows) {
       const h = header.parse(row);
       let outline: Footprint | undefined;
+      let complete = true;
       if (typeof footprint === "string") {
         try {
           const parsed = footprintV1.safeParse(JSON.parse(footprint));
-          if (parsed.success) outline = { ...parsed.data, hull: parsed.data.hull.map(([x,z]) => [x,z]),
-            centre: parsed.data.centre.map(([x,y,z]) => [x,y,z]) };
+          if (parsed.success) {
+            complete = parsed.data.materials !== undefined;
+            outline = { ...parsed.data, hull: parsed.data.hull.map(([x,z]) => [x,z]),
+              centre: parsed.data.centre.map(([x,y,z]) => [x,y,z]), materials: (parsed.data.materials ?? []).map(([n,k]) => [n,k]) };
+          }
         } catch {
           // A damaged cache entry is simply derived again from the mask.
+        }
+      }
+      if (outline && !complete) {
+        try {
+          outline = footprintOf(this.mask(h.scope,h.id));
+          this.db.prepare("UPDATE world_constructs SET footprint=? WHERE scope=? AND id=?")
+            .run(JSON.stringify(outline),h.scope,h.id);
+        } catch {
+          // The outline is still good; the materials stay empty until the mask can be read again.
         }
       }
       if (!outline) {

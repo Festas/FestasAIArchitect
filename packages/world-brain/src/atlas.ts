@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { AtlasDocumentSchema, MAX_ATLAS_MARKERS, type AtlasDocument, type AtlasMarker, type AtlasSet } from "@festas/shared";
-import { convexHull, simplifyRing, MAX_HULL } from "./footprint.js";
+import { convexHull, simplifyRing, stackSize, MAX_HULL } from "./footprint.js";
 import type { ConstructFootprint } from "./archive.js";
 import type { ChronicleEntry, LoreRegion } from "./world-state.js";
 
@@ -67,6 +67,16 @@ function outline(item: ConstructFootprint) {
   return (hull.length >= 3 ? hull : [[x0, z0], [x1+1, z0], [x1+1, z1+1], [x0, z1+1]]).map(([x, z]) => [Math.round(x), Math.round(z)] as [number, number]);
 }
 
+const titled = (name: string) => name.replace(/_/g, " ").replace(/\b\p{L}/gu, letter => letter.toUpperCase());
+
+/** "412 Oak Planks (6 St. + 28)": what a builder carries, in stacks and left-overs. */
+export function shoppingList(materials: Array<[string, number]>) {
+  return materials.map(([name, count]) => {
+    const size = stackSize(name), stacks = Math.floor(count/size), rest = count%size;
+    return `${count} ${titled(name)}${stacks ? ` (${stacks} St.${rest ? ` + ${rest}` : ""})` : ""}`;
+  }).join(", ");
+}
+
 function constructs(input: AtlasInput) {
   const markers: AtlasMarker[] = [];
   for (const item of input.constructs) {
@@ -75,7 +85,8 @@ function constructs(input: AtlasInput) {
     const rows: Array<[string, string]> = [
       ["Art", look.label], ["Status", STATUS[item.disposition] ?? item.disposition],
       ["Bewertung", `${item.score.toFixed(1)} von 10`], ["Gebaut", day(item.builtAt)],
-      ["Blöcke", String(f.blocks)], ["Höhe", `${f.y0} bis ${f.y1}`], ["Verfahren", item.version]
+      ["Blöcke", String(f.blocks)], ...(f.materials.length ? [["Baustoffe", shoppingList(f.materials)] as [string, string]] : []),
+      ["Höhe", `${f.y0} bis ${f.y1}`], ["Verfahren", item.version]
     ];
     const ruin = item.disposition === "ruin";
     const color = ruin ? "#808080" : item.disposition === "partial" ? "#d9534f" : look.color;

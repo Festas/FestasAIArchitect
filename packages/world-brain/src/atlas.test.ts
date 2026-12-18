@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { AtlasDocumentSchema } from "@festas/shared";
-import { buildAtlas, convexHull, footprintOf, plain, simplifyRing, WorldArchive, type ChronicleEntry, type LoreRegion } from "./index.js";
+import { buildAtlas, convexHull, footprintOf, materialsOf, plain, shoppingList, simplifyRing, WorldArchive, type ChronicleEntry, type LoreRegion } from "./index.js";
 
 type Mask = Array<{ position: [number, number, number]; state: string }>;
 const box = (x: number, y: number, z: number, w: number, h: number, d: number, state = "minecraft:stone_bricks"): Mask => {
@@ -117,5 +117,39 @@ test("the atlas turns archive, civilizations and chronicle into escaped, determi
   const changed = buildAtlas({ ...input, constructs: input.constructs.map(c => c.id === "11111111-aaaa" ? { ...c, score: 2 } : c) });
   assert.notEqual(changed.revision, atlas.revision);
   assert.deepEqual(buildAtlas({ ...input, constructs: [], regions: [], chronicle: [] }).sets, []);
+  db.close();
+});
+
+test("a popup lists the materials a builder would carry, in stacks and left-overs", () => {
+  const mask: Mask = [...box(0, 64, 0, 10, 4, 11, "minecraft:oak_planks"), ...box(0, 68, 0, 3, 1, 3, "minecraft:stone_brick_slab[type=double,waterlogged=false]"),
+    ...box(20, 64, 0, 1, 1, 17, "minecraft:oak_wall_sign[facing=north]"), ...box(30, 64, 0, 2, 1, 2, "minecraft:water[level=0]"),
+    ...box(40, 64, 0, 2, 1, 2, "minecraft:air"), ...box(50, 64, 0, 1, 1, 1, "minecraft:light[level=15]")];
+  assert.deepEqual(materialsOf(mask), [["oak_planks", 440], ["stone_brick_slab", 18], ["oak_wall_sign", 17]], "double slabs count twice; water, air and light are no materials");
+  assert.equal(shoppingList([["oak_planks", 440], ["oak_wall_sign", 17], ["stone_bricks", 30], ["glass_pane", 64]]),
+    "440 Oak Planks (6 St. + 56), 17 Oak Wall Sign (1 St. + 1), 30 Stone Bricks, 64 Glass Pane (1 St.)");
+  const many = Array.from({ length: 12 }, (_, n) => ({ state: `minecraft:wool_${n}` }));
+  assert.equal(materialsOf(many).length, 6, "only the largest few are kept");
+
+  const db = new DatabaseSync(":memory:");
+  const archive = new WorldArchive(db);
+  archive.record(record("haus", "house", "r1", mask));
+  const popup = (atlas: ReturnType<typeof buildAtlas>) => {
+    const marker = atlas.sets.find(s => s.id === "constructs")!.markers[0]!;
+    return marker.detail!.rows.find(([k]) => k === "Baustoffe")?.[1];
+  };
+  const input = (list = archive.footprints("town:a:")) => ({ world: "world", settlement: "S", constructs: list, regions: [], chronicle: [] });
+  assert.match(popup(buildAtlas(input()))!, /^440 Oak Planks \(6 St\. \+ 56\)/);
+  assert.equal(AtlasDocumentSchema.safeParse(buildAtlas(input())).success, true);
+
+  // An outline cached before materials existed is completed once, and survives a mask that cannot be read.
+  const legacy = JSON.parse(db.prepare("SELECT footprint FROM world_constructs WHERE id='haus'").get()!.footprint as string);
+  delete legacy.materials;
+  db.prepare("UPDATE world_constructs SET footprint=? WHERE id='haus'").run(JSON.stringify(legacy));
+  assert.ok(archive.footprints("town:a:")[0]!.footprint.materials.length > 0);
+  assert.ok(JSON.parse(db.prepare("SELECT footprint FROM world_constructs WHERE id='haus'").get()!.footprint as string).materials);
+  db.prepare("UPDATE world_constructs SET footprint=?,mask=x'00' WHERE id='haus'").run(JSON.stringify(legacy));
+  const kept = archive.footprints("town:a:");
+  assert.equal(kept.length, 1, "the outline is not lost");
+  assert.equal(popup(buildAtlas(input(kept))), undefined, "no materials row without data");
   db.close();
 });
