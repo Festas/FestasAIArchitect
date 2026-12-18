@@ -2,7 +2,7 @@ import type { LLMImage, LLMProvider, LLMTextRequest } from "@festas/shared";
 import type { BotConfig } from "./config.js";
 import type { BotDatabase } from "./database.js";
 import { BudgetGateway } from "./llm-gateway.js";
-import { ProviderQuotaError } from "./llm-http.js";
+import { failureCategory, ProviderQuotaError } from "./llm-http.js";
 
 const quotaKey = "gemini-quota-until";
 
@@ -103,8 +103,10 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
     limits: {
       dailyBudgetMicrousd: config.dailyBudgetMicrousd, dailyTokenBudget: config.dailyTokenBudget,
       // Design scripts plus the language spec are large; only the studio role gets the wider input window.
-      ...(role === "studio" ? { maxInputTokens: 34_000, maxInputBytes: 32_000 } : { maxInputTokens: 14_000, maxInputBytes: 12_000 }),
-      maxOutputTokens: 16_384, maxResponseBytes: 16_384, maxTimeoutMs: 120_000
+      // Reasoning models count their thinking against the output limit; design scripts are long JSON.
+      ...(role === "studio"
+        ? { maxInputTokens: 34_000, maxInputBytes: 32_000, maxOutputTokens: 24_576, maxResponseBytes: 65_536, maxTimeoutMs: 120_000 }
+        : { maxInputTokens: 14_000, maxInputBytes: 12_000, maxOutputTokens: 16_384, maxResponseBytes: 16_384, maxTimeoutMs: 120_000 })
     }
   });
   /** One pooled call on the first model whose own cap allows it. Failures cool only that model. */
@@ -115,14 +117,15 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
     if (!m) return undefined;
     try {
       const response = await premium(m, role).call({ ...request, model: m.model,
-        maxOutputTokens: Math.max(request.maxOutputTokens, 8_192), timeoutMs: Math.max(request.timeoutMs, 90_000) });
+        maxOutputTokens: role === "studio" ? 24_576 : Math.max(request.maxOutputTokens, 8_192),
+        timeoutMs: role === "studio" ? 120_000 : Math.max(request.timeoutMs, 90_000) });
       console.info(`Architect model ${role} ${m.model}`);
       return { ...response, model: m.model };
     } catch (error) {
       const wait = error instanceof ProviderQuotaError
         ? Math.max(error.retryAfterMs, error.scope === "daily" ? 86_400_000 : minutes(5)) : minutes(30);
       coolModel(db, m.model, Date.now() + wait);
-      console.warn(`Architect model ${role} ${m.model} unavailable (${error instanceof ProviderQuotaError ? error.scope + "-quota" : "error"})`);
+      console.warn(`Architect model ${role} ${m.model} unavailable (${error instanceof ProviderQuotaError ? error.scope + "-quota" : failureCategory(error) ?? "error"})`);
       throw error;
     }
   };
@@ -140,7 +143,7 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
       // Grounded research reserves room for the search results Gemini bills as tool-use input.
       // Vision reserves its fixed per-image tokens on top of these text limits (see BudgetGateway).
       ...(kind === "research"
-        ? { maxInputTokens: 16_000, maxInputBytes: 6_000, maxOutputTokens: 1_024, maxResponseBytes: 8_192, maxTimeoutMs: 30_000 }
+        ? { maxInputTokens: 32_000, maxInputBytes: 6_000, maxOutputTokens: 1_024, maxResponseBytes: 8_192, maxTimeoutMs: 30_000 }
         : kind === "vision"
           ? { maxInputTokens: 9_000, maxInputBytes: 7_500, maxOutputTokens: 2_048, maxResponseBytes: 8_192, maxTimeoutMs: 60_000 }
           : { maxInputTokens: 7_200, maxInputBytes: 6_000, maxOutputTokens: 1_500, maxResponseBytes: 8_192, maxTimeoutMs: 15_000 })
@@ -165,6 +168,9 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
       return budget(RESEARCH_MODEL, "research").call({
         model: RESEARCH_MODEL, grounding: true, systemPrompt: request.systemPrompt, userMessage: request.userMessage,
         maxOutputTokens: Math.min(request.maxOutputTokens, 1_024), timeoutMs: Math.min(request.timeoutMs, 30_000)
+      }).catch(error => {
+        console.warn(`Architect llm research failed (${error instanceof ProviderQuotaError ? "quota" : failureCategory(error) ?? "error"})`);
+        throw error;
       });
     },
     visionReady: () => available(visionKey) &&
@@ -189,6 +195,7 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
           maxOutputTokens: Math.min(request.maxOutputTokens, 2_048), timeoutMs: Math.min(request.timeoutMs, 60_000) });
         return { text: response.text, model: primary };
       } catch (error) {
+        console.warn(`Architect llm vision failed (${error instanceof ProviderQuotaError ? "quota" : failureCategory(error) ?? "error"})`);
         const fallback = await expert();
         if (fallback) return fallback;
         throw error;
@@ -258,6 +265,7 @@ Score 1..10. improve: depth|contrast|silhouette|rhythm|variety. setting: courtya
         });
         return JSON.parse(response.text) as unknown;
       } catch (error) {
+        console.warn(`Architect llm critique failed (${error instanceof ProviderQuotaError ? "quota" : failureCategory(error) ?? "error"})`);
         db.setArchitectMeta(key, String(now + 86_400_000));
         const fallback = await expertCritique().catch(() => undefined);
         if (fallback) return fallback;
