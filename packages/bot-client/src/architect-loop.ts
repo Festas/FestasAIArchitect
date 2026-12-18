@@ -4,6 +4,8 @@ import {
   RedisBridgeError,
   TerrainSnapshotSchema,
   VolumeSnapshotSchema,
+  type AtlasPublishRequest,
+  type AtlasResult,
   type BridgeResponse,
   type BuildApplyRequest,
   type LivingBuildRequest,
@@ -25,6 +27,7 @@ export interface ArchitectBridge {
   request(input: unknown): Promise<BridgeResponse>;
   getSnapshot<T>(snapshotKey: string, validator: { parse(input: unknown): T }): Promise<T>;
   applyBuild(input: unknown, maxVolume?: number): Promise<BuildResult>;
+  publishAtlas?(input: unknown): Promise<AtlasResult>;
 }
 
 export type CellState = "building" | "built" | "skipped" | "failed" | "partial" | "pending";
@@ -338,6 +341,12 @@ export class CityArchitect {
 
   applySiteDetails(request:LivingBuildRequest) {
     return this.options.bridge.applyBuild(request);
+  }
+
+  /** Display-only: mirrors the world memory onto the public live map. It never touches a block. */
+  async publishAtlas(request:AtlasPublishRequest): Promise<AtlasResult> {
+    if (!this.options.bridge.publishAtlas) throw new RedisBridgeError("INTERNAL", "The bridge cannot publish an atlas");
+    return this.options.bridge.publishAtlas(request);
   }
 
   private async survey(x0: number, z0: number): Promise<CellSurvey> {

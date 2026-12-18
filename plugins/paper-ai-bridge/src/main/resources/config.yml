@@ -78,3 +78,6 @@ build:
 claimProtection:
   required: false
   bot-uuid: "a5261064-fa26-49b7-8059-e483c6378c23"
+# Display only: stores the architect's world memory and shows it on BlueMap as marker sets named festas-atlas-*.
+atlas:
+  enabled: false

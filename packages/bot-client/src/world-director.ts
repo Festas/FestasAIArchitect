@@ -4,7 +4,7 @@ import { baseBlock } from "@festas/shared";
 import { renderIso } from "@festas/verifier";
 import { inspectVoxelPlan, SEED_ARCHETYPES, SKILL_LANGUAGE, SkillProgramSchema } from "@festas/voxel-forge";
 import {
-  ArchitectChronicle, AutonomousWorldOrchestrator, CivilizationSchema, MetaLearningMemory, PersistentWorldGraph, ProceduralSkillRegistry,
+  ArchitectChronicle, AutonomousWorldOrchestrator, buildAtlas, CivilizationSchema, MetaLearningMemory, PersistentWorldGraph, ProceduralSkillRegistry,
   QuotaDeferredError, type ChronicleEntry, type ConstructHeader, type ConstructRecord, type WorldBrainStore
 } from "@festas/world-brain";
 import type { TownPlan } from "@festas/city-planner";
@@ -98,6 +98,12 @@ export class WorldDirector {
     this.chronicle = new ArchitectChronicle(store);
     this.learning = new MetaLearningMemory(store);
     this.goals = new AutonomousWorldOrchestrator(store);
+  }
+
+  /** The public map, derived only from memory the bot already holds; no world read and no model call. */
+  atlas(world:string, settlement:string) {
+    return buildAtlas({ world,settlement,constructs:this.db.world.footprints(this.key),regions:this.graph.regions(),
+      chronicle:this.chronicle.entries() });
   }
 
   private get(k:string) { return this.db.getArchitectMeta(this.key+k); }

@@ -128,7 +128,7 @@ export class SettlementLoop {
   private placed = -1;
 
   constructor(private readonly db: BotDatabase, private readonly reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite"> &
-    Partial<Pick<CityArchitect, "applyProjectBatch" | "applySiteDetails" | "say">>, cfg: ArchitectConfig,
+    Partial<Pick<CityArchitect, "applyProjectBatch" | "applySiteDetails" | "say" | "publishAtlas">>, cfg: ArchitectConfig,
     path: string, private readonly model: string, private readonly planner: Planner,
     private readonly publish?: (payload: string) => Promise<void>) {
     const { minX, maxX, minZ, maxZ } = cfg.zone;
@@ -173,6 +173,42 @@ export class SettlementLoop {
   feedback(player: string) { this.state.feedback(player); }
   hasJob() { return Boolean(this.db.settlementWork(this.key) || this.db.getArchitectMeta(this.key+"details")); }
   async settleBackground() { await this.studioWork; }
+
+  /** Zero-token housekeeping: mirror the archive, civilizations and chronicle onto the public live map. */
+  private async publishAtlas() {
+    const send = this.reader.publishAtlas, charter = this.state.charter();
+    if (!this.bridgeBuild || !send || !charter) return;
+    const now = Date.now(), after = this.key+"atlasAfter";
+    if (now < Number(this.db.getArchitectMeta(after) ?? 0)) return;
+    const defer = (minutes:number) => this.db.setArchitectMeta(after,String(now+minutes*60_000));
+    let document;
+    try {
+      document = this.director.atlas(this.bounds.world,charter.name);
+    } catch {
+      console.warn("Architect atlas unavailable");
+      defer(30);
+      return;
+    }
+    if (document.revision === this.db.getArchitectMeta(this.key+"atlasRevision")) {
+      defer(10);
+      return;
+    }
+    try {
+      const result = await send.call(this.reader,{ ...document,requestId:crypto.randomUUID(),
+        deadline:new Date(now+15_000).toISOString(),operation:"atlas.publish" });
+      if (result.status === "ok") {
+        this.db.setArchitectMeta(this.key+"atlasRevision",document.revision);
+        console.info(`Architect atlas published ${result.markers} ${result.maps} ${result.bluemap}`);
+        defer(10);
+        return "atlas-published";
+      }
+      console.warn(`Architect atlas rejected (${result.error.code})`);
+      defer(result.error.code === "PAUSED" ? 30 : 10);
+    } catch {
+      console.warn("Architect atlas unavailable");
+      defer(5);
+    }
+  }
 
   private async survey(i:number,j:number,rim=false) {
     const result = await inspectSite(this.reader,this.bounds,i,j,this.local(),rim);
@@ -226,6 +262,8 @@ export class SettlementLoop {
           state: work ? "building" : "planning", project: this.state.era() ?? "survey",
           chronicle: this.state.history() })).catch(() => console.warn("Architect public status unavailable"));
       }
+      const mapped = await this.publishAtlas();
+      if (mapped) return mapped;
       if (this.frontier && (!await actionAllowed(this.reader,this.bounds,coords(p),"frontier") || !valid())) return "paused";
       const permit = (point: Position) => actionAllowed(this.reader, this.bounds, point);
       const walker = new SurvivalActions(bot,this.bounds,permit,valid);
