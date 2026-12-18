@@ -40,3 +40,8 @@ export type { ProjectBinding, ExecutorConfirmation, ExecutorConfirmationSource, 
 export * from "./town.js";
 export * from "./street.js";
 export * from "./story.js";
+export {
+  DesignScriptSchema, DESIGN_LANGUAGE, DESIGN_MATERIALS, DESIGN_PALETTE_CHOICES, DESIGN_PRINCIPLES, compileDesign, designDigest,
+  synthesizeDesign, reviseDesign, fallbackDesign
+} from "./design.js";
+export type { DesignScript, DesignPlan, DesignContext } from "./design.js";

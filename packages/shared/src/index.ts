@@ -14,6 +14,13 @@ export interface LLMTextRequest {
   responseFormat?: "json";
   /** Opt-in Gemini "Grounding with Google Search". Never enables function calling. */
   grounding?: boolean;
+  /** Optional PNG inputs (at most 2, each at most 600 KB); only multimodal Gemini adapters accept them. */
+  images?: LLMImage[];
+}
+
+export interface LLMImage {
+  mimeType: "image/png";
+  data: Uint8Array;
 }
 
 export interface LLMTextResponse {

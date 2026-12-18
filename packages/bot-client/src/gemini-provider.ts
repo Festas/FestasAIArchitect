@@ -41,7 +41,7 @@ export class GeminiProvider implements LLMProvider {
   }
 
   async generateText(request: LLMTextRequest): Promise<LLMTextResponse> {
-    validateTextRequest(request);
+    validateTextRequest(request, { images: true });
     if (this.disableThinking && !this.supportsGatewayModel(request.model)) throw new Error("Unsupported Gemini model");
     const model = this.disableThinking && request.model === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : request.model;
     const minimalThinking = model === "gemini-3.5-flash-lite" || model === "gemini-3.1-flash-lite";
@@ -52,7 +52,11 @@ export class GeminiProvider implements LLMProvider {
       { "x-goog-api-key": this.apiKey },
       {
         systemInstruction: { parts: [{ text: request.systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text: request.userMessage }] }],
+        // Images follow the text as inline PNG parts; responses with inline data stay rejected below.
+        contents: [{ role: "user", parts: [{ text: request.userMessage },
+          ...(request.images ?? []).map(image => ({
+            inlineData: { mimeType: "image/png", data: Buffer.from(image.data.buffer, image.data.byteOffset, image.data.byteLength).toString("base64") }
+          }))] }],
         // Search grounding is the only tool ever offered; JSON mode is not combinable with tools on lite models.
         ...(grounding ? { tools: [{ google_search: {} }] } : {}),
         generationConfig: { maxOutputTokens: request.maxOutputTokens, temperature: 0.7,
