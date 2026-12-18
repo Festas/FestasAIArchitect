@@ -1,7 +1,7 @@
 import type { LLMProvider, LLMTextRequest, LLMTextResponse } from "@festas/shared";
 import type { BudgetLimits, UsageReservation } from "./database.js";
 import { GeminiProvider } from "./gemini-provider.js";
-import { ProviderQuotaError } from "./llm-http.js";
+import { IMAGE_INPUT_TOKENS, MAX_REQUEST_IMAGES, ProviderQuotaError, validateImages } from "./llm-http.js";
 
 /** v1: prices are integer micro-USD per million tokens, configured for this exact provider/model. */
 export interface GatewayPricing {
@@ -50,11 +50,13 @@ function cost(input: number, output: number, pricing: GatewayPricing): number {
 }
 
 /**
- * Isolated text-only gateway. Reserves the configured maximum input tokens, not a token estimate.
+ * Isolated text gateway (optionally with bounded PNG inputs, never tools or media output). Reserves the configured maximum input tokens, not a token estimate.
  * The request must fit its UTF-8 bytes plus a 1024-token framing allowance. This allowance is
  * not a provider guarantee; deployment requires a verified bound for the selected model.
  * Injected providers must themselves enforce their billed output cap, including reasoning tokens.
  * A provider that exceeds it is rejected and leaves the reservation unknown.
+ * Byte and token limits apply to the text; each optional PNG image (at most 2, each ≤600 KB)
+ * reserves an additional fixed IMAGE_INPUT_TOKENS of input on top of maxInputTokens.
  * Returned text remains untrusted and must never be executed directly.
  */
 export class BudgetGateway {
@@ -73,7 +75,7 @@ export class BudgetGateway {
         !isPositiveInt(l.maxInputTokens, 1_000_000) || !isPositiveInt(l.maxInputBytes, 1_000_000) ||
         !isPositiveInt(l.maxOutputTokens, 100_000) || !isPositiveInt(l.maxResponseBytes, 1_000_000) ||
         !isPositiveInt(l.maxTimeoutMs, 120_000)) throw new Error("Invalid gateway configuration");
-    cost(l.maxInputTokens, l.maxOutputTokens, p);
+    cost(l.maxInputTokens + MAX_REQUEST_IMAGES * IMAGE_INPUT_TOKENS, l.maxOutputTokens, p);
     this.pricing = { ...p };
     this.limits = { ...l };
     this.ledger = options.ledger;
@@ -91,14 +93,18 @@ export class BudgetGateway {
         !isPositiveInt(request.maxOutputTokens, l.maxOutputTokens) ||
         !isPositiveInt(request.timeoutMs, l.maxTimeoutMs) ||
         (request.grounding !== undefined && typeof request.grounding !== "boolean")) throw new Error("Invalid gateway request");
+    let imageCount: number;
+    try { imageCount = validateImages(request.images); } catch { throw new Error("Invalid gateway request"); }
     if (this.provider instanceof GeminiProvider && !this.provider.supportsGatewayModel(request.model)) {
       throw new Error("Gemini reasoning is not supported by this gateway");
     }
     const safeRequest = { model: request.model, systemPrompt: request.systemPrompt, userMessage: request.userMessage,
       maxOutputTokens: request.maxOutputTokens, timeoutMs: request.timeoutMs, responseFormat: request.responseFormat,
-      ...(request.grounding === true ? { grounding: true } : {}) };
-    const reservedTokens = l.maxInputTokens + safeRequest.maxOutputTokens;
-    const reservedCost = cost(l.maxInputTokens, safeRequest.maxOutputTokens, p);
+      ...(request.grounding === true ? { grounding: true } : {}),
+      ...(imageCount ? { images: request.images!.map(image => ({ mimeType: image.mimeType, data: Uint8Array.from(image.data) })) } : {}) };
+    const maxInput = l.maxInputTokens + imageCount * IMAGE_INPUT_TOKENS;
+    const reservedTokens = maxInput + safeRequest.maxOutputTokens;
+    const reservedCost = cost(maxInput, safeRequest.maxOutputTokens, p);
     let reservation: UsageReservation | undefined;
     try {
       reservation = this.ledger.reserveUsage(p.provider, p.model, p.version, reservedCost, reservedTokens, {
@@ -126,7 +132,7 @@ export class BudgetGateway {
           Buffer.byteLength(result.text, "utf8") > l.maxResponseBytes ||
           !isCount(result.inputTokens) || !isCount(result.outputTokens) ||
           result.inputTokens === 0 || result.outputTokens === 0 ||
-          result.inputTokens > l.maxInputTokens || result.outputTokens > safeRequest.maxOutputTokens ||
+          result.inputTokens > maxInput || result.outputTokens > safeRequest.maxOutputTokens ||
           (result.sources !== undefined && (!safeRequest.grounding || !Array.isArray(result.sources) || result.sources.length > 5 ||
             result.sources.some(source => typeof source !== "string" || source.length > 200)))) {
         throw new Error("Invalid provider response");

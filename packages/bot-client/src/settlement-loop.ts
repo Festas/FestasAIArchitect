@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ResearchRequest } from "./architect-provider.js";
+import { compileDesign, type DesignScript } from "@festas/city-planner";
+import { DesignStudio, STUDIO_PATIENCE_MS, type StudioBrief, type StudioDeps } from "./design-studio.js";
 import { knowledgeFor, learnPractices, type ResearchTopic } from "./research.js";
 import {
   ArcProgressSchema, currentChapter, fallbackArc, fallbackCathedral, fallbackGarden, GRAND_WORKS, synthesizeArc, synthesizeCathedral,
@@ -30,7 +32,7 @@ import { ClaimUnavailable, coords, SurvivalActions, Unreachable, up } from "./su
 import { inspectBatch, nearbyBatch, projectBatchRequest } from "./project-batch.js";
 import {
   decodeSite, demolishState, designOf, encodeSite, houseState, streetState, surveyStreet, inspectLandmark, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
-  rotationToward, surveyParcel, type Apron, type GrandKind, type GrandRecipe, type LandmarkState
+  designState, rotationToward, surveyParcel, type Apron, type GrandKind, type GrandRecipe, type LandmarkState
 } from "./landmark.js";
 
 /** Cells that carry streets, plazas, parks or a running demolition rather than a building. */
@@ -50,6 +52,10 @@ function designPhaseName(state: LandmarkState) {
 
 interface Planner {
   ready(): boolean;
+  studioReady?(): boolean;
+  studio?(request: Omit<LLMTextRequest, "model">): Promise<{ text: string }>;
+  visionReady?(): boolean;
+  see?: StudioDeps["see"];
   researchReady?(): boolean;
   research?(request: ResearchRequest): Promise<{ text: string; sources?: string[] } | undefined>;
   call(request: LLMTextRequest): Promise<{text: string}>;
@@ -90,6 +96,8 @@ export class SettlementLoop {
   private readonly bounds: SnapshotBounds;
   private readonly state;
   private readonly key: string;
+  private readonly studio?: DesignStudio;
+  private studioBusy = false;
   private readonly directory: string;
   private readonly owner = crypto.randomUUID();
   private readonly radius: number;
@@ -120,6 +128,14 @@ export class SettlementLoop {
       this.bounds.max = [29_999_984,cfg.maxY,29_999_984];
     }
     this.key = `town:${scope}:`;
+    if (planner.studio && planner.see && planner.studioReady && planner.visionReady) {
+      this.studio = new DesignStudio({
+        get: key => db.getArchitectMeta(key) ?? undefined, set: (key, value) => db.setArchitectMeta(key, value), key: this.key,
+        studioReady: () => planner.studioReady!(), studio: request => planner.studio!(request),
+        visionReady: () => planner.visionReady!(), see: request => planner.see!(request),
+        context: brief => this.studioContext(brief)
+      });
+    }
     this.state = db.evolution(scope);
     this.directory = join(dirname(path), "blueprints", "generated");
     this.mode = cfg.resourceMode;
@@ -165,6 +181,7 @@ export class SettlementLoop {
     try {
       const work = this.db.settlementWork(this.key);
       physical = Boolean(work);
+      this.studioTick(bot);
       if (this.publish && Date.now()-this.lastPublication > 60_000) {
         this.lastPublication = Date.now();
         await this.publish(JSON.stringify({ schemaVersion: 1, updatedAt: new Date().toISOString(),
@@ -572,9 +589,11 @@ export class SettlementLoop {
    */
   private async planHouse(bot: Bot, charter: ArchitecturalCharter, valid: () => boolean, choice: Selection,
     i: number, j: number, ox: number, oz: number, survey: SiteSurvey, town: string, facing?: 0 | 90 | 180 | 270,
-    tolerateSigns = false, chapter?: { name: string; story: string }): Promise<string> {
+    tolerateSigns = false, chapter?: { name: string; story: string; key?: string }): Promise<string> {
     const cells = this.db.listArchitectCells();
     const rotation = facing ?? rotationToward(i, j, cells, 1);
+    const designed = this.takeStudio("plot", chapter?.key);
+    if (designed) return this.planDesign(bot, valid, choice, i, j, ox, oz, town, rotation, tolerateSigns, designed, chapter);
     const seed = Math.floor(Math.random() * 2_147_483_647);
     const climate = survey.biomes.slice(0, 2).map(b => b.name).join(", ");
     let recipe: HouseRecipe | undefined;
@@ -776,12 +795,166 @@ export class SettlementLoop {
     try { return knowledgeFor(this.db, this.key, topics); } catch { return []; }
   }
 
+  /** Runs one design-studio action in the background so building never waits for a model. */
+  private studioTick(bot: Bot) {
+    if (!this.studio || this.studioBusy || !this.bridgeBuild || !this.state.charter()) return;
+    this.studioBusy = true;
+    void (async () => {
+      try {
+        const built = this.db.getArchitectMeta(this.key + "studioBuilt");
+        if (built) await this.reviewBuiltDesign(bot, built);
+        else await this.studio!.tick(() => this.studioBrief());
+      } catch {
+        console.warn("Architect studio failed");
+      } finally {
+        this.studioBusy = false;
+      }
+    })();
+  }
+
+  private chapterKey() {
+    const arc = this.arcProgress();
+    return arc && currentChapter(arc) ? `${arc.arc.title.slice(0, 40)}#${arc.chapter}` : undefined;
+  }
+
+  /** May the chapter be built now? Yes once its studio design is ready, already built, or the studio stalls. */
+  private chapterOpen(key: string) {
+    if (!this.studio) return true;
+    if (this.db.getArchitectMeta(this.key + "studioDone") === key) return true;
+    const status = this.studio.statusFor(key);
+    if (status === "ready" || status === "stale") return true;
+    const since = this.db.getArchitectMeta(this.key + "chapterSince") ?? "";
+    if (!since.startsWith(key + "|")) {
+      this.db.setArchitectMeta(this.key + "chapterSince", `${key}|${Date.now()}`);
+      return false;
+    }
+    return Date.now() - Number(since.slice(key.length + 1)) > STUDIO_PATIENCE_MS;
+  }
+
+  /** The next commission: the current story chapter first, otherwise a free design of the bot's own choosing. */
+  private studioBrief(): StudioBrief | undefined {
+    const arc = this.arcProgress();
+    const chapter = currentChapter(arc);
+    const key = this.chapterKey();
+    if (arc && chapter && key && this.db.getArchitectMeta(this.key + "studioDone") !== key) {
+      const grand = GRAND_WORKS.has(chapter.work);
+      const kind = { castle: "eine Burg", cathedral: "einen Dom oder eine große Halle", garden: "eine große Gartenanlage" } as Record<string, string>;
+      return { key, footprint: grand ? "grand" : "plot", purpose: chapter.work, name: chapter.name.slice(0, 40),
+        brief: `${chapter.name}: ${chapter.note} ${grand ? `Ein großes Wahrzeichen: ${kind[chapter.work] ?? chapter.work}.` : `Ein Gebäude für den Zweck ${chapter.work}.`} Geschichte „${arc.arc.title}“ (${arc.arc.place}): ${arc.arc.story}`.slice(0, 400) };
+    }
+    const n = this.advance("studioFree");
+    const purposes = ["residence", "civic", "workshop", "residence", "warehouse"];
+    const grand = n % 3 === 2;
+    const purpose = grand ? "landmark" : purposes[n % purposes.length];
+    return { key: `free#${n}`, footprint: grand ? "grand" : "plot", purpose, name: grand ? "Wahrzeichen" : "Haus",
+      brief: grand
+        ? "Ein eigenes großes Wahrzeichen nach freier Idee, passend zur Stadt und ihrer Geschichte (z. B. Rathaus, Markthalle, Kloster, Turm, Palast)."
+        : `Ein liebevoll gestaltetes Gebäude für den Zweck ${purpose}, eigenständig und anders als die Nachbarn.` };
+  }
+
+  private studioContext(brief: StudioBrief) {
+    const charter = this.state.charter();
+    let climate = "";
+    try { climate = this.local().biomes.slice(0, 2).map(b => b.name).join(", "); } catch { climate = ""; }
+    const plan = this.townPlan();
+    return {
+      brief: brief.brief, footprint: brief.footprint, settlement: charter?.name ?? "Siedlung", identity: charter?.identity ?? "",
+      climate, era: this.state.era() ?? "EARLY_VILLAGE",
+      neighbours: [...(plan ? [plan.names.plaza] : []), ...this.landmarkHistory().map(h => h.name)].slice(-6),
+      practices: this.practices(brief.footprint === "grand"
+        ? ["castle-silhouettes", "gothic-cathedrals", "formal-gardens", "palettes"]
+        : ["house-facades", "roofs", "palettes", "interiors"])
+    };
+  }
+
+  /** Takes the studio's finished design for this footprint (a chapter's own, or a free one when no chapter waits). */
+  private takeStudio(footprint: "plot" | "grand", chapterKey?: string) {
+    const state = this.studio?.state();
+    if (!state || state.status !== "ready" || state.brief.footprint !== footprint) return undefined;
+    if (chapterKey ? state.brief.key !== chapterKey : !state.brief.key.startsWith("free#")) return undefined;
+    const taken = this.studio!.take(footprint, state.brief.key);
+    if (taken) this.db.setArchitectMeta(this.key + "studioDone", state.brief.key);
+    return taken;
+  }
+
+  /** Queue a studio design on one plot through the phased pipeline. */
+  private planDesign(bot: Bot, valid: () => boolean, choice: Selection, i: number, j: number, ox: number, oz: number, town: string,
+    rotation: 0 | 90 | 180 | 270, tolerateSigns: boolean, designed: { script: DesignScript; score: number; brief: StudioBrief },
+    chapter?: { name: string; key?: string }) {
+    const plan = compileDesign(designed.script, rotation);
+    const offX = Math.max(0, Math.floor((CELL_SIZE - plan.width) / 2)), offZ = Math.max(0, Math.floor((CELL_SIZE - plan.depth) / 2));
+    const parcel = surveyParcel(bot, plan, ox + offX, oz + offZ, tolerateSigns, this.apron([[i, j]]));
+    if (typeof parcel === "string" || !valid()) {
+      // The design is not lost: it waits for the next plot.
+      this.studio!.restore(designed);
+      this.db.setArchitectMeta(this.key + "studioDone", "");
+      if (typeof parcel === "string") {
+        console.info(`Architect skipped cell (${parcel})`);
+        if (parcel !== "unloaded") this.db.putArchitectCell({ i, j, kind: "skipped", label: parcel, jobId: null,
+          attempts: 1, updatedAt: Date.now(), state: "skipped" });
+        return "skipped";
+      }
+      return "paused";
+    }
+    const origin: Position = [ox + offX, parcel.y, oz + offZ];
+    const site = encodeSite(parcel.blocks, origin);
+    const state = designState(designed.script, choice.purpose, rotation, i, j, origin, site.length, 1);
+    const job = landmarkJob(state, this.mode, town, decodeSite(site[0] ?? "", origin));
+    this.db.transaction(() => {
+      this.state.start(choice, `design-${state.id}`, plan.variant, ox, oz);
+      this.db.setArchitectMeta(this.key + "landmark", JSON.stringify(state));
+      site.forEach((chunk, n) => this.db.setArchitectMeta(`${this.key}landmarkSite${n}`, chunk));
+      this.db.setArchitectMeta(this.key + "studioActive", JSON.stringify({ brief: designed.brief, designScore: designed.score }));
+      this.store(job);
+      this.db.setArchitectMeta(this.key + "candidate", "");
+      this.db.setArchitectMeta(this.key + "arcHouse", chapter ? cellKey(i, j) : "");
+      this.state.remember(`${state.name}: eigener Entwurf (${designed.score}/10 in der Kritik) – ${designed.brief.brief}`.slice(0, 200));
+    });
+    console.info("Architect step studio-design-queued");
+    this.say(bot, `Ich baue jetzt meinen eigenen Entwurf: ${state.name}. Die Jury gab ihm ${designed.score}/10.`);
+    return "design-queued";
+  }
+
+  /** A finished studio design is queued for a review of its real blocks. */
+  private markStudioBuilt(state: LandmarkState, job: PhysicalProject) {
+    if (state.kind !== "design") return;
+    const active = this.db.getArchitectMeta(this.key + "studioActive");
+    this.db.setArchitectMeta(this.key + "studioActive", "");
+    if (!active) return;
+    this.db.setArchitectMeta(this.key + "studioBuilt", JSON.stringify({ ...JSON.parse(active), state, label: job.schematic }));
+  }
+
+  private async reviewBuiltDesign(bot: Bot, raw: string) {
+    let pending: { brief: StudioBrief; designScore: number; state: LandmarkState; label: string };
+    try { pending = JSON.parse(raw); } catch { this.db.setArchitectMeta(this.key + "studioBuilt", ""); return; }
+    const p = bot.entity.position;
+    const design = landmarkBlocks(pending.state);
+    const unknown = design.filter(({ position: [x, y, z] }) => !bot.blockAt(p.offset(x - p.x, y - p.y, z - p.z))).length;
+    if (unknown > design.length / 4) return; // Too far away to see it; look again later.
+    const live = design.filter(({ position: [x, y, z], state: block }) => bot.blockAt(p.offset(x - p.x, y - p.y, z - p.z))?.name === baseBlock(block));
+    const [ox, oy, oz] = pending.state.origin;
+    const entry = await this.studio!.reviewBuilt({ name: pending.state.name, brief: pending.brief, designScore: pending.designScore,
+      script: pending.state.recipe as DesignScript, variant: compileDesign(pending.state.recipe as DesignScript, 0).variant,
+      blocks: live.map(b => ({ position: [b.position[0] - ox, b.position[1] - oy, b.position[2] - oz] as Position, state: b.state })),
+      completion: Math.round(100 * live.length / Math.max(1, design.length)) });
+    if (!entry) return;
+    const scores: Record<string, number> = JSON.parse(this.db.getArchitectMeta(this.key + "designScores") || "{}");
+    scores[pending.label] = entry.builtScore ?? entry.designScore;
+    this.db.transaction(() => {
+      this.db.setArchitectMeta(this.key + "designScores", JSON.stringify(Object.fromEntries(Object.entries(scores).slice(-60))));
+      this.db.setArchitectMeta(this.key + "studioBuilt", "");
+      this.state.remember(`Urteil über meinen Entwurf ${pending.state.name}: ${entry.builtScore}/10. ${entry.note}`.slice(0, 200));
+    });
+  }
+
   private landmarkDue() {
     if (this.db.getArchitectMeta(this.key + "landmark")) return false;
     if (Number(this.db.getArchitectMeta(this.key + "landmarkRetryAt") ?? 0) > Date.now()) return false;
     const count = Number(this.db.getArchitectMeta(this.key + "landmarkCount") ?? 0) +
       Number(this.db.getArchitectMeta(this.key + "landmarkPartial") ?? 0);
     if (this.db.getArchitectMeta(this.key + "landmarkWant")) return true;
+    const studio = this.studio?.state();
+    if (studio?.status === "ready" && studio.brief.footprint === "grand" && studio.brief.key.startsWith("free#")) return true;
     const houses = this.db.listArchitectCells().filter(c => c.state === "built" && !INFRASTRUCTURE.has(c.kind)).length;
     return count === 0 ? houses >= 1 : Number(this.db.getArchitectMeta(this.key + "housesSinceLandmark") ?? 0) >= 2;
   }
@@ -798,7 +971,7 @@ export class SettlementLoop {
     const want = this.landmarkWant()?.work;
     if (want === "castle" || want === "cathedral" || want === "garden") return want;
     const counts = { castle: 0, garden: 0, cathedral: 0 } as Record<GrandKind, number>;
-    for (const h of history) counts[h.kind ?? "castle"]++;
+    for (const h of history) if ((h.kind ?? "castle") in counts) counts[h.kind ?? "castle"]++;
     return (["garden", "cathedral", "castle"] as GrandKind[]).sort((a, b) => counts[a] - counts[b])[0];
   }
 
@@ -815,6 +988,17 @@ export class SettlementLoop {
       saved = raw && "kind" in raw ? raw : raw ? { kind: "castle", recipe: raw } : undefined;
     } catch { saved = undefined; }
     const history = this.landmarkHistory();
+    if (!saved) {
+      const want = this.landmarkWant();
+      const designed = this.takeStudio("grand", want ? this.chapterKey() : undefined);
+      if (designed) {
+        saved = { kind: "design", recipe: designed.script };
+        this.db.transaction(() => {
+          this.db.setArchitectMeta(recipeKey, JSON.stringify(saved));
+          this.db.setArchitectMeta(this.key + "studioActive", JSON.stringify({ brief: designed.brief, designScore: designed.score }));
+        });
+      }
+    }
     if (!saved) {
       const kind = this.nextGrandKind(history);
       const local = this.local();
@@ -995,7 +1179,8 @@ export class SettlementLoop {
       return "landmark-repair";
     }
     const complete = final.missing.length === 0 && final.unknown === 0;
-    if (state.kind === "house") return this.finishHouse(bot, state, job, complete, final.missing.length);
+    if (state.kind === "house" || (state.kind === "design" && state.cells === 1))
+      return this.finishHouse(bot, state, job, complete, final.missing.length);
     if (state.kind === "street") return this.finishStreet(state, job, complete);
     if (state.kind === "demolish") return this.finishDemolition(state, final.missing.length);
     const era = this.state.era() ?? "EARLY_VILLAGE";
@@ -1021,6 +1206,7 @@ export class SettlementLoop {
         this.db.setArchitectMeta(this.key+"signTries","0");
       }
     });
+    if (complete) this.markStudioBuilt(state, job);
     if (this.db.getArchitectMeta(this.key + "landmarkWant")) {
       this.db.setArchitectMeta(this.key + "landmarkWant", "");
       this.advanceArc(bot, state.name);
@@ -1054,8 +1240,9 @@ export class SettlementLoop {
       this.advance("housesSinceLandmark");
       this.advance("townWorks");
       this.db.setArchitectMeta(`${this.key}house:${state.i0},${state.j0}`, JSON.stringify(state));
-      this.db.setArchitectMeta(this.key + "houseGenomes", JSON.stringify([...this.genomes(),
+      if (state.kind === "house") this.db.setArchitectMeta(this.key + "houseGenomes", JSON.stringify([...this.genomes(),
         { id: `expert-${state.id}`, purpose, recipe: state.recipe as HouseRecipe }].slice(-40)));
+      this.markStudioBuilt(state, job);
       const lines = signLines(job.town ?? this.state.charter()!.name, era, purpose, this.advance("ordinal") + 1);
       lines[1] = state.name.replace(/[^A-Za-z0-9ÄÖÜäöüß -]/g, "").slice(0, 15) || lines[1];
       this.state.remember(`${lines[0]}: ${state.name} (${lines[2]}), ${variant}.`.slice(0, 200));
@@ -1136,7 +1323,11 @@ export class SettlementLoop {
     const arc = await this.storyArc(bot, plan, charter, valid);
     if (arc === "paused") return "paused";
     const chapter = currentChapter(arc);
-    if (chapter && GRAND_WORKS.has(chapter.work) && !this.db.getArchitectMeta(this.key + "landmarkWant") &&
+    const chapterKey = arc && chapter ? `${arc.arc.title.slice(0, 40)}#${arc.chapter}` : undefined;
+    // A chapter is the bot's own signature work: it waits for the studio's design (built meanwhile: streets
+    // and generator houses), unless the studio has no models for a long time.
+    const chapterOpen = !chapterKey || this.chapterOpen(chapterKey);
+    if (chapter && chapterOpen && GRAND_WORKS.has(chapter.work) && !this.db.getArchitectMeta(this.key + "landmarkWant") &&
         !this.db.getArchitectMeta(this.key + "landmark")) {
       // The tale needs a grand work: the landmark planner picks it up next (houses keep growing meanwhile).
       this.db.setArchitectMeta(this.key + "landmarkWant", JSON.stringify({ work: chapter.work, name: chapter.name }));
@@ -1144,7 +1335,7 @@ export class SettlementLoop {
     const plots = townPlots(plan, cells);
     const again = this.db.getArchitectMeta(this.key + "townRedevelop");
     plots.sort((a, b) => Number(cellKey(b.i, b.j) === again) - Number(cellKey(a.i, a.j) === again));
-    if (chapter && !GRAND_WORKS.has(chapter.work)) {
+    if (chapter && chapterOpen && !GRAND_WORKS.has(chapter.work)) {
       // The next chapter goes to the first plot whose street is already laid.
       const ready = plots.find(p => done.has(cellKey(p.i + SIDE_STEP[p.side][0], p.j + SIDE_STEP[p.side][1])));
       if (ready) ready.purpose = chapter.work;
@@ -1153,8 +1344,8 @@ export class SettlementLoop {
       const [a, b] = SIDE_STEP[plot.side];
       const front: [number, number] = [plot.i + a, plot.j + b];
       if (done.has(cellKey(...front))) return this.planTownHouse(bot, charter, plan, plot, valid, walker,
-        chapter && !GRAND_WORKS.has(chapter.work) && plot.purpose === chapter.work && arc
-          ? { name: chapter.name, story: `${arc.arc.title}: ${arc.arc.story} Kapitel: ${chapter.note}`.slice(0, 400) } : undefined);
+        chapter && chapterOpen && !GRAND_WORKS.has(chapter.work) && plot.purpose === chapter.work && arc
+          ? { name: chapter.name, story: `${arc.arc.title}: ${arc.arc.story} Kapitel: ${chapter.note}`.slice(0, 400), key: chapterKey } : undefined);
       const next = nextStreetToward(plan, front, done, blocked);
       if (next && !state.has(cellKey(next.i, next.j))) return this.planStreet(bot, charter, plan, next, cells, valid, walker);
     }
@@ -1288,7 +1479,7 @@ export class SettlementLoop {
   }
 
   private async planTownHouse(bot: Bot, charter: ArchitecturalCharter, plan: TownPlan, plot: TownPlot, valid: () => boolean,
-    walker: SurvivalActions, chapter?: { name: string; story: string }) {
+    walker: SurvivalActions, chapter?: { name: string; story: string; key?: string }) {
     const [ox, oz] = cellOrigin(plot.i, plot.j);
     if (!within(this.bounds, [ox, this.bounds.min[1], oz]) || !within(this.bounds, [ox + CELL_SIZE - 1, this.bounds.max[1], oz + CELL_SIZE - 1])) {
       this.skipCell(plot.i, plot.j, "bounds");
@@ -1382,7 +1573,10 @@ export class SettlementLoop {
     const labels = new Map(this.db.listArchitectCells().map(c => [cellKey(c.i, c.j), c.label]));
     const expertId = (c: TownCell) => /^house-/.test(labels.get(cellKey(c.i, c.j)) ?? "") ? `expert-${labels.get(cellKey(c.i, c.j))!.slice(6)}` : undefined;
     const scores = this.state.scores(near.flatMap(c => expertId(c) ?? []));
+    const designScores: Record<string, number> = JSON.parse(this.db.getArchitectMeta(this.key + "designScores") || "{}");
     const items = near.map(c => {
+      const label = labels.get(cellKey(c.i, c.j)) ?? "";
+      if (/^design-/.test(label)) return { cell: cellKey(c.i, c.j), kind: c.kind, score: designScores[label], own: true };
       const id = expertId(c);
       const legacy = !id && !INFRASTRUCTURE.has(c.kind);
       return { cell: cellKey(c.i, c.j), kind: c.kind, score: id ? scores.get(id)?.score : legacy ? 2 : undefined, ...(legacy ? { legacy: true } : {}) };

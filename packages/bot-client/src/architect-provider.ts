@@ -1,4 +1,4 @@
-import type { LLMProvider, LLMTextRequest } from "@festas/shared";
+import type { LLMImage, LLMProvider, LLMTextRequest } from "@festas/shared";
 import type { BotConfig } from "./config.js";
 import type { BotDatabase } from "./database.js";
 import { BudgetGateway } from "./llm-gateway.js";
@@ -14,7 +14,7 @@ const quotaKey = "gemini-quota-until";
 export interface PoolModel { model: string; gapMs: number; rpd: number; inputUsd: number; outputUsd: number }
 const minutes = (n: number) => n * 60_000;
 const gemini4 = { inputUsd: 5, outputUsd: 30 }, pro = { inputUsd: 4, outputUsd: 24 }, flash = { inputUsd: 1, outputUsd: 6 };
-export const MODEL_POOL: Record<"architect" | "review" | "critic" | "designer", PoolModel[]> = {
+export const MODEL_POOL: Record<"architect" | "review" | "critic" | "designer" | "studio", PoolModel[]> = {
   architect: [
     { model: "gemini-4-hydrogen", gapMs: minutes(10), rpd: 24, ...gemini4 },
     { model: "gemini-3.1-pro-preview", gapMs: minutes(20), rpd: 12, ...pro },
@@ -32,6 +32,12 @@ export const MODEL_POOL: Record<"architect" | "review" | "critic" | "designer", 
   designer: [
     { model: "gemini-3.8-flash", gapMs: minutes(5), rpd: 48, ...flash },
     { model: "gemini-3.6-flash", gapMs: minutes(15), rpd: 48, ...flash }
+  ],
+  /** Design studio: writes and revises design scripts; larger input limits, see plannerProvider. */
+  studio: [
+    { model: "gemini-3.1-pro-preview", gapMs: minutes(20), rpd: 12, ...pro },
+    { model: "gemini-4-hydrogen", gapMs: minutes(10), rpd: 24, ...gemini4 },
+    { model: "gemini-3.8-flash", gapMs: minutes(5), rpd: 48, ...flash }
   ]
 };
 
@@ -62,6 +68,10 @@ const researchKey = "studio:research";
 export const RESEARCH_INTERVAL_MS = minutes(45);
 export const RESEARCH_MODEL = "gemini-2.5-flash-lite";
 export type ResearchRequest = Pick<LLMTextRequest, "systemPrompt" | "userMessage" | "maxOutputTokens" | "timeoutMs">;
+const visionKey = "studio:vision";
+/** Minimum gap between picture critiques, free or pooled. */
+export const VISION_INTERVAL_MS = minutes(6);
+export type VisionRequest = ResearchRequest & { images: LLMImage[] };
 
 export function quotaLimited(db: BotDatabase, provider: LLMProvider): LLMProvider {
   return {
@@ -85,14 +95,16 @@ export function quotaLimited(db: BotDatabase, provider: LLMProvider): LLMProvide
 export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTableVersion" | "inputUsdPerMillion" |
   "outputUsdPerMillion" | "dailyBudgetMicrousd" | "dailyTokenBudget">, db: BotDatabase, provider: LLMProvider, intervalMs: number,
   pool?: LLMProvider, options: { research?: boolean } = {}) {
-  const premium = (m: PoolModel) => new BudgetGateway({
+  const premium = (m: PoolModel, role: keyof typeof MODEL_POOL) => new BudgetGateway({
     ledger: db,
     provider: pool!,
     pricing: { provider: "gemini", model: m.model, version: "tier1-ceiling-v1",
       inputMicrousdPerMillionTokens: m.inputUsd * 1_000_000, outputMicrousdPerMillionTokens: m.outputUsd * 1_000_000 },
     limits: {
       dailyBudgetMicrousd: config.dailyBudgetMicrousd, dailyTokenBudget: config.dailyTokenBudget,
-      maxInputTokens: 14_000, maxInputBytes: 12_000, maxOutputTokens: 16_384, maxResponseBytes: 16_384, maxTimeoutMs: 120_000
+      // Design scripts plus the language spec are large; only the studio role gets the wider input window.
+      ...(role === "studio" ? { maxInputTokens: 34_000, maxInputBytes: 32_000 } : { maxInputTokens: 14_000, maxInputBytes: 12_000 }),
+      maxOutputTokens: 16_384, maxResponseBytes: 16_384, maxTimeoutMs: 120_000
     }
   });
   /** One pooled call on the first model whose own cap allows it. Failures cool only that model. */
@@ -102,7 +114,7 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
     const m = MODEL_POOL[role].find(candidate => takeModelSlot(db, candidate, now));
     if (!m) return undefined;
     try {
-      const response = await premium(m).call({ ...request, model: m.model,
+      const response = await premium(m, role).call({ ...request, model: m.model,
         maxOutputTokens: Math.max(request.maxOutputTokens, 8_192), timeoutMs: Math.max(request.timeoutMs, 90_000) });
       console.info(`Architect model ${role} ${m.model}`);
       return { ...response, model: m.model };
@@ -115,7 +127,7 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
     }
   };
   const primary = config.geminiModel === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : config.geminiModel;
-  const budget = (model: string, research = false) => new BudgetGateway({
+  const budget = (model: string, kind: "plain" | "research" | "vision" = "plain") => new BudgetGateway({
     ledger: db,
     provider,
     pricing: {
@@ -126,9 +138,12 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
     limits: {
       dailyBudgetMicrousd: config.dailyBudgetMicrousd, dailyTokenBudget: config.dailyTokenBudget,
       // Grounded research reserves room for the search results Gemini bills as tool-use input.
-      ...(research
+      // Vision reserves its fixed per-image tokens on top of these text limits (see BudgetGateway).
+      ...(kind === "research"
         ? { maxInputTokens: 16_000, maxInputBytes: 6_000, maxOutputTokens: 1_024, maxResponseBytes: 8_192, maxTimeoutMs: 30_000 }
-        : { maxInputTokens: 7_200, maxInputBytes: 6_000, maxOutputTokens: 1_500, maxResponseBytes: 8_192, maxTimeoutMs: 15_000 })
+        : kind === "vision"
+          ? { maxInputTokens: 9_000, maxInputBytes: 7_500, maxOutputTokens: 2_048, maxResponseBytes: 8_192, maxTimeoutMs: 60_000 }
+          : { maxInputTokens: 7_200, maxInputBytes: 6_000, maxOutputTokens: 1_500, maxResponseBytes: 8_192, maxTimeoutMs: 15_000 })
     }
   });
   const recovery = "studio:planner-recovery";
@@ -147,10 +162,43 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
       const now = Date.now();
       if (options.research === false || !available(quotaKey) ||
           !db.reserveCharterSurvey(researchKey, now, now + Math.max(intervalMs, RESEARCH_INTERVAL_MS))) return undefined;
-      return budget(RESEARCH_MODEL, true).call({
+      return budget(RESEARCH_MODEL, "research").call({
         model: RESEARCH_MODEL, grounding: true, systemPrompt: request.systemPrompt, userMessage: request.userMessage,
         maxOutputTokens: Math.min(request.maxOutputTokens, 1_024), timeoutMs: Math.min(request.timeoutMs, 30_000)
       });
+    },
+    visionReady: () => available(visionKey) &&
+      (available(quotaKey) || (Boolean(pool) && MODEL_POOL.critic.some(m => slotOpen(db, m, Date.now())))),
+    /**
+     * One picture critique: the free multimodal flash-lite key first, the Tier-1 critic pool only when the
+     * free tier is quota-paused or fails. Own persistent gap (`studio:vision`) for both paths; returns
+     * undefined when not due or no model is available. The text is untrusted.
+     */
+    async see(request: VisionRequest): Promise<{ text: string; model: string } | undefined> {
+      const now = Date.now();
+      if (!db.reserveCharterSurvey(visionKey, now, now + VISION_INTERVAL_MS)) return undefined;
+      const input = { systemPrompt: request.systemPrompt, userMessage: request.userMessage, images: request.images };
+      const expert = async () => {
+        const response = await pooled("critic", { ...input, maxOutputTokens: request.maxOutputTokens, timeoutMs: request.timeoutMs })
+          .catch(() => undefined);
+        return response && { text: response.text, model: response.model };
+      };
+      if (!available(quotaKey)) return expert();
+      try {
+        const response = await budget(primary, "vision").call({ ...input, model: primary,
+          maxOutputTokens: Math.min(request.maxOutputTokens, 2_048), timeoutMs: Math.min(request.timeoutMs, 60_000) });
+        return { text: response.text, model: primary };
+      } catch (error) {
+        const fallback = await expert();
+        if (fallback) return fallback;
+        throw error;
+      }
+    },
+    studioReady: () => Boolean(pool) && MODEL_POOL.studio.some(m => slotOpen(db, m, Date.now())),
+    async studio(request: Omit<LLMTextRequest, "model">) {
+      const response = await pooled("studio", request);
+      if (!response) throw new Error("No studio model slot");
+      return response;
     },
     architectReady: () => Boolean(pool) && MODEL_POOL.architect.some(m => slotOpen(db, m, Date.now())),
     async architect(request: Omit<LLMTextRequest, "model">) {

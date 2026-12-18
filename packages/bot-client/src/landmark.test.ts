@@ -188,3 +188,16 @@ test("cathedrals and gardens run through the same phased 3x3 landmark pipeline",
     assert.ok(job.blocks.length > 0 && job.blocks.length <= 4_000);
   }
 });
+
+test("studio designs run through the phased pipeline on a plot and on a grand parcel", async () => {
+  const { fallbackDesign } = await import("@festas/city-planner");
+  const { designState } = await import("./landmark.js");
+  for (const [footprint, cells] of [["plot", 1], ["grand", 3]] as const) {
+    const state = designState(fallbackDesign(5, footprint, "civic", "Halle"), "civic", 180, 2, 3, [10, 64, 10], 1, cells);
+    assert.equal(state.kind, "design");
+    assert.equal(state.phases, 1 + designOf(state).phases.length);
+    const job = PhysicalProjectSchema.parse(landmarkJob({ ...state, phase: 1 }, "HYBRID_DEPOT", "Ort"));
+    assert.ok(job.schematic.startsWith("design-"));
+    assert.equal(job.purpose, cells === 1 ? "civic" : "landmark");
+  }
+});
