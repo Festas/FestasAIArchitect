@@ -111,9 +111,9 @@ export class BudgetGateway {
         dailyBudgetMicrousd: l.dailyBudgetMicrousd, dailyTokenBudget: l.dailyTokenBudget
       });
     } catch {
-      throw new Error("Budget ledger unavailable");
+      throw new Error("Budget ledger unavailable", { cause: "ledger" });
     }
-    if (!reservation) throw new Error("Budget exhausted");
+    if (!reservation) throw new Error("Budget exhausted", { cause: "budget" });
     const id = reservation.id;
     try {
       if (typeof id !== "string" || !id || reservation.reservedMicrousd !== reservedCost ||

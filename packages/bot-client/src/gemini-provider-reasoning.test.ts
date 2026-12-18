@@ -211,6 +211,7 @@ test("planner research uses only the free key, grounded, on its own interval and
   t.mock.timers.tick(45 * 60_000);
   quota = true;
   await assert.rejects(studio().research(research), ProviderQuotaError);
+  assert.equal(studio().ready(), true, "a grounding quota does not pause the other free-key calls");
   t.mock.timers.tick(45 * 60_000);
   assert.equal(studio().researchReady(), false);
   assert.equal(await studio().research(research), undefined);
@@ -351,4 +352,20 @@ test("studio uses its own pool role with a wider input window than the architect
   await assert.rejects(studio().studio(large), /No studio model slot/);
   assert.deepEqual(paid, ["gemini-3.1-pro-preview", "gemini-4-hydrogen", "gemini-3.8-flash"]);
   await assert.rejects(studio().studio({ ...large, userMessage: "x".repeat(33_000) }));
+});
+
+test("free-key planner calls stay out of the Tier-1 USD cap but keep the token budget", async () => {
+  const db = new BotDatabase(":memory:");
+  try {
+    const provider = { async generateText() { return { text: "{}", inputTokens: 900, outputTokens: 20 }; } };
+    const config = { geminiModel: "gemini-3.5-flash-lite", priceTableVersion: "v1",
+      inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 100, dailyTokenBudget: 200000 };
+    const request = { model: "gemini-3.5-flash-lite", systemPrompt: "s", userMessage: "u", maxOutputTokens: 500, timeoutMs: 10_000 };
+    await assert.rejects(plannerProvider(config, db, provider, 60_000).call(request),
+      (error: Error) => error.cause === "budget");
+    const fresh = new BotDatabase(":memory:");
+    try {
+      assert.ok(await plannerProvider(config, fresh, provider, 60_000, undefined, { freeTier: true }).call(request));
+    } finally { fresh.close(); }
+  } finally { db.close(); }
 });

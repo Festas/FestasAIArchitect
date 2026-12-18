@@ -67,6 +67,7 @@ const researchKey = "studio:research";
 /** Grounded web research runs at most this often and never more often than the planner. */
 export const RESEARCH_INTERVAL_MS = minutes(45);
 export const RESEARCH_MODEL = "gemini-3.1-flash-lite";
+const RESEARCH_QUOTA_PAUSE_MS = 6 * 3_600_000;
 export type ResearchRequest = Pick<LLMTextRequest, "systemPrompt" | "userMessage" | "maxOutputTokens" | "timeoutMs">;
 const visionKey = "studio:vision";
 /** Minimum gap between picture critiques, free or pooled. */
@@ -94,7 +95,7 @@ export function quotaLimited(db: BotDatabase, provider: LLMProvider): LLMProvide
 
 export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTableVersion" | "inputUsdPerMillion" |
   "outputUsdPerMillion" | "dailyBudgetMicrousd" | "dailyTokenBudget">, db: BotDatabase, provider: LLMProvider, intervalMs: number,
-  pool?: LLMProvider, options: { research?: boolean } = {}) {
+  pool?: LLMProvider, options: { research?: boolean; freeTier?: boolean } = {}) {
   const premium = (m: PoolModel, role: keyof typeof MODEL_POOL) => new BudgetGateway({
     ledger: db,
     provider: pool!,
@@ -133,7 +134,11 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
   const budget = (model: string, kind: "plain" | "research" | "vision" = "plain") => new BudgetGateway({
     ledger: db,
     provider,
-    pricing: {
+    // A separate free-tier key bills nothing; a nominal price keeps its calls out of the Tier-1 USD cap,
+    // while the token budget and the per-call limits still apply.
+    pricing: options.freeTier ? {
+      provider: "gemini", model, version: "free-tier-v1", inputMicrousdPerMillionTokens: 1, outputMicrousdPerMillionTokens: 1
+    } : {
       provider: "gemini", model, version: model === primary ? config.priceTableVersion : "studio-lite-ceiling-v1",
       inputMicrousdPerMillionTokens: model === primary ? Math.ceil(config.inputUsdPerMillion * 1_000_000) : 300_000,
       outputMicrousdPerMillionTokens: model === primary ? Math.ceil(config.outputUsdPerMillion * 1_000_000) : 2_500_000
@@ -165,11 +170,17 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
       const now = Date.now();
       if (options.research === false || !available(quotaKey) ||
           !db.reserveCharterSurvey(researchKey, now, now + Math.max(intervalMs, RESEARCH_INTERVAL_MS))) return undefined;
+      const pausedUntil = Number(db.getArchitectMeta(quotaKey) ?? 0);
       return budget(RESEARCH_MODEL, "research").call({
         model: RESEARCH_MODEL, grounding: true, systemPrompt: request.systemPrompt, userMessage: request.userMessage,
         maxOutputTokens: Math.min(request.maxOutputTokens, 1_024), timeoutMs: Math.min(request.timeoutMs, 30_000)
       }).catch(error => {
         console.warn(`Architect llm research failed (${error instanceof ProviderQuotaError ? "quota" : failureCategory(error) ?? "error"})`);
+        if (error instanceof ProviderQuotaError) {
+          // Search grounding has its own quota: pause research for longer, but do not stall the other free-key calls.
+          db.setArchitectMeta(quotaKey, String(pausedUntil));
+          db.setArchitectMeta(researchKey, String(Date.now() + Math.max(error.retryAfterMs, RESEARCH_QUOTA_PAUSE_MS)));
+        }
         throw error;
       });
     },

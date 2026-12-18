@@ -49,7 +49,11 @@ Nur mit separatem Free-Tier-Key, höchstens alle 45 Minuten (eigener Schlüssel 
 nie während einer 429-Sperre und nie über den Tier-1-Pool darf `gemini-3.1-flash-lite` mit
 `google_search`-Grounding antworten (Reservierung inklusive bis zu 16.000 Eingabetokens für
 Suchergebnisse). Funktionsaufrufe bleiben verboten; Ergebnisse sind untrusted und werden nur als
-bereinigte, begrenzte Gestaltungsprinzipien gespeichert. Nach Fehlern bleibt das betroffene
+bereinigte, begrenzte Gestaltungsprinzipien gespeichert. Ein 429 der Recherche pausiert nur die
+Recherche (mindestens 6 Stunden), nicht die übrigen Free-Key-Aufrufe. Mit separatem Free-Tier-Key
+werden dessen Planer-/Kritik-/Rechercheaufrufe zum Nominalpreis `free-tier-v1` (1 µUSD pro Million
+Tokens) gebucht: Sie verbrauchen das Tagestokenbudget, aber nicht das USD-Tagesbudget, das so dem
+Tier-1-Pool bleibt. Ein erschöpftes Budget erscheint als Fehlerkategorie `budget`. Nach Fehlern bleibt das betroffene
 Modell für Kritiken 24 Stunden gesperrt; das Hauptmodell ist Reserve. `llm_model_*` zeigt
 abgerechnete bzw. ungeklärte Anfragen pro UTC-Tag.
 Bei einem Gateway-Fehler des Hauptplaners kann der nächste reguläre Planungsaufruf
