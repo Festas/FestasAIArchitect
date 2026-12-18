@@ -89,6 +89,25 @@ test("readback treats the recorded terrain as unchanged", async () => {
   assert.equal(await inspectBatch(reader, "world", blocks, 0, ["minecraft:grass_block"]), "unchanged");
 });
 
+test("a mixed readback counts only observed targets and requires evidence for every remaining position", async () => {
+  const blocks = [0,1,2].map(z => ({ position:[1,64,z] as Position, state:"minecraft:stone_bricks" }));
+  const before = ["minecraft:air","minecraft:grass_block","minecraft:air"];
+  let indices = [1,2,1];
+  const reader: Pick<CityArchitect, "snapshot"> = {
+    async snapshot(_op,min,max,schema) {
+      return schema.parse({schemaVersion:1,snapshotId:crypto.randomUUID(),claimRevision:"a",
+        bounds:{world:"world",min,max},capturedAt:new Date().toISOString(),indices,
+        palette:["minecraft:air","minecraft:stone_bricks","minecraft:grass_block","minecraft:glass"]});
+    }
+  };
+  assert.deepEqual(await inspectBatch(reader,"world",blocks,0,before),{ status:"partial",confirmed:2 });
+  indices = [1,3,1];
+  assert.equal(await inspectBatch(reader,"world",blocks,0,before),"unknown","unrelated change");
+  indices = [1,2,0];
+  assert.equal(await inspectBatch(reader,"world",blocks,0,before.slice(0,2)),"unknown","lost before-material");
+  assert.equal(await inspectBatch(reader,"world",blocks,Date.now()+60_000,before),"unknown","stale volume");
+});
+
 test("batches grow only from held neighbours and respect size limits and skipped positions", () => {
   const stone = (x: number) => ({ position: [x,64,0] as Position, state: "minecraft:cobblestone" });
   const bot = {

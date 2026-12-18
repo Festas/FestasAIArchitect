@@ -215,6 +215,7 @@ JS
     /Architect step bridge-unavailable$/ { abridge++ }
     /Architect physical lease renewed$/ { lease_renewed++ }
     match($0, /Architect bridge confirmed [0-9]+$/) { bridge_confirmed += substr($0, RSTART + 27, RLENGTH - 27) }
+    match($0, /Architect bridge isolated [a-z_]+$/) && length($NF) <= 48 { isolated[$NF]++ }
     /Architect bridge readback expired$/ { bridge_expired++ }
     /Architect bridge relocated$/ { relocated++ }
     match($0, /Architect bridge readback (stale|mismatch|distance (near|far)|error \([A-Za-z_]+\))$/) { readback[substr($0, RSTART + 26, RLENGTH - 26)]++ }
@@ -272,6 +273,7 @@ JS
       printf "architect_built=%d\narchitect_idle=%d\narchitect_deferred=%d\narchitect_failed=%d\narchitect_bridge_unavailable=%d\n", abuilt, aidle, adefer, afail, abridge
       if (lease_renewed) printf "architect_physical_lease_renewed=%d\n", lease_renewed
       if (bridge_confirmed) printf "architect_bridge_confirmed_blocks=%d\n", bridge_confirmed
+      for (c in isolated) printf "architect_bridge_isolated_%s=%d\n", c, isolated[c]
       if (bridge_expired) printf "architect_bridge_readback_expired=%d\n", bridge_expired
       if (relocated) printf "architect_bridge_relocated=%d\n", relocated
       for (c in readback) { k = c; gsub(/[^A-Za-z_]+/, "_", k); sub(/_$/, "", k); printf "architect_bridge_readback_%s=%d\n", k, readback[c] }

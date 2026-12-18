@@ -264,11 +264,11 @@ export class SettlementLoop {
             console.warn("Architect bridge readback expired");
           }
           this.db.setArchitectMeta(batchKey, "");
-          if (outcome === "confirmed") {
-            this.db.setArchitectMeta(this.key + "supplied", job.id);
+          if (outcome === "confirmed" || typeof outcome === "object") {
+            if (outcome === "confirmed") this.db.setArchitectMeta(this.key + "supplied", job.id);
             this.db.setArchitectMeta(this.key + "bridgeCursor", "0");
-            console.info(`Architect bridge confirmed ${ordered.length}`);
-            return "bridge-confirmed";
+            console.info(`Architect bridge confirmed ${outcome === "confirmed" ? ordered.length : outcome.confirmed}`);
+            return outcome === "confirmed" ? "bridge-confirmed" : "bridge-reconciled";
           }
           if (outcome === "unchanged") console.warn("Architect bridge readback unchanged");
         } else if (job.landmark && !executor) {
@@ -283,6 +283,7 @@ export class SettlementLoop {
         }
         const removing = this.removalMask(job);
         const marine = Boolean(job.landmark && maritime.has(job.purpose));
+        const parked = new Set<string>();
         if (!pending && this.bridgeBuild && !executor && this.reader.applyProjectBatch && valid()) {
           const cursor = this.key + "bridgeCursor";
           const deniedKey = this.key + "bridgeDenied";
@@ -290,24 +291,23 @@ export class SettlementLoop {
             JSON.parse(this.db.getArchitectMeta(deniedKey) || "{}");
           const denied = Object.entries(saved.project === job.id ? saved.retry ?? {} : {})
             .filter(([, at]) => at > Date.now());
+          for (const [key] of denied) parked.add(key);
           const blocks = nearbyBatch(bot, job.blocks, this.advance("bridgeCursor"), p, this.reach(),
-            Date.now() < this.singleUntil ? 1 : job.landmark ? 512 : 96, new Set(denied.map(([key]) => key)), removing, marine);
+            Date.now() < this.singleUntil ? 1 : job.landmark ? 512 : 96, parked, removing, marine);
           if (blocks.length) {
             const before = blocks.map(({position: [x,y,z]}) => bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name)
               .map(name => name === undefined ? undefined : "minecraft:" + name);
             const request = projectBatchRequest(this.bounds.world, job.id, blocks, removing ? before : undefined);
-            this.db.setArchitectMeta(batchKey, JSON.stringify({
-              project: job.id, positions: blocks.map(b => String(b.position)), deadline: Date.parse(request.deadline), before
-            }));
+            const batch = { project: job.id, positions: blocks.map(b => String(b.position)), before };
+            this.db.setArchitectMeta(batchKey, JSON.stringify({ ...batch, deadline: Date.parse(request.deadline) }));
             await this.gesture(bot, blocks.map(b => b.position));
             if (!valid()) return "paused";
             const result = await this.reader.applyProjectBatch(request);
             if (!valid()) return "paused";
-            if (result.status === "completed") {
-              // The bridge reports completion after the last tick, so the readback may run on the next step.
-              this.db.setArchitectMeta(batchKey, JSON.stringify({ project: job.id, positions: blocks.map(b => String(b.position)),
-                deadline: Date.now(), before }));
-              return "bridge-written";
+            if (result.status === "completed" || result.worldState === "partial") {
+              // Paper has stopped mutating. Only an unknown or lost reply needs the original deadline.
+              this.db.setArchitectMeta(batchKey, JSON.stringify({ ...batch, deadline: Date.now() }));
+              if (result.status === "completed") return "bridge-written";
             }
             console.warn(`Architect build ${result.worldState === "unchanged" ? "deferred" : "partial"} (${result.error.code})`);
             // An older bridge without build.reach rejects distant targets; fall back to arm's length.
@@ -315,12 +315,22 @@ export class SettlementLoop {
             if (result.error.code === "DENIED" || result.error.code === "CONFLICT") {
               console.warn(`Architect build denied ${result.error.message.toLowerCase().replace(/[^a-z]+/g, "-")
                 .replace(/^-+|-+$/g, "").slice(0, 48)}`);
-              // Isolate the offending block: retry singly, then park it while its neighbours get built.
-              if (blocks.length > 1) this.singleUntil = Date.now() + 45_000;
-              else if (result.worldState === "unchanged" && denied.length < 4096) {
+              // Paper checks support in request order, but counts skips for the entire slice up front.
+              // With zero skips the first failed placement is known. The count is never proof of success.
+              const unsupported = result.error.code === "DENIED" && result.error.message === "Unsupported placement" &&
+                result.skippedBlocks === 0 && result.worldState !== "unknown" &&
+                (result.worldState === "partial" ? result.appliedBlocks > 0 : result.appliedBlocks === 0);
+              const isolated = unsupported ? blocks[result.appliedBlocks]
+                : blocks.length === 1 && result.worldState === "unchanged" ? blocks[0] : undefined;
+              if (isolated && denied.length < 4096) {
                 this.db.setArchitectMeta(deniedKey, JSON.stringify({ project: job.id,
-                  retry: Object.fromEntries([...denied, [String(blocks[0].position), Date.now() + 3 * 60_000]]) }));
-              }
+                  retry: Object.fromEntries([...denied, [String(isolated.position), Date.now() + 3 * 60_000]]) }));
+                console.info(`Architect bridge isolated ${baseBlock(isolated.state)}`);
+                if (result.worldState === "unchanged") {
+                  this.db.setArchitectMeta(batchKey, "");
+                  return "bridge-isolated";
+                }
+              } else if (blocks.length > 1) this.singleUntil = Date.now() + 45_000;
             }
             if (result.worldState !== "unchanged") return "bridge-review";
             this.db.setArchitectMeta(batchKey, "");
@@ -348,8 +358,8 @@ export class SettlementLoop {
         if (this.bridgeBuild && !executor && this.reader.applyProjectBatch && !pending &&
             this.db.getArchitectMeta(this.key + "bridgeCursor") === "0") {
           const positions = [...stances(), ...walker.approachStances(job.origin)];
-          const closest = job.blocks.filter(({position: [x,y,z]}) =>
-            removing?.has(`${x},${y},${z}`) || bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name === "air")
+          const closest = job.blocks.filter(({position: [x,y,z]}) => !parked.has(`${x},${y},${z}`) &&
+            (removing?.has(`${x},${y},${z}`) || bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name === "air"))
             .sort((a,b) => distance(a.position, here) - distance(b.position, here)).slice(0, 12);
           for (const { position: [x,y,z] } of closest) {
             for (const [dx,dz] of [[2,0],[-2,0],[0,2],[0,-2],[3,3],[-3,3],[3,-3],[-3,-3]]) {
@@ -361,7 +371,7 @@ export class SettlementLoop {
           const candidates = positions
             .filter(point => distance(point, here) >= 2)
             .map(point => ({ point, count: nearbyBatch(bot, job.blocks, 0,
-              p.offset(point[0] + .5 - p.x, point[1] - p.y, point[2] + .5 - p.z), this.reach(),16,new Set(),removing,marine).length }))
+              p.offset(point[0] + .5 - p.x, point[1] - p.y, point[2] + .5 - p.z), this.reach(),16,parked,removing,marine).length }))
             .filter(candidate => candidate.count > 0)
             .sort((a,b) => b.count - a.count || distance(a.point, here) - distance(b.point, here));
           if (candidates.length) {

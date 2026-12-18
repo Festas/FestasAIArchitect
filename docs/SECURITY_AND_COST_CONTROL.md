@@ -67,7 +67,10 @@ Fortschrittsprotokoll löschen noch den alten Request ungeprüft wiederholen.
 Production-Vorgaben: `GEMINI_FREE_RPM=10`, `GEMINI_FREE_TPM=250000`,
 `GEMINI_FREE_RPD=1000` (rollierende 24 Stunden). Das sind **konfigurierte** Grenzen,
 nicht die Zusage des Anbieters. `Retry-After`, exponentielle Pausen und eine
-24-Stunden-Pause bei `PerDay` gelten auch nach Neustart. Ein 429 der Recherche
+24-Stunden-Pause bei `PerDay` gelten auch nach Neustart. HTTP 5xx startet dieselbe
+kurze, exponentielle Pause wie ein temporäres 429, bleibt aber in der Diagnose als
+`http-server` erkennbar. Kein sofortiger zweiter Versuch, keine bezahlte Ausweichroute.
+Die Reservierung bleibt als unklar verbucht. Ein 429 der Recherche
 blockiert nur Grounding, mindestens sechs Stunden. `studio:research` reserviert
 mindestens 45 Minuten Abstand; der normale Planer sechs Minuten. Der Abstand für
 Vorschauen und Kommissionen richtet sich nach der verbleibenden Free-Quote.

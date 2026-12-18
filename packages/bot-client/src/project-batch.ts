@@ -159,8 +159,14 @@ export async function inspectBatch(reader: Reader, world: string, blocks: Blocks
   const height = max[1]-min[1]+1, depth = max[2]-min[2]+1;
   const actual = blocks.map(({position: [x,y,z]}) =>
     snap.palette[snap.indices[((x-min[0])*depth + z-min[2])*height + y-min[1]]]?.split("[")[0]);
-  if (actual.every((state,i) => state !== undefined && sameBlock(state, blocks[i].state,strictClear))) return "confirmed";
-  if (actual.every((state,i) => state === paperState(before[i] ?? "minecraft:air"))) return "unchanged";
+  const matched = actual.map((state,i) => state !== undefined && sameBlock(state,blocks[i].state,strictClear));
+  if (matched.every(Boolean)) return "confirmed";
+  const unchanged = actual.map((state,i) => state === paperState(before[i] ?? "minecraft:air"));
+  if (unchanged.every(Boolean)) return "unchanged";
+  // A stopped slice can leave a mix of both states. Never infer a partial result from a missing before-image.
+  if (actual.every((_,i) => typeof before[i] === "string" && (matched[i] || unchanged[i]))) {
+    return { status:"partial" as const, confirmed:matched.filter(Boolean).length };
+  }
   console.warn("Architect bridge readback mismatch");
   return "unknown";
 }

@@ -174,6 +174,80 @@ function establishedTown(db:BotDatabase, extent=50, delaySnapshot?:() => void) {
   return { key,town,director,regionId,reader,live,bot,restart,step:() => restart().step(bot,() => true),batches:()=>batches };
 }
 
+test("a terminal Paper rejection reconciles the written prefix and isolates only the unsupported fixture across restarts", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const { key,reader,step,live } = establishedTown(db);
+  const fixtures = Array.from({length:24},(_,n) => ({position:[5+n,65,0] as Position,state:"minecraft:lantern"}));
+  live.set(String([8,64,0]),"oak_slab");
+  db.setSettlementWork(key,JSON.stringify({
+    ...job,id:crypto.randomUUID(),version:1,schematic:"lighting",purpose:"landmark",
+    origin:[5,65,0],roads:[[4,65,0]],i:0,j:0,blocks:fixtures,
+    landmark:{id:crypto.randomUUID(),name:"Allee",phase:4,phases:5}
+  }));
+  const apply = reader.applyProjectBatch!;
+  const sent: number[][] = [];
+  reader.applyProjectBatch = async request => {
+    const {origin,blocks,jobId,requestId} = validateBuildApplyRequest(request);
+    const xs = blocks.map(b => origin[0]+b.position[0]);
+    sent.push(xs);
+    const index = xs.indexOf(8);
+    if (index < 0 || sent.length > 2) return apply(request);
+    for (const x of xs.slice(0,index)) live.set(`${x},65,0`,"lantern");
+    return {schemaVersion:2,jobId,requestId,status:"error",worldState:index ? "partial" : "unchanged",
+      appliedBlocks:index,skippedBlocks:0,snapshotRevision:"a",error:{code:"DENIED",message:"Unsupported placement"}};
+  };
+  assert.equal(await step(),"bridge-review");
+  assert.equal(sent[0].length,24);
+  assert.equal(live.get("7,65,0"),"lantern");
+  assert.equal(live.has("9,65,0"),false);
+  t.mock.timers.tick(5_000);
+  assert.equal(await step(),"bridge-reconciled","do not wait for the lost-reply timeout after a definitive reply");
+  assert.equal(db.getArchitectMeta(key+"bridgePending"),"");
+  assert.equal(await step(),"bridge-written");
+  assert.deepEqual(sent[1],fixtures.slice(4).map(b => b.position[0]),"continue the other 20 in one packet");
+  assert.equal(await step(),"bridge-confirmed");
+  assert.ok(db.settlementWork(key),"the phase is not finished without the isolated target");
+  t.mock.timers.tick(181_000);
+  live.set("8,64,0","stone");
+  assert.equal(await step(),"bridge-written");
+  assert.deepEqual(sent[2],[8]);
+  assert.equal(await step(),"bridge-confirmed");
+});
+
+test("only an unambiguous support rejection parks a target; slice-wide skip totals are not a failed index", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const { key,reader,step,live } = establishedTown(db);
+  const blocks = [4,5,6,7,8].map(x => ({position:[x,65,0] as Position,state:"minecraft:lantern"}));
+  db.setSettlementWork(key,JSON.stringify({
+    ...job,id:crypto.randomUUID(),version:1,schematic:"lighting",purpose:"landmark",
+    origin:[4,65,0],roads:[[3,65,0]],i:0,j:0,blocks,
+    landmark:{id:crypto.randomUUID(),name:"Tor",phase:1,phases:2}
+  }));
+  const sent:number[][] = [];
+  reader.applyProjectBatch = async ({origin,blocks,jobId,requestId}) => {
+    const xs = blocks.map(b => origin[0]+b.position[0]);
+    sent.push(xs);
+    const partial = sent.length === 2;
+    if (partial) {
+      live.set(`${xs[0]},65,0`,"lantern");
+      live.set(`${xs[3]},65,0`,"lantern"); // Already present at preflight, after the failed target.
+    }
+    return {schemaVersion:2,jobId,requestId,status:"error",worldState:partial ? "partial" : "unchanged",
+      appliedBlocks:Number(partial),skippedBlocks:Number(partial),snapshotRevision:"a",
+      error:{code:"DENIED",message:"Unsupported placement"}};
+  };
+  assert.equal(await step(),"bridge-isolated");
+  assert.equal(await step(),"bridge-review");
+  assert.equal(sent[1].length,4);
+  assert.ok(!sent[1].includes(sent[0][0]));
+  assert.equal(await step(),"bridge-reconciled");
+  assert.equal(await step(),"bridge-isolated");
+  assert.deepEqual(sent[2].sort(),sent[1].slice(1,3).sort(),"do not guess which of the remaining targets failed");
+});
+
 test("a commissioned field builds offline across restarts and resumes finishing at the first unconfirmed detail",async t => {
   const db = new BotDatabase(":memory:");
   t.after(() => db.close());
