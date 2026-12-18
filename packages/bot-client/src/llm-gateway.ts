@@ -1,7 +1,7 @@
 import type { LLMProvider, LLMTextRequest, LLMTextResponse } from "@festas/shared";
 import type { BudgetLimits, UsageReservation } from "./database.js";
 import { GeminiProvider } from "./gemini-provider.js";
-import { IMAGE_INPUT_TOKENS, MAX_REQUEST_IMAGES, ProviderQuotaError, validateImages } from "./llm-http.js";
+import { failureCategory, IMAGE_INPUT_TOKENS, MAX_REQUEST_IMAGES, ProviderQuotaError, validateImages } from "./llm-http.js";
 
 /** v1: prices are integer micro-USD per million tokens, configured for this exact provider/model. */
 export interface GatewayPricing {
@@ -135,11 +135,11 @@ export class BudgetGateway {
           result.inputTokens > maxInput || result.outputTokens > safeRequest.maxOutputTokens ||
           (result.sources !== undefined && (!safeRequest.grounding || !Array.isArray(result.sources) || result.sources.length > 5 ||
             result.sources.some(source => typeof source !== "string" || source.length > 200)))) {
-        throw new Error("Invalid provider response");
+        throw new Error("Invalid provider response", { cause: "gateway-limits" });
       }
       const actual = cost(result.inputTokens, result.outputTokens, p);
       if (actual > reservedCost || !this.ledger.settleUsage(id, actual, result.inputTokens + result.outputTokens)) {
-        throw new Error("Settlement failed");
+        throw new Error("Settlement failed", { cause: "settlement" });
       }
       return { text: result.text, inputTokens: result.inputTokens, outputTokens: result.outputTokens,
         ...(result.sources?.length ? { sources: [...result.sources] } : {}) };
@@ -148,7 +148,7 @@ export class BudgetGateway {
         try { this.ledger.markUsageUnknown(id); } catch { /* An unsettled reservation remains charged. */ }
       }
       if (error instanceof ProviderQuotaError) throw error;
-      throw new Error("Gateway call failed");
+      throw new Error("Gateway call failed", { cause: failureCategory(error) ?? (error instanceof Error && error.message === "Timeout" ? "timeout" : "error") });
     }
   }
 }

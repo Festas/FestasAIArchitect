@@ -93,12 +93,13 @@ export async function postJson(
         });
         const rateLimited = response.status === 429;
         if (rateLimited && !response.body) throw quotaError(response, undefined);
-        if ((!rateLimited && !response.ok) || !response.body) throw new Error("Provider response failed");
+        if ((!rateLimited && !response.ok) || !response.body)
+          throw new Error("Provider response failed", { cause: response.status >= 500 ? "http-server" : response.status === 400 ? "http-bad-request" : "http-client" });
         const byteLimit = rateLimited ? Math.min(options.maxResponseBytes, 16_384) : options.maxResponseBytes;
         const length = response.headers.get("content-length");
         if (length !== null && (!/^\d+$/.test(length) || Number(length) > byteLimit)) {
           if (rateLimited) throw quotaError(response, undefined);
-          throw new Error("Provider response too large");
+          throw new Error("Provider response too large", { cause: "too-large" });
         }
         const reader = response.body.getReader();
         const chunks: Uint8Array[] = [];
@@ -108,7 +109,7 @@ export async function postJson(
             const chunk = await reader.read();
             if (chunk.done) break;
             size += chunk.value.byteLength;
-            if (size > byteLimit) throw new Error("Provider response too large");
+            if (size > byteLimit) throw new Error("Provider response too large", { cause: "too-large" });
             chunks.push(chunk.value);
           }
         } catch (error) {
@@ -127,14 +128,20 @@ export async function postJson(
         return payload;
       })(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => { controller.abort(); reject(new Error("Provider timeout")); }, timeoutMs);
+        timer = setTimeout(() => { controller.abort(); reject(new Error("Provider timeout", { cause: "timeout" })); }, timeoutMs);
       })
     ]);
   } catch (error) {
     controller.abort();
     if (error instanceof ProviderQuotaError) throw error;
-    throw new Error("Provider request failed");
+    throw new Error("Provider request failed", { cause: failureCategory(error) ?? "network" });
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+/** Fixed failure category (never message text) carried in `Error.cause` through provider and gateway. */
+export function failureCategory(error: unknown): string | undefined {
+  const cause = error instanceof Error ? error.cause : undefined;
+  return typeof cause === "string" && /^[a-z-]{1,24}$/.test(cause) ? cause : undefined;
 }

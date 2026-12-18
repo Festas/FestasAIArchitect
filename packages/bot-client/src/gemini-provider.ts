@@ -82,7 +82,9 @@ export class GeminiProvider implements LLMProvider {
         !tokenCount(toolUse) || (!grounding && toolUse !== 0) ||
         !Number.isSafeInteger(input + toolUse + output + thoughts) || total < input + toolUse + output + thoughts ||
         (usage?.cachedContentTokenCount != null && (!tokenCount(usage.cachedContentTokenCount) || usage.cachedContentTokenCount > input))) {
-      throw new Error("Invalid Gemini response");
+      const reason = candidate?.finishReason;
+      throw new Error("Invalid Gemini response", { cause: reason === "MAX_TOKENS" ? "max-tokens"
+        : typeof reason === "string" && reason !== "STOP" ? "blocked" : !Array.isArray(parts) || parts.length < 1 ? "no-parts" : "usage" });
     }
     const texts: string[] = [];
     for (const part of parts) {

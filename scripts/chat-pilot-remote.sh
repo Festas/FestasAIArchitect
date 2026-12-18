@@ -237,6 +237,7 @@ JS
     match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
     match($0, /Architect studio [a-z-]+/) { astudio[substr($0, RSTART + 17, RLENGTH - 17)]++ }
+    match($0, /Architect llm [a-z]+ failed \([a-z-]+\)/) { k = substr($0, RSTART + 14, RLENGTH - 14); gsub(/[ ()]+/, "_", k); sub(/_$/, "", k); allm[k]++ }
     match($0, /Architect landmark [a-z]+( [a-z]+)?( \([a-z,]+\))?/) { k = substr($0, RSTART + 19, RLENGTH - 19); gsub(/[ (),]+/, "_", k); sub(/_$/, "", k); alm[k]++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ landmark [0-9]+\/[0-9]+$/) { alprog = substr($0, RSTART + 19, RLENGTH - 19); gsub(/ /, ":", alprog) }
     match($0, /Architect model [a-z]+ gemini-[0-9a-z.-]+( unavailable \([a-z-]+\))?$/) { k = substr($0, RSTART + 16, RLENGTH - 16); gsub(/[ ()]+/, "_", k); sub(/_$/, "", k); amodel[k]++ }
@@ -281,6 +282,7 @@ JS
       if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
       for (c in astudio) printf "architect_studio_%s=%d\n", c, astudio[c]
+      for (c in allm) printf "architect_llm_%s=%d\n", c, allm[c]
       for (c in alm) printf "architect_landmark_%s=%d\n", c, alm[c]
       if (alprog != "") printf "architect_landmark_progress=%s\n", alprog
       for (c in amodel) printf "architect_model_%s=%d\n", c, amodel[c]
