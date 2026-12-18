@@ -111,6 +111,20 @@ for (const r of db.prepare("SELECT key, value FROM architect_meta WHERE key LIKE
   if (r.key.endsWith("landmarkCount")) console.log(`architect_landmarks_built=${Number(r.value) || 0}`);
   else if (r.value) { try { const l = JSON.parse(r.value); console.log(`architect_landmark_phase=${l.phase + 1}/${l.phases}`); } catch {} }
 }
+// The bot's own design studio and its library (status, scores and counts only).
+for (const r of db.prepare("SELECT key, value FROM architect_meta WHERE key LIKE 'town:%:studio' OR key LIKE 'town:%:designLibrary'").all()) {
+  try {
+    if (!r.value) continue;
+    const v = JSON.parse(r.value);
+    if (r.key.endsWith(":studio") && /^(concept|review|revise|ready)$/.test(v.status)) {
+      console.log(`architect_studio=status:${v.status} iteration:${Number(v.iteration) || 0} best:${Number(v.best?.score) || 0} footprint:${v.brief?.footprint === "grand" ? "grand" : "plot"}`);
+    } else if (Array.isArray(v)) {
+      const built = v.filter(e => Number.isFinite(e.builtScore));
+      const avg = built.length ? (built.reduce((s, e) => s + e.builtScore, 0) / built.length).toFixed(1) : "0";
+      console.log(`architect_design_library=entries:${v.length} built:${built.length} avg_built:${avg}`);
+    }
+  } catch {}
+}
 // Learned building practices (counts only; principle text is untrusted web evidence).
 for (const r of db.prepare("SELECT value FROM architect_meta WHERE key LIKE 'town:%:knowledge'").all()) {
   try {
@@ -222,6 +236,7 @@ JS
     }
     match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
+    match($0, /Architect studio [a-z-]+/) { astudio[substr($0, RSTART + 17, RLENGTH - 17)]++ }
     match($0, /Architect landmark [a-z]+( [a-z]+)?( \([a-z,]+\))?/) { k = substr($0, RSTART + 19, RLENGTH - 19); gsub(/[ (),]+/, "_", k); sub(/_$/, "", k); alm[k]++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ landmark [0-9]+\/[0-9]+$/) { alprog = substr($0, RSTART + 19, RLENGTH - 19); gsub(/ /, ":", alprog) }
     match($0, /Architect model [a-z]+ gemini-[0-9a-z.-]+( unavailable \([a-z-]+\))?$/) { k = substr($0, RSTART + 16, RLENGTH - 16); gsub(/[ ()]+/, "_", k); sub(/_$/, "", k); amodel[k]++ }
@@ -265,6 +280,7 @@ JS
       for (c in job_return_failure) printf "architect_job_return_%s=%d\n", c, job_return_failure[c]
       if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
+      for (c in astudio) printf "architect_studio_%s=%d\n", c, astudio[c]
       for (c in alm) printf "architect_landmark_%s=%d\n", c, alm[c]
       if (alprog != "") printf "architect_landmark_progress=%s\n", alprog
       for (c in amodel) printf "architect_model_%s=%d\n", c, amodel[c]

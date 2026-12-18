@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
 import {
-  encodeGround, generateCastle, generateCathedral, generateGarden, generateHouse, generateStreet, STREET_CELL,
-  type CastlePlan, type CastleRecipe, type CathedralRecipe, type GardenRecipe, type HouseRecipe, type StreetRecipe
+  compileDesign, encodeGround, generateCastle, generateCathedral, generateGarden, generateHouse, generateStreet, STREET_CELL,
+  type CastlePlan, type CastleRecipe, type DesignScript, type CathedralRecipe, type GardenRecipe, type HouseRecipe, type StreetRecipe
 } from "@festas/city-planner";
 import { baseBlock, type PhysicalProject, type Position } from "@festas/shared";
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
@@ -30,9 +30,9 @@ export interface LandmarkState {
   name: string;
   lore: string;
   /** Absent on castles queued before houses used this pipeline. */
-  kind?: "castle" | "cathedral" | "garden" | "house" | "street" | "demolish";
+  kind?: "castle" | "cathedral" | "garden" | "house" | "street" | "demolish" | "design";
   /** Demolition carries only its stances; its air blocks live in the site phases. */
-  recipe: CastleRecipe | CathedralRecipe | GardenRecipe | HouseRecipe | StreetRecipe | DemolishRecipe;
+  recipe: CastleRecipe | CathedralRecipe | GardenRecipe | HouseRecipe | StreetRecipe | DemolishRecipe | DesignScript;
   /** Settlement purpose of a house (residence, workshop, civic ...). */
   purpose?: string;
   /** Size of the parcel in settlement cells (3 for castles, 1 for houses). */
@@ -240,6 +240,7 @@ export function designOf(state: Pick<LandmarkState, "kind" | "recipe" | "rotatio
     const stances = (state.recipe as DemolishRecipe).stances;
     return { blocks: [], phases: [], stances, gate: stances[0], sign: { target: stances[0], feet: stances[0] }, width: 1, depth: 1, height: 1 };
   }
+  if (state.kind === "design") return compileDesign(state.recipe as DesignScript, state.rotation);
   if (state.kind === "cathedral") return generateCathedral(state.recipe as CathedralRecipe, state.rotation, { stainedGlass: true });
   if (state.kind === "garden") return generateGarden(state.recipe as GardenRecipe, state.rotation);
   return state.kind === "house"
@@ -309,14 +310,22 @@ export function surveyStreet(bot: Bot, ox: number, oz: number, allowed: (x: numb
 }
 
 /** Grand works on a 3x3 parcel: a castle, a cathedral or a garden. */
-export type GrandKind = "castle" | "cathedral" | "garden";
-export type GrandRecipe = CastleRecipe | CathedralRecipe | GardenRecipe;
+export type GrandKind = "castle" | "cathedral" | "garden" | "design";
+export type GrandRecipe = CastleRecipe | CathedralRecipe | GardenRecipe | DesignScript;
 
 export function landmarkState(recipe: GrandRecipe, rotation: CastlePlan["rotation"], i0: number, j0: number,
   origin: Position, siteChunks: number, now = Date.now(), kind: GrandKind = "castle"): LandmarkState {
   const plan = designOf({ kind, recipe, rotation });
   return { id: randomUUID(), kind, cells: LANDMARK_CELLS, name: recipe.name, lore: recipe.lore,
     recipe: "recipe" in plan ? plan.recipe as GrandRecipe : recipe, rotation, i0, j0, origin, siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
+}
+
+/** A design of the bot's own studio, on one plot (cells 1) or a 3x3 grand parcel. */
+export function designState(script: DesignScript, purpose: string, rotation: CastlePlan["rotation"], i0: number, j0: number,
+  origin: Position, siteChunks: number, cells: 1 | 3, now = Date.now()): LandmarkState {
+  const plan = compileDesign(script, rotation);
+  return { id: randomUUID(), kind: "design", cells, purpose, name: script.name, lore: (script as { lore?: string }).lore ?? plan.variant,
+    recipe: script, rotation, i0, j0, origin, siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
 }
 
 export function houseState(recipe: HouseRecipe, purpose: string, rotation: CastlePlan["rotation"], i: number, j: number,
@@ -338,7 +347,7 @@ export function landmarkJob(state: LandmarkState, mode: PhysicalProject["mode"],
   const stances = plan.stances.length ? plan.stances : [plan.gate];
   return {
     version: 1, id: randomUUID(), mode, schematic: `${state.kind ?? "castle"}-${state.id.slice(0, 8)}`,
-    purpose: state.kind === "house" ? (state.purpose ?? "residence").slice(0, 128)
+    purpose: state.kind === "house" || (state.kind === "design" && state.cells === 1) ? (state.purpose ?? "residence").slice(0, 128)
       : state.kind === "street" ? (state.purpose === "plaza" || state.purpose === "park" ? state.purpose : "street")
       : state.kind === "demolish" ? "demolition" : "landmark",
     town: town.slice(0, 60), i: state.i0 + Math.floor((state.cells ?? LANDMARK_CELLS) / 2),
