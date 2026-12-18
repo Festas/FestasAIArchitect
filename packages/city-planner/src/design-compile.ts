@@ -995,8 +995,8 @@ const along = (a: Anchor, i: number, out = 0): [number, number] => {
 
 /** Motif blocks: "$token" palette references or explicit ids, validated; invalid ones are dropped and reported. */
 export function motifBlock(c: Ctx, spec: string, turns: number): [string, Props] | undefined {
-  const tokens = motifTokens(c);
-  return motifBlockWith(tokens, spec, turns);
+  const result = motifResolve(motifTokens(c), spec, turns);
+  return "block" in result ? result.block : undefined;
 }
 
 function motifTokens(c: Ctx): Record<string, string> {
@@ -1015,38 +1015,26 @@ const MOTIF_SPEC = /^(\$?[a-z0-9_:]+)(?:\[([a-z0-9_=,]*)\])?$/;
 const stateText = (name: string, props: Props) =>
   `minecraft:${name}${Object.keys(props).length ? `[${Object.entries(props).map(([k, v]) => `${k}=${v}`).join(",")}]` : ""}`;
 
-/** Says why a rejected motif block was refused and what to write instead. */
-export function motifRepair(c: Ctx, motif: string, spec: string): string {
-  const head = `motif ${motif}: "${spec.slice(0, 48)}"`;
-  const m = MOTIF_SPEC.exec(spec);
-  if (!m) return `${head} is not name[prop=value] syntax`;
-  const raw = m[1].replace(/^minecraft:/, "");
-  if (raw.startsWith("$")) {
-    const tokens = Object.keys(motifTokens(c));
-    const near = didYouMean(raw.slice(1), tokens)[0];
-    return near ? `${head} has no such palette token; use "$${near}"` : `${head} has no such palette token; valid: ${tokens.slice(0, 12).join(", ")}`;
-  }
-  if (!MATERIAL_SET.has(raw)) {
-    const near = didYouMean(raw, MATERIAL_SET, 2);
-    return near.length ? `${head} is not an allowed block; did you mean ${near.map(n => `"${n}"`).join(" or ")}?` : `${head} is not an allowed block`;
-  }
-  const props: Props = {};
-  for (const pair of (m[2] ?? "").split(",").filter(Boolean)) { const [k, v] = pair.split("="); if (!k || v === undefined) return `${head} has a property without a value`; props[k] = v; }
-  try { validateState(stateText(raw, props)); }
-  catch (error) { return `${head} has invalid properties: ${(error instanceof Error ? error.message : "rejected").slice(0, 80)}`; }
-  return `${head} was rejected`;
-}
+type MotifResult = { block: [string, Props] } | { why: string; near?: string[] };
 
-function motifBlockWith(tokens: Record<string, string>, spec: string, turns: number): [string, Props] | undefined {
+/** One parser for both jobs: the block to place, or the reason it was refused and the closest allowed spelling. */
+function motifResolve(tokens: Record<string, string>, spec: string, turns: number): MotifResult {
   const m = MOTIF_SPEC.exec(spec);
-  if (!m) return undefined;
+  if (!m) return { why: "is not name[prop=value] syntax" };
   let name = m[1].replace(/^minecraft:/, "");
-  if (name.startsWith("$")) { const t = tokens[name.slice(1)]; if (!t) return undefined; name = t; }
-  if (!MATERIAL_SET.has(name)) return undefined;
+  const viaToken = name.startsWith("$");
+  if (viaToken) {
+    const t = tokens[name.slice(1)];
+    if (!t) return { why: "has no such palette token", near: didYouMean(name.slice(1), Object.keys(tokens)).map(n => `$${n}`) };
+    name = t;
+  }
+  if (!MATERIAL_SET.has(name)) {
+    return viaToken ? { why: `resolves to ${name}, which is not an allowed block` } : { why: "is not an allowed block", near: didYouMean(name, MATERIAL_SET, 2) };
+  }
   const props: Props = {};
   for (const pair of (m[2] ?? "").split(",").filter(Boolean)) {
     const [k, val] = pair.split("=");
-    if (!k || val === undefined) return undefined;
+    if (!k || val === undefined) return { why: "has a property without a value" };
     props[k] = val;
   }
   if (props.facing && (DIRS as readonly string[]).includes(props.facing)) props.facing = cw(props.facing as Dir, turns);
@@ -1058,8 +1046,17 @@ function motifBlockWith(tokens: Record<string, string>, spec: string, turns: num
   if (/_wall$/.test(name)) delete props.up;
   if (name.endsWith("_fence") || name.endsWith("_pane") || name === "iron_bars") delete props.waterlogged;
   try { validateState(stateText(name, props)); }
-  catch { return undefined; }
-  return [name, props];
+  catch (error) { return { why: `has invalid properties (${(error instanceof Error ? error.message : "rejected").slice(0, 80)})` }; }
+  return { block: [name, props] };
+}
+
+/** Says why a rejected motif block was refused and what to write instead. */
+export function motifRepair(c: Ctx, motif: string, spec: string): string {
+  const result = motifResolve(motifTokens(c), spec, 0);
+  const head = `motif ${motif}: "${spec.slice(0, 48)}"`;
+  if ("block" in result) return `${head} was rejected`;
+  if (result.near?.length) return `${head} ${result.why}; did you mean ${result.near.map(n => `"${n}"`).join(" or ")}?`;
+  return `${head} ${result.why}${result.why === "has no such palette token" ? `; valid: ${Object.keys(motifTokens(c)).slice(0, 12).join(", ")}` : ""}`;
 }
 
 function placeMotif(c: Ctx, f: DesignFeature) {

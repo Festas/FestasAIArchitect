@@ -130,7 +130,7 @@ wegwerfbaren Prüfskript außerhalb des Repos zur Gegenprüfung benutzt.
    eine gemessen gute Palette entfernt einen behaupteten.
 3. **Reparaturhinweise statt „ungültig“** (`packages/city-planner/src/suggest.ts`). Ein verworfener Motivblock meldet
    den Grund und die Korrektur („`oak_plank` ist kein erlaubter Block, meintest du `oak_planks`?“, „kein solches
-   Palettentoken, nutze `$frame_stairs`“, ungültige Eigenschaften). Der Abstand ist Damerau-Levenshtein mit
+   Palettentoken, meintest du `$frame_stairs`?“, ungültige Eigenschaften, auch bei gültigem Token). Der Abstand ist Damerau-Levenshtein mit
    Obergrenze, Gleichstand entscheidet alphabetisch. Das Studio gibt bis zu drei Hinweise an die Revision weiter.
 4. **Handelsstraßen mit Geländekosten** (`tradeCorridor` in `packages/city-planner/src/town.ts`, Aufruf in
    `settlement-loop.ts`). Dijkstra mit festem Gleichstandsverhalten. Zusatzkosten je 20×20-Zelle aus der Vermessung:

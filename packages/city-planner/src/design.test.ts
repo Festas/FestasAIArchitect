@@ -102,13 +102,17 @@ test("invalid motif blocks are dropped and reported, not thrown", () => {
 
 test("a rejected motif block comes with the exact correction for the next draft", () => {
   const script = DesignScriptSchema.parse({ ...HALL, motifs: [{ name: "hood", size: [4, 3, 2], blocks: [
-    [0, 0, 1, "oak_plank"], [1, 0, 1, "$frame_stair[facing=east]"], [2, 0, 1, "oak_stairs[facing=up]"], [3, 0, 1, "diamond_block"], [0, 1, 1, "$fence"]
+    [0, 0, 1, "oak_plank"], [1, 0, 1, "$frame_stair[facing=east]"], [2, 0, 1, "oak_stairs[facing=up]"], [3, 0, 1, "diamond_block"], [0, 1, 1, "$fence"],
+    [1, 1, 1, "$frame_stairs[facing=up]"], [2, 1, 1, "$stone_thing"]
   ] }] });
   const plan = check(script, 0);
-  assert.equal(plan.report.dropped, 4);
+  assert.equal(plan.report.dropped, 6);
   const text = plan.report.repairs.join("\n");
   assert.match(text, /"oak_plank" is not an allowed block; did you mean "oak_planks"/);
-  assert.match(text, /no such palette token; use "\$frame_stairs"/);
+  assert.match(text, /"\$frame_stair\[facing=east\]" has no such palette token; did you mean "\$frame_stairs"\?/);
+  assert.match(text, /"\$frame_stairs\[facing=up\]" has invalid properties/, "a valid token with a bad property is not blamed on the token");
+  assert.ok(!/frame_stairs\[facing=up\]" has no such/.test(text));
+  assert.match(text, /"\$stone_thing" has no such palette token; valid: /);
   assert.match(text, /"oak_stairs\[facing=up\]" has invalid properties/);
   assert.match(text, /"diamond_block" is not an allowed block\n?/);
   assert.ok(!/diamond_block.*did you mean/.test(text), "a stranger gets no invented suggestion");
