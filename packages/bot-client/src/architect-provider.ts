@@ -103,7 +103,7 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
     limits: {
       dailyBudgetMicrousd: config.dailyBudgetMicrousd, dailyTokenBudget: config.dailyTokenBudget,
       // Design scripts plus the language spec are large; only the studio role gets the wider input window.
-      ...(role === "studio" ? { maxInputTokens: 20_000, maxInputBytes: 32_000 } : { maxInputTokens: 14_000, maxInputBytes: 12_000 }),
+      ...(role === "studio" ? { maxInputTokens: 34_000, maxInputBytes: 32_000 } : { maxInputTokens: 14_000, maxInputBytes: 12_000 }),
       maxOutputTokens: 16_384, maxResponseBytes: 16_384, maxTimeoutMs: 120_000
     }
   });
