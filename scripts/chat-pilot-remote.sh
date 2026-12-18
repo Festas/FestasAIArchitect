@@ -254,6 +254,9 @@ JS
     match($0, /Architect studio [a-z-]+/) { astudio[substr($0, RSTART + 17, RLENGTH - 17)]++ }
     match($0, /Architect llm (research|critique|vision|studio) failed \(([a-z-]+|http-[0-9][0-9][0-9])\)$/) { k = substr($0, RSTART + 14, RLENGTH - 14); gsub(/[ ()]+/, "_", k); sub(/_$/, "", k); allm[k]++ }
     match($0, /Architect landmark [a-z]+( [a-z]+)?( \([a-z,]+\))?/) { k = substr($0, RSTART + 19, RLENGTH - 19); gsub(/[ (),]+/, "_", k); sub(/_$/, "", k); alm[k]++ }
+    match($0, /Architect atlas published [0-9]+ [0-9]+ (active|absent)$/) { atlas_ok++; atlas_bluemap[$NF]++ }
+    match($0, /Architect atlas rejected \([A-Z_]+\)$/) { atlas_rejected[substr($NF, 2, length($NF) - 2)]++ }
+    /Architect atlas unavailable$/ { atlas_unavailable++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ landmark [0-9]+\/[0-9]+$/) { alprog = substr($0, RSTART + 19, RLENGTH - 19); gsub(/ /, ":", alprog) }
     match($0, /Architect model [a-z]+ gemini-[0-9a-z.-]+( unavailable \([a-z-]+\))?$/) { k = substr($0, RSTART + 16, RLENGTH - 16); gsub(/[ ()]+/, "_", k); sub(/_$/, "", k); amodel[k]++ }
     /Architect snapshot unavailable \([A-Z_]+\)$/ { asnap[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
@@ -301,6 +304,9 @@ JS
       for (c in astudio) printf "architect_studio_%s=%d\n", c, astudio[c]
       for (c in allm) printf "architect_llm_%s=%d\n", c, allm[c]
       for (c in alm) printf "architect_landmark_%s=%d\n", c, alm[c]
+      if (atlas_ok || atlas_unavailable) printf "architect_atlas_published=%d\narchitect_atlas_unavailable=%d\n", atlas_ok, atlas_unavailable
+      for (c in atlas_bluemap) printf "architect_atlas_bluemap_%s=%d\n", c, atlas_bluemap[c]
+      for (c in atlas_rejected) printf "architect_atlas_rejected_%s=%d\n", c, atlas_rejected[c]
       if (alprog != "") printf "architect_landmark_progress=%s\n", alprog
       for (c in amodel) printf "architect_model_%s=%d\n", c, amodel[c]
       for (c in asnap) printf "architect_snapshot_%s=%d\n", c, asnap[c]

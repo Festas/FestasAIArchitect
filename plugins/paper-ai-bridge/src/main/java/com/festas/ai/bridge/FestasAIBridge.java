@@ -35,6 +35,7 @@ public final class FestasAIBridge extends JavaPlugin implements org.bukkit.event
 
     private BridgeWorker worker;
     private BuildService builds;
+    private AtlasService atlas;
 
     @Override
     public void onEnable() {
@@ -52,12 +53,15 @@ public final class FestasAIBridge extends JavaPlugin implements org.bukkit.event
         getServer().getPluginManager().registerEvents(this, this);
         ClaimProtectionService claimProtection = new ClaimProtectionService(this, config);
         builds = new BuildService(this, config, claimProtection);
-        worker = new BridgeWorker(this, config, new SnapshotService(this, config, claimProtection), builds);
+        atlas = new AtlasService(this, config);
+        worker = new BridgeWorker(this, config, new SnapshotService(this, config, claimProtection), builds, atlas);
         registerCommand("architect", "Manage guarded architect builds", new BuildAdminCommand(this, builds));
+        atlas.start();
         worker.start();
         getLogger().info("Bounded Paper bridge enabled for world '" + config.world() + "'; build.apply="
                 + config.buildEnabled() + "; living-details=" + config.livingDetails()
-                + "; displace-water=" + config.displaceWater() + "; slice-ceiling=" + config.maxBuildBlocksPerTick() + ".");
+                + "; displace-water=" + config.displaceWater() + "; slice-ceiling=" + config.maxBuildBlocksPerTick()
+                + "; atlas=" + config.atlasEnabled() + ".");
     }
 
     @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR, ignoreCancelled = true)
@@ -157,6 +161,7 @@ public final class FestasAIBridge extends JavaPlugin implements org.bukkit.event
     @Override
     public void onDisable() {
         if (worker != null) worker.stop();
+        if (atlas != null) atlas.stop();
         if (builds != null) builds.stop();
     }
 

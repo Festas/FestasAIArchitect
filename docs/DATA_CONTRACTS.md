@@ -96,6 +96,35 @@ Biom und Kanal sind zustandsbasiert, Buch und Bewohner erhalten persistente Quit
 Chunk. Wiederholung desselben Auftrags darf keinen neuen Bewohner erzeugen, auch wenn der erste weggelaufen ist.
 Das ist keine atomare Transaktion mit externem Chunk-Speicher. Kein Payload akzeptiert NBT oder Kommandos.
 
+## BlueMap-Atlas `atlas.publish` v1 (ab FestasAIBridge 0.4.0)
+
+Reine Anzeige: kein Blockschreiben, keine Claims. Quelle `packages/shared/src/atlas-bridge.ts`
+(`AtlasPublishRequestSchema`, `AtlasResultSchema`), Spiegel in `AtlasDocument.java`. Transport wie v1 über
+`festas:ai:rpc:requests`; die Antwort liegt unter `festas:ai:rpc:reply:<requestId>` (60 s, höchstens 4.096 Bytes).
+
+| Feld | Semantik |
+| --- | --- |
+| Anfrage | `schemaVersion:1, requestId, deadline, operation:"atlas.publish", world, revision (sha256 hex), sets[]`; höchstens 1 MiB |
+| `sets[]` | `id` (Slug), `label`, `defaultHidden`, `sorting`, `markers[]`; höchstens 8 Sets, 600 Marker je Set, 2000 gesamt, keine doppelten IDs |
+| `poi` | `id,label,position[x,y,z],icon: civilization\|landmark\|chronicle\|ruin,detail?` |
+| `area` | `id,label,points[[x,z]…] (3–48),minY,maxY,color #rrggbb,opacity 0,05–0,9,extrude,detail?`; `extrude:false` ist ein flacher Umriss bei `minY` |
+| `line` | `id,label,points[[x,y,z]…] (2–64),color,width 1–8,detail?` |
+| `detail` | `title`, bis 12 `rows[[Schlüssel,Wert]]`, optional `body` (≤ 1200 Zeichen). **Klartext**: ohne `<`, `>`, `&`, `"`; Java escaped zusätzlich |
+| Antwort `ok` | `status,revision,bluemap: active\|absent,sets,markers,maps,error:null`. `absent` heißt gespeichert, erscheint beim nächsten BlueMap-Start |
+| Antwort `error` | `error.code`: `PAUSED` (Atlas per `atlas.enabled` abgeschaltet), `BOUNDS` (fremde Welt), `LIMIT`, `TIMEOUT`, `INTERNAL`; `revision:null` |
+
+Die Bridge speichert das Dokument atomar in `plugins/FestasAIBridge/atlas.json` und setzt in BlueMap die Sets
+`festas-atlas-<id>` je Karte der Welt (Fremde Sets bleiben unberührt). Die Antwort bei Fehlern hat ein **eigenes**
+Format (kein Snapshot-Fehler), damit der Bot sie parsen kann. Eine ältere Bridge antwortet nicht mit dem
+Atlas-Format; der Bot behandelt das als „nicht verfügbar“ und versucht es später erneut.
+
+### Schematic-Rezept (Forge `source.schematic`)
+
+`{ "schematic": { "name": string, "data": "<base64 gzip Sponge .schem>", "rotation": 0|1|2|3 } }`. Die Datei steckt
+im Rezept, damit ein Replay das Verzeichnis `schematics/` nicht braucht. Grenzen: komprimiert ≤ 256 KiB,
+Volumen ≤ 4.194.304, Palette ≤ 4096, ≤ 262.144 Blöcke; Parzelle x,z ≤ 20, y ≤ 96. Verworfene Zustände
+(nicht in der Survival-Palette) werden je Material gemeldet, `waterlogged` entfällt.
+
 ## Frontier v1
 
 `frontier` bestätigt den eingeloggten Survival-Spieler in der erwarteten Welt innerhalb von vier

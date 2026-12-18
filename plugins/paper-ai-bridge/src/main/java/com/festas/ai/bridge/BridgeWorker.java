@@ -24,6 +24,7 @@ final class BridgeWorker {
     private final BridgeConfig config;
     private final SnapshotService snapshots;
     private final BuildService builds;
+    private final AtlasService atlas;
     private final RedisRespClient redis;
     private final ThreadPoolExecutor jobs;
     private final ArrayDeque<Long> requestTimes = new ArrayDeque<>();
@@ -31,11 +32,13 @@ final class BridgeWorker {
     private volatile boolean running;
     private Thread poller;
 
-    BridgeWorker(JavaPlugin plugin, BridgeConfig config, SnapshotService snapshots, BuildService builds) {
+    BridgeWorker(JavaPlugin plugin, BridgeConfig config, SnapshotService snapshots, BuildService builds,
+                 AtlasService atlas) {
         this.plugin = plugin;
         this.config = config;
         this.snapshots = snapshots;
         this.builds = builds;
+        this.atlas = atlas;
         this.redis = new RedisRespClient(config);
         this.jobs = new ThreadPoolExecutor(
                 config.maxConcurrentJobs(),
@@ -142,6 +145,7 @@ final class BridgeWorker {
         String requestId = requestIdFrom(payload);
         JsonObject request = null;
         boolean buildRequest = isBuildRequest(payload);
+        boolean atlasRequest = isAtlasRequest(payload);
         try {
             if (!validRequestId(requestId)) {
                 acknowledge(entryId);
@@ -164,6 +168,17 @@ final class BridgeWorker {
             }
             if (!takeRateLimit()) {
                 throw new SnapshotService.SnapshotException("LIMIT", "Bridge request rate limit exceeded");
+            }
+
+            if (atlasRequest) {
+                String resultJson = atlas.handle(request).toString();
+                if (resultJson.getBytes(StandardCharsets.UTF_8).length > 4_096) {
+                    throw new AtlasException("LIMIT", "Atlas result exceeds the byte limit");
+                }
+                redis.command("SET", replyKey, resultJson, "EX", "60");
+                releaseLock(lockKey);
+                acknowledge(entryId);
+                return;
             }
 
             if (buildRequest) {
@@ -198,8 +213,12 @@ final class BridgeWorker {
             redis.command("SET", replyKey, response.toString(), "EX", "60");
             releaseLock(lockKey);
             acknowledge(entryId);
+        } catch (AtlasException exception) {
+            publishAtlasError(entryId, requestId, exception.code(), exception.getMessage());
         } catch (SnapshotService.SnapshotException exception) {
-            if (buildRequest) {
+            if (atlasRequest) {
+                publishAtlasError(entryId, requestId, exception.code(), exception.getMessage());
+            } else if (buildRequest) {
                 publishBuildError(entryId, requestId, jobIdFrom(request, payload),
                         exception.code(), exception.getMessage());
             } else {
@@ -210,7 +229,9 @@ final class BridgeWorker {
                     exception.appliedBlocks(), exception.skippedBlocks(), exception.snapshotRevision(),
                     exception.worldState());
         } catch (Exception exception) {
-            if (buildRequest) {
+            if (atlasRequest) {
+                publishAtlasError(entryId, requestId, "INTERNAL", "Atlas request failed");
+            } else if (buildRequest) {
                 publishBuildError(entryId, requestId, jobIdFrom(request, payload), "INTERNAL", "Build request failed");
             } else {
                 publishError(entryId, requestId, "INTERNAL", "Snapshot request failed");
@@ -243,7 +264,8 @@ final class BridgeWorker {
             String ttl = build ? Integer.toString(config.buildTimeoutMs() + 30_000) : "10000";
             Object lock = redis.command("SET", lockKey, entryId, "NX", "PX", ttl);
             if ("OK".equals(lock)) {
-                if (build) publishBuildError(entryId, requestId, jobIdFrom(null, payload), "LIMIT", message);
+                if (isAtlasRequest(payload)) publishAtlasError(entryId, requestId, "LIMIT", message);
+                else if (build) publishBuildError(entryId, requestId, jobIdFrom(null, payload), "LIMIT", message);
                 else publishError(entryId, requestId, "LIMIT", message);
             }
         } catch (IOException exception) {
@@ -268,6 +290,30 @@ final class BridgeWorker {
             acknowledge(entryId);
         } catch (IOException exception) {
             plugin.getLogger().warning("Unable to publish a bridge error response; request remains pending.");
+        }
+    }
+
+    private void publishAtlasError(String entryId, String requestId, String code, String message) {
+        if (!validRequestId(requestId)) {
+            acknowledge(entryId);
+            return;
+        }
+        String safeCode = List.of("PAUSED", "BOUNDS", "LIMIT", "TIMEOUT", "INTERNAL").contains(code) ? code : "INTERNAL";
+        JsonObject error = new JsonObject();
+        error.addProperty("code", safeCode);
+        error.addProperty("message", message.length() > 512 ? message.substring(0, 512) : message);
+        JsonObject response = new JsonObject();
+        response.addProperty("schemaVersion", 1);
+        response.addProperty("requestId", requestId);
+        response.addProperty("status", "error");
+        response.add("revision", null);
+        response.add("error", error);
+        try {
+            redis.command("SET", "festas:ai:rpc:reply:" + requestId, response.toString(), "EX", "60");
+            releaseLock("festas:ai:rpc:lock:" + requestId);
+            acknowledge(entryId);
+        } catch (IOException exception) {
+            plugin.getLogger().warning("Unable to publish an atlas error response; request remains pending.");
         }
     }
 
@@ -377,6 +423,15 @@ final class BridgeWorker {
         try {
             JsonObject request = JsonParser.parseString(payload).getAsJsonObject();
             return request.has("operation") && request.get("operation").getAsString().startsWith("build.");
+        } catch (RuntimeException exception) {
+            return false;
+        }
+    }
+
+    private static boolean isAtlasRequest(String payload) {
+        try {
+            JsonObject request = JsonParser.parseString(payload).getAsJsonObject();
+            return request.has("operation") && request.get("operation").getAsString().startsWith("atlas.");
         } catch (RuntimeException exception) {
             return false;
         }

@@ -1,11 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { finalize, Grid, validateState, type Side } from "@festas/city-planner";
 import { baseBlock, type PhysicalProject, type Position, type SiteDetail } from "@festas/shared";
-import { executeSkill, generateSeed, inspectVoxelPlan, VoxelBuilder, walkPath, type SeedParameters, type SkillProgram, type VoxelPlan } from "@festas/voxel-forge";
+import { executeSkill, generateSeed, importSchematic, inspectVoxelPlan, VoxelBuilder, walkPath, type SeedParameters, type SkillProgram, type VoxelPlan } from "@festas/voxel-forge";
 import type { SpatialSummary } from "@festas/world-brain";
 import { CELL_SIZE, isAirMaterial, isNaturalMaterial, type CellSurvey } from "./architect-city.js";
 import type { DesignPlan, LandmarkState } from "./landmark.js";
 import { WET_CONSTRUCTION } from "./project-batch.js";
+import type { SchematicSource } from "./schematic-library.js";
 
 export interface SurveyTile {
   land: CellSurvey;
@@ -39,17 +40,18 @@ export function joinTiles(tiles:SurveyTile[]):SurveyTile {
   };
 }
 export type PlotKind = "balloon" | "airship" | "aircraft" | "spaceship" | "boat" | "ship" | "mine" | "tunnel" |
-  "cavern" | "farm" | "forest" | "ruin" | "skill" | "grader" | "mountain" | "tree" | "riverbank";
+  "cavern" | "farm" | "forest" | "ruin" | "skill" | "grader" | "mountain" | "tree" | "riverbank" | "schematic";
 export interface Commission {
   kind: PlotKind;
   seed: number;
   name?: string;
   scale?: number;
   program?: SkillProgram;
+  schematic?: SchematicSource;
   palette?: "warm" | "pale" | "dark";
 }
 export interface ForgeRecipe {
-  source: SeedParameters | { program: SkillProgram; scale: number };
+  source: SeedParameters | { program: SkillProgram; scale: number } | { schematic: SchematicSource };
   eastWest?: boolean;
   scaffold?: Position[];
   mooring?: Position[];
@@ -62,9 +64,21 @@ const underground = new Set(["cavern","mine","tunnel"]);
 const contours = new Set(["farm","forest","mountain","grader","riverbank"]);
 const fixtures = /lantern|torch|_leaves|_carpet|wheat|carrots|potatoes|rail|grass$|fern$/;
 
+const schematicPlans = new Map<string,VoxelPlan>();
+/** Decoding a stored file is the costly part of every replay step, so the last few plans are kept. */
+function schematicPlan({ data,rotation,name }: SchematicSource): VoxelPlan {
+  const key = `${rotation}:${createHash("sha256").update(data).digest("hex")}`;
+  const known = schematicPlans.get(key);
+  if (known) return structuredClone(known);
+  const { plan } = importSchematic(Buffer.from(data,"base64"),{ id:name.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"") || "schematic",rotation });
+  if (schematicPlans.size >= 4) schematicPlans.delete(schematicPlans.keys().next().value!);
+  schematicPlans.set(key,structuredClone(plan));
+  return plan;
+}
+
 function forgeBlocks(recipe: ForgeRecipe) {
   const src = recipe.source;
-  const plan = "program" in src ? executeSkill(src.program,src.scale) : generateSeed(src);
+  const plan = "schematic" in src ? schematicPlan(src.schematic) : "program" in src ? executeSkill(src.program,src.scale) : generateSeed(src);
   if (recipe.channel) {
     const [x,y,z] = recipe.channel;
     const b = new VoxelBuilder(plan.id,plan.kind);
@@ -195,6 +209,10 @@ function sourceFor(order: Commission, span:number): ForgeRecipe["source"] {
   if (kind === "skill") {
     if (!order.program) throw new Error("Missing custom generator");
     return { program:order.program,scale:order.scale ?? 1 };
+  }
+  if (kind === "schematic") {
+    if (!order.schematic) throw new Error("Missing schematic");
+    return { schematic:order.schematic };
   }
   const deep = underground.has(kind);
   const large = span > CELL_SIZE;

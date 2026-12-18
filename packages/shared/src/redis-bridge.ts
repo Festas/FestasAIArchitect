@@ -4,6 +4,7 @@ import {
   type BridgeRequest,
   type BridgeResponse
 } from "./paper-bridge.js";
+import { AtlasPublishRequestSchema, AtlasResultSchema, type AtlasResult } from "./atlas-bridge.js";
 import {
   BuildRequestSchema,
   BuildResultSchema,
@@ -126,6 +127,53 @@ export class RedisBridgeClient {
       throw new RedisBridgeError("INTERNAL", "Expected a build.undo request");
     }
     return this.requestBuild(request);
+  }
+
+  /** Display-only map publication; the Paper side stores it and mirrors it to BlueMap when that plugin is loaded. */
+  async publishAtlas(input: unknown): Promise<AtlasResult> {
+    const request = AtlasPublishRequestSchema.parse(input);
+    const deadline = Math.min(Date.parse(request.deadline), this.now() + 15_000);
+    if (deadline <= this.now()) throw new RedisBridgeError("TIMEOUT", "Bridge request deadline has expired");
+    const payload = JSON.stringify(request);
+    if (new TextEncoder().encode(payload).byteLength > 1_048_576) {
+      throw new RedisBridgeError("INTERNAL", "Atlas request exceeds the byte limit");
+    }
+    const requestKey = `${this.prefix}:rpc:requests`;
+    const replyKey = `${this.prefix}:rpc:reply:${request.requestId}`;
+    let published = false;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < this.reconnectAttempts && this.now() < deadline; attempt += 1) {
+      let client: RedisCommandClient | undefined;
+      try {
+        client = this.options.clientFactory();
+        await this.withDeadline(this.connect(client), client, deadline);
+        if (!published) {
+          await this.withDeadline(client.sendCommand(["XADD", requestKey, "*", "payload", payload]), client, deadline);
+          published = true;
+        }
+        while (this.now() < deadline) {
+          const response = await this.withDeadline(client.sendCommand(["GET", replyKey]), client, deadline);
+          if (typeof response === "string") {
+            if (new TextEncoder().encode(response).byteLength > 4_096) {
+              throw new RedisBridgeError("INTERNAL", "Atlas response exceeds the byte limit");
+            }
+            const parsed = AtlasResultSchema.parse(JSON.parse(response));
+            if (parsed.requestId !== request.requestId) {
+              throw new RedisBridgeError("INTERNAL", "Atlas reply request ID does not match");
+            }
+            return parsed;
+          }
+          await this.sleep(Math.min(this.pollIntervalMs, deadline - this.now()));
+        }
+      } catch (error) {
+        if (error instanceof RedisBridgeError) throw error;
+        lastError = error;
+      } finally {
+        if (client?.isOpen) await client.close();
+      }
+    }
+    if (lastError !== undefined) throw new RedisBridgeError("INTERNAL", "Redis atlas bridge connection failed", { cause: lastError });
+    throw new RedisBridgeError("TIMEOUT", "Timed out waiting for the Paper atlas response");
   }
 
   async getSnapshot<T>(snapshotKey: string, validator: SnapshotValidator<T>): Promise<T> {

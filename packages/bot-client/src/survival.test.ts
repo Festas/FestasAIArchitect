@@ -2,7 +2,7 @@ import test from "node:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { ArchitecturalCharterSchema, baseBlock, LivingBuildRequestSchema, PhysicalProjectSchema, SettlementEraSchema, validateBuildApplyRequest } from "@festas/shared";
+import { ArchitecturalCharterSchema, AtlasPublishRequestSchema, baseBlock, LivingBuildRequestSchema, PhysicalProjectSchema, SettlementEraSchema, validateBuildApplyRequest } from "@festas/shared";
 import { fallbackGarden, fallbackHouse, generateGarden, layoutTown } from "@festas/city-planner";
 import { quotaLimited } from "./architect-provider.js";
 import { SnapshotUnavailable, type CityArchitect } from "./architect-loop.js";
@@ -173,6 +173,57 @@ function establishedTown(db:BotDatabase, extent=50, delaySnapshot?:() => void) {
   },":memory:","model",{ready:() => false,async call(){throw new Error("free provider on cooldown");}});
   return { key,town,director,regionId,reader,live,bot,restart,step:() => restart().step(bot,() => true),batches:()=>batches };
 }
+
+test("the live-map atlas is published once per change, backs off on failure and never blocks building", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const { key,reader,step,regionId } = establishedTown(db);
+  const sent: unknown[] = [];
+  let failure: "none" | "throw" | "paused" = "none";
+  reader.publishAtlas = async request => {
+    sent.push(request);
+    const { requestId,revision } = AtlasPublishRequestSchema.parse(request);
+    if (failure === "throw") throw new Error("Redis down: secret-token");
+    if (failure === "paused") return { schemaVersion:1,requestId,status:"error",revision:null,error:{ code:"PAUSED",message:"Paused" } };
+    return { schemaVersion:1,requestId,status:"ok",revision,bluemap:"active",sets:1,markers:1,maps:1,error:null };
+  };
+  const house = (id:string,x:number) => db.world.record({ scope:key,id,kind:"house",regionId,version:"1",i:0,j:0,baseY:64,
+    mask:[x,x+1,x+2].flatMap(u => [0,1].map(v => ({ position:[u,65+v,0] as Position,state:"minecraft:oak_planks" }))),
+    score:7,builtAt:Date.now(),disposition:"active" });
+  assert.equal(await step(),"atlas-published","the founded civilization alone is already worth showing");
+  assert.notEqual(await step(),"atlas-published","an unchanged world is not republished, and the 10 minute pacing holds");
+  assert.equal(sent.length,1);
+  const warnings: string[] = [];
+  t.mock.method(console,"warn",(message:string) => warnings.push(message));
+  house(crypto.randomUUID(),0);
+  t.mock.timers.tick(601_000);
+  assert.equal(await step(),"atlas-published");
+  assert.equal(sent.length,2);
+  const document = AtlasPublishRequestSchema.parse(sent.at(-1));
+  assert.equal(document.world,"world");
+  assert.ok(document.sets.some(set => set.id === "constructs" && set.markers.length === 1));
+  t.mock.timers.tick(601_000);
+  assert.notEqual(await step(),"atlas-published","an unchanged world is not republished");
+  assert.equal(sent.length,2);
+  house(crypto.randomUUID(),10);
+  failure = "throw";
+  t.mock.timers.tick(601_000);
+  assert.notEqual(await step(),"atlas-published");
+  assert.equal(sent.length,3);
+  assert.deepEqual(warnings,["Architect atlas unavailable"],"no error text, host or secret reaches the log");
+  t.mock.timers.tick(120_000);
+  await step();
+  assert.equal(sent.length,3,"retries wait for the back-off");
+  failure = "paused";
+  t.mock.timers.tick(200_000);
+  assert.notEqual(await step(),"atlas-published");
+  assert.equal(sent.length,4);
+  assert.equal(warnings.at(-1),"Architect atlas rejected (PAUSED)");
+  failure = "none";
+  t.mock.timers.tick(1_801_000);
+  assert.equal(await step(),"atlas-published");
+});
 
 test("a terminal Paper rejection reconciles the written prefix and isolates only the unsupported fixture across restarts", async t => {
   const db = new BotDatabase(":memory:");

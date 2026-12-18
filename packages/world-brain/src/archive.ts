@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { blockStateSchema, positionSchema, type PhysicalProject } from "@festas/shared";
 import { z } from "zod";
+import { footprintOf, MAX_CENTRE, MAX_HULL, type Footprint } from "./footprint.js";
 import type { SpatialSummary } from "./world-state.js";
 
 const header = z.strictObject({
@@ -12,6 +13,12 @@ const header = z.strictObject({
 });
 export type ConstructHeader = z.infer<typeof header>;
 export type ConstructRecord = ConstructHeader & { mask: PhysicalProject["blocks"] };
+export type ConstructFootprint = ConstructHeader & { footprint: Footprint };
+const footprintV1 = z.strictObject({
+  x0: z.int(), x1: z.int(), y0: z.int(), y1: z.int(), z0: z.int(), z1: z.int(), blocks: z.int().nonnegative(),
+  hull: z.array(z.tuple([z.number(),z.number()])).min(3).max(MAX_HULL),
+  centre: z.array(z.tuple([z.int(),z.int(),z.int()])).max(MAX_CENTRE)
+});
 const columns = "scope,id,regionId,kind,i,j,baseY,version,builtAt,score,disposition";
 const maskV1 = z.strictObject({
   v: z.literal(1), palette: z.array(blockStateSchema), blocks: z.array(z.tuple([positionSchema,z.int().nonnegative()]))
@@ -56,6 +63,10 @@ export class WorldArchive {
         sightline INTEGER NOT NULL, tile BLOB NOT NULL, PRIMARY KEY(scope,i,j)
       );
     `);
+    // Additive: sites archived before the atlas existed gain their outline lazily from the exact mask.
+    if (!db.prepare("PRAGMA table_info(world_constructs)").all().some(column => column.name === "footprint")) {
+      db.exec("ALTER TABLE world_constructs ADD COLUMN footprint TEXT");
+    }
   }
 
   record({ mask, ...input }: ConstructRecord) {
@@ -72,7 +83,7 @@ export class WorldArchive {
     const h = header.parse(input);
     if (!mask.length || !["partial","active"].includes(h.disposition)) throw new Error("Invalid repair result");
     const result = this.db.prepare(`UPDATE world_constructs SET mask=?,version=?,auditedAt=?,auditedVersion=?,
-      integrity=?,score=MIN(?,COALESCE(visual,10)),disposition=?
+      integrity=?,score=MIN(?,COALESCE(visual,10)),disposition=?,footprint=NULL
       WHERE scope=? AND id=? AND kind=? AND i=? AND j=? AND baseY=? AND disposition='partial'`).run(
         packMask(mask),h.version,at,h.version,h.score,h.score,h.disposition,h.scope,h.id,h.kind,h.i,h.j,h.baseY);
     if (result.changes !== 1) throw new Error("Partial site changed before repair");
@@ -87,6 +98,40 @@ export class WorldArchive {
       if (!state) throw new Error("Invalid construct palette index");
       return { position,state };
     });
+  }
+
+  /**
+   * Outlines of the newest living, partial and ruined sites for the public map. An outline is derived once from the
+   * exact mask and cached in its row, so a map refresh never decodes more than the sites that changed.
+   */
+  footprints(scope: string, limit = 500): ConstructFootprint[] {
+    const rows = this.db.prepare(`SELECT ${columns},footprint FROM world_constructs WHERE scope=?
+      AND disposition IN ('active','partial','ruin') ORDER BY builtAt DESC,id LIMIT ?`).all(scope,limit);
+    const result: ConstructFootprint[] = [];
+    for (const { footprint, ...row } of rows) {
+      const h = header.parse(row);
+      let outline: Footprint | undefined;
+      if (typeof footprint === "string") {
+        try {
+          const parsed = footprintV1.safeParse(JSON.parse(footprint));
+          if (parsed.success) outline = { ...parsed.data, hull: parsed.data.hull.map(([x,z]) => [x,z]),
+            centre: parsed.data.centre.map(([x,y,z]) => [x,y,z]) };
+        } catch {
+          // A damaged cache entry is simply derived again from the mask.
+        }
+      }
+      if (!outline) {
+        try {
+          outline = footprintOf(this.mask(h.scope,h.id));
+        } catch {
+          continue;
+        }
+        this.db.prepare("UPDATE world_constructs SET footprint=? WHERE scope=? AND id=?")
+          .run(JSON.stringify(outline),h.scope,h.id);
+      }
+      result.push({ ...h, footprint: outline });
+    }
+    return result;
   }
 
   at(scope: string, i: number, j: number) {
