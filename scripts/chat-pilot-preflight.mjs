@@ -81,6 +81,7 @@ function validateCompose(temporarySecret, envFile) {
   assert.equal(bot.environment.AUTH_CACHE_DIR, "/data/auth-cache");
   assert.equal(bot.environment.SQLITE_PATH, "/data/architect.sqlite");
   assert.equal(bot.environment.ARCHITECT_FRONTIER, envFile === exampleEnv ? "false" : "true");
+  assert.equal(bot.environment.ARCHITECT_GIGA, envFile === exampleEnv ? "false" : "true");
   assert.deepEqual(bot.cap_drop, ["ALL"]);
   assert.equal(bot.ports, undefined);
   assert.ok(bot.volumes.some(({ target, source }) => target === "/data" && source === "chat-pilot-data"));
