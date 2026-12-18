@@ -11,6 +11,7 @@ import { nearbyBatch } from "./project-batch.js";
 import { forgeCrossing, forgePlot, joinTiles, livingDetails, type SurveyTile } from "./forge-site.js";
 import { analyzeSpatialContext } from "@festas/world-brain";
 import { surveyCell } from "./architect-city.js";
+import { exportSchematic, generateSeed, importSchematic } from "@festas/voxel-forge";
 
 function tile(river: boolean | "east" | "sea" | "hills" | "shoal", ox = 0, oz = 0): SurveyTile {
   const min: Position = [ox,40,oz], max: Position = [ox+19,120,oz+19];
@@ -384,4 +385,22 @@ test("studio designs run through the phased pipeline on a plot and on a grand pa
     assert.ok(job.schematic.startsWith("design-"));
     assert.equal(job.purpose, cells === 1 ? "civic" : "landmark");
   }
+});
+
+test("a library schematic is planted on level ground, replays from its own recipe and stays out of water", () => {
+  const house = exportSchematic(generateSeed({ id:"h",kind:"house" }).blocks,{ name:"Fachwerkhaus" });
+  const schematic = { name:"Fachwerkhaus",data:Buffer.from(house).toString("base64"),rotation:1 as const };
+  const plot = forgePlot(tile(false),{ kind:"schematic",seed:4,name:"Fachwerkhaus",schematic },0,0);
+  assert.ok(plot);
+  assert.equal(plot.kind,"forge");
+  assert.equal(plot.purpose,"schematic");
+  const plan = designOf(plot);
+  const expected = importSchematic(house,{ rotation:1 }).plan;
+  assert.deepEqual([plan.width,plan.height,plan.depth],[expected.dimensions.x,expected.dimensions.y,expected.dimensions.z]);
+  assert.ok(plan.blocks.length >= expected.blocks.length);
+  assert.deepEqual(designOf(JSON.parse(JSON.stringify(plot))).blocks,plan.blocks,"the stored recipe alone replays the build");
+  for (let phase=0; phase<plot.phases; phase++) PhysicalProjectSchema.parse(landmarkJob({ ...plot,phase },"HYBRID_DEPOT","Tal"));
+  assert.equal(forgePlot(tile("hills"),{ kind:"schematic",seed:4,schematic },0,0),undefined,"sloping ground is refused");
+  assert.equal(forgePlot(tile("sea"),{ kind:"schematic",seed:4,schematic },0,0),undefined,"open water is refused");
+  assert.throws(() => forgePlot(tile(false),{ kind:"schematic",seed:4 },0,0),/Missing schematic/);
 });

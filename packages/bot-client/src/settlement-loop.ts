@@ -33,6 +33,7 @@ import { inspectBatch, nearbyBatch, projectBatchRequest, writableTarget } from "
 import { formatMineflayerBlock } from "./build-executor.js";
 import { airborne, forgeCrossing, forgePlot, joinTiles, livingDetails, maritime, type Commission, type ForgeRecipe } from "./forge-site.js";
 import { WorldDirector, assessBuild, PIPELINE } from "./world-director.js";
+import { SchematicLibrary } from "./schematic-library.js";
 import type { ConstructHeader, WorldGoal } from "@festas/world-brain";
 import {
   decodeSite, demolishState, designOf, encodeSite, houseState, streetState, surveyStreet, inspectLandmark, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
@@ -142,7 +143,7 @@ export class SettlementLoop {
       this.bounds.max = [29_999_984,cfg.maxY,29_999_984];
     }
     this.key = `town:${scope}:`;
-    this.director = new WorldDirector(db,this.key);
+    this.director = new WorldDirector(db,this.key,new SchematicLibrary(join(dirname(path),"schematics")));
     if (planner.studio && planner.see && planner.studioReady && planner.visionReady) {
       this.studio = new DesignStudio({
         get: key => db.getArchitectMeta(key) ?? undefined, set: (key, value) => db.setArchitectMeta(key, value), key: this.key,

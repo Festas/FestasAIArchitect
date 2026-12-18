@@ -26,7 +26,8 @@ const KINDS: Record<string, { label: string; color: string; route?: boolean }> =
   balloon: { label: "Ballon", color: "#7bc8e8" }, airship: { label: "Luftschiff", color: "#7bc8e8" },
   aircraft: { label: "Flugzeug", color: "#7bc8e8" }, spaceship: { label: "Raumschiff", color: "#7bc8e8" },
   mountain: { label: "Berg", color: "#8a8a6a" }, grader: { label: "Terrasse", color: "#8a8a6a" },
-  riverbank: { label: "Ufer", color: "#5f9ea0" }, ruin: { label: "Ruine", color: "#808080" }
+  riverbank: { label: "Ufer", color: "#5f9ea0" }, ruin: { label: "Ruine", color: "#808080" },
+  schematic: { label: "Importierter Bau", color: "#d9a066" }
 };
 
 const EVENTS: Partial<Record<ChronicleEntry["event"], string>> = {

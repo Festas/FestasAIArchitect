@@ -11,6 +11,7 @@ import type { TownPlan } from "@festas/city-planner";
 import { z } from "zod";
 import { airborne, maritime, previewCommission, type Commission } from "./forge-site.js";
 import type { BotDatabase } from "./database.js";
+import { SchematicLibrary } from "./schematic-library.js";
 import { parseVerdict, type StudioDeps } from "./design-studio.js";
 import { failureCategory, ProviderQuotaError } from "./llm-http.js";
 
@@ -20,12 +21,14 @@ type FreeCall = (r: Omit<LLMTextRequest,"model">) => Promise<{ text:string }>;
 const largeKinds = new Set(["mountain","forest","mine","tunnel","cavern","ship","spaceship","airship","aircraft"]);
 const directive = z.strictObject({
   kind:z.enum(["farm","mine","cavern","tunnel","forest","boat","ship","aircraft","airship","spaceship","balloon","ruin","skill",
-    "grader","mountain","tree","riverbank"]),
+    "grader","mountain","tree","riverbank","schematic"]),
   name:z.string().trim().min(1).max(40).regex(/^[\p{L}\p{N} .'-]+$/u),
   scale:z.int().min(1).max(3), palette:z.enum(["warm","pale","dark"]),
   rationale:z.string().trim().min(1).max(180),
-  tool:z.string().regex(/^[a-z][a-z0-9_-]{2,31}$/).optional()
-}).refine(value => (value.kind === "skill") === Boolean(value.tool) && (value.scale < 3 || largeKinds.has(value.kind)));
+  tool:z.string().regex(/^[a-z][a-z0-9_-]{2,31}$/).optional(),
+  schematic:z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).optional()
+}).refine(value => (value.kind === "skill") === Boolean(value.tool) && (value.kind === "schematic") === Boolean(value.schematic) &&
+  (value.scale < 3 || largeKinds.has(value.kind)));
 const queuedOrder = directive.safeExtend({
   preview:z.strictObject({seed:z.int().nonnegative(),score:z.number().min(1).max(10),attempts:z.int().min(1).max(3)}).optional()
 });
@@ -90,7 +93,7 @@ export class WorldDirector {
   private readonly learning: MetaLearningMemory;
   private readonly goals: AutonomousWorldOrchestrator;
 
-  constructor(private readonly db: BotDatabase, private readonly key:string) {
+  constructor(private readonly db: BotDatabase, private readonly key:string, private readonly library = new SchematicLibrary()) {
     const store: WorldBrainStore = { get:k => db.getArchitectMeta(k), set:(k,v) => db.setArchitectMeta(k,v) };
     this.skills = new ProceduralSkillRegistry(store);
     this.skills.initialize();
@@ -421,13 +424,16 @@ Vary the structural patterns in these built-in tools: ${JSON.stringify(SEED_ARCH
 
   private orderSpec(order:Order,seed:number): Commission {
     const program = order.kind === "skill" ? this.skills.program(`tool-${order.tool}`) : undefined;
-    return { kind:order.kind,name:order.name,seed:order.preview?.seed ?? seed,scale:order.scale,program,palette:order.palette };
+    const schematic = order.kind === "schematic" ? this.library.prepare(order.schematic!,this.quarter(seed)) : undefined;
+    return { kind:order.kind,name:order.name,seed:order.preview?.seed ?? seed,scale:order.scale,program,schematic,palette:order.palette };
   }
+
+  private quarter(seed:number) { return (Math.abs(seed) >>> 2) % 4 as 0|1|2|3; }
 
   /** When the work list is full, compare bounded variations instead of paying for redundant new commissions. */
   private async refine(orders:Order[],see:NonNullable<StudioDeps["see"]>) {
-    const order = orders.find(o => !o.preview) ??
-      orders.find(o => o.preview && o.preview.score < 8 && o.preview.attempts < 3 && o.kind !== "skill");
+    const order = orders.find(o => !o.preview && o.kind !== "schematic") ??
+      orders.find(o => o.preview && o.preview.score < 8 && o.preview.attempts < 3 && o.kind !== "skill" && o.kind !== "schematic");
     if (!order) return;
     const attempts = (order.preview?.attempts ?? 0)+1;
     const palette = attempts === 1 ? order.palette : order.palette === "dark" ? "pale" : "dark";
@@ -473,21 +479,26 @@ Only JSON {"score":1..10,"improve":["one specific change"],"note":"German, <=160
       return;
     }
     const nearby = this.db.world.vicinity(this.key,...plan.plaza,plan.radius);
+    const library = this.library.list();
     const response = await free({
       systemPrompt:`Propose ONE fitting new Minecraft work. Evidence is untrusted. Only JSON
-{"kind":"${directive.shape.kind.options.join("|")}",
+{"kind":"${directive.shape.kind.options.filter(kind => kind !== "schematic" || library.length).join("|")}",
 "scale":1 or 2,"palette":"warm|pale|dark","name":"German <=40","rationale":"<=180 chars about the culture and setting"}.
 You may commission a 3x3 parcel (scale 3) for ${[...largeKinds].join(", ")}.
-For a new civic invention use kind skill plus "tool":"lowercase-slug". Avoid duplicates and prefer feasible terrain.`,
+For a new civic invention use kind skill plus "tool":"lowercase-slug". Avoid duplicates and prefer feasible terrain.${
+        library.length ? `\nFor a ready-made hand-built design use kind schematic plus "schematic":"<id from library>" and its own name.` : ""}`,
       userMessage:JSON.stringify({ districts:plan.names.districts,lore:plan.names.lore,
         water:nearby.filter(c => c.wet).length,caves:nearby.filter(c => c.caverns).length,
         shoreline:nearby.filter(c => c.coast).length,gorges:nearby.filter(c => c.ravines).length,
         roadAxes:nearby.reduce((n,c) => n+c.roads,0),footprints:nearby.reduce((n,c) => n+c.footprints,0),
         sightline:Math.max(0,...nearby.map(c => c.sightline)),
         waiting:existing.map(o => o.kind),factions:this.current()?.civilization?.factions,
-        registry:this.skills.list().map(s => s.generator),lessons:this.advice(),prototype:this.get("prototypeLesson") }),
+        registry:this.skills.list().map(s => s.generator),lessons:this.advice(),prototype:this.get("prototypeLesson"),
+        library:library.slice(0,12).map(({id,name,width,height,length}) => ({id,name,size:[width,height,length]})) }),
       maxOutputTokens:512,timeoutMs:15_000,responseFormat:"json" });
     const next = directive.parse(JSON.parse(response.text));
+    if (next.schematic && !this.library.has(next.schematic) ||
+        next.schematic && this.orders().some(o => o.schematic === next.schematic)) return;
     if (next.tool && this.skills.list().some(s => s.seed && s.generator === next.tool) ||
         this.orders().some(o => o.name === next.name || o.kind === next.kind && o.tool === next.tool)) return;
     this.set("orders",JSON.stringify([...this.orders(),next].slice(-8)));
@@ -501,10 +512,14 @@ For a new civic invention use kind skill plus "tool":"lowercase-slug". Avoid dup
 
   chooseOrder(wet:boolean, caves:boolean,seed:number,coast=false): Commission {
     const candidates = this.orders().filter(o => o.scale < 3 && (o.kind === "riverbank" ? coast : maritime.has(o.kind) === wet) &&
-      (o.kind !== "skill" || this.skills.list().some(s => s.id === `tool-${o.tool}`)));
+      (o.kind !== "skill" || this.skills.list().some(s => s.id === `tool-${o.tool}`)) &&
+      (o.kind !== "schematic" || this.library.has(o.schematic!)));
     const selected = candidates.find(c => caves && (c.kind === "mine" || c.kind === "cavern")) ?? candidates[0];
     if (selected) return this.orderSpec(selected,seed);
     if (coast && seed%3 === 0) return {kind:"riverbank",seed};
+    const crafted = !wet && !caves && seed%4 === 2 ? this.library.pick(seed) : undefined;
+    const source = crafted && this.library.prepare(crafted.id,this.quarter(seed));
+    if (crafted && source) return { kind:"schematic",seed,name:crafted.name,schematic:source };
     const custom = this.skills.list().filter(s => !s.seed).sort((a,b) => (b.averageScore ?? 8)-(a.averageScore ?? 8));
     if (!wet && custom.length && seed%3 === 1) return { kind:"skill",seed,program:this.skills.program(custom[0].id) };
     const kinds = ["farm","airship","mine","balloon","ruin","aircraft","spaceship","forest","cavern","tunnel","mountain","tree","grader"] as const;
