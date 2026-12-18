@@ -193,19 +193,78 @@ export function streetDistances(plan: Pick<TownPlan, "plaza" | "streets">, block
   return dist;
 }
 
-/** Search from the new market back to a completed road. Execute the result in the opposite direction. */
-export function tradeCorridor(previous:TownPlan, next:TownPlan, cells:TownCell[]) {
+/** What the scout measured on one 20x20 cell; only these fields decide how costly a road across it is. */
+export interface CorridorTile { slope: number; wet: number; caverns: number; obstacles: number; ravines: number }
+
+/**
+ * Extra cost of laying one road cell across a surveyed tile, in units of one easy cell. Water and ravines mean a bridge,
+ * slopes mean terracing, caverns mean holes under the road. A tile that was never surveyed costs a little, so the search
+ * prefers ground it knows to ground it has only guessed at.
+ */
+export function corridorPenalty(tile?: CorridorTile) {
+  if (!tile) return 0.5;
+  return (tile.wet > 100 ? 6 : tile.wet > 20 ? 2 : 0) + (tile.ravines > 30 ? 8 : tile.ravines > 0 ? 2 : 0) +
+    Math.min(4, Math.max(0, tile.slope - 0.5) * 3) + (tile.caverns > 0 ? 2 : 0) + (tile.obstacles > 0 ? 1 : 0);
+}
+
+/** Binary min-heap ordered by cost, then insertion order, so equal-cost routes resolve the same way every time. */
+class Frontier {
+  private readonly items: { cost: number; order: number; i: number; j: number }[] = [];
+  private seq = 0;
+  get size() { return this.items.length; }
+  push(cost: number, i: number, j: number) {
+    const items = this.items;
+    items.push({ cost, order: this.seq++, i, j });
+    for (let n = items.length - 1; n > 0;) {
+      const up = (n - 1) >> 1;
+      if (!this.before(n, up)) break;
+      [items[n], items[up]] = [items[up]!, items[n]!];
+      n = up;
+    }
+  }
+  pop() {
+    const items = this.items, top = items[0]!, last = items.pop()!;
+    if (items.length) {
+      items[0] = last;
+      for (let n = 0;;) {
+        let low = n;
+        for (const child of [2 * n + 1, 2 * n + 2]) if (child < items.length && this.before(child, low)) low = child;
+        if (low === n) break;
+        [items[n], items[low]] = [items[low]!, items[n]!];
+        n = low;
+      }
+    }
+    return top;
+  }
+  private before(a: number, b: number) {
+    const x = this.items[a]!, y = this.items[b]!;
+    return x.cost < y.cost || x.cost === y.cost && x.order < y.order;
+  }
+}
+
+/**
+ * Search from the new market back to a completed road. Execute the result in the opposite direction.
+ * Without `tiles` every cell costs the same and the shortest road wins; with them the cheapest road wins, so a route goes
+ * around a lake or a ravine whenever the detour is cheaper than the bridge.
+ */
+export function tradeCorridor(previous:TownPlan, next:TownPlan, cells:TownCell[], tiles?:ReadonlyMap<string,CorridorTile>) {
   const old = new Set(previous.streets.filter(s => s.kind !== "park").map(s => key(s.i,s.j)));
   const goals = new Set(cells.filter(c => c.state === "built" && old.has(key(c.i,c.j)) &&
     ["plaza","street","bridge","road"].includes(c.kind)).map(c => key(c.i,c.j)));
   if (!goals.size) return;
   const blocked = new Set(cells.map(c => key(c.i,c.j)));
   const streets = new Map(next.streets.map(s => [key(s.i,s.j),s]));
-  const queue = [next.plaza];
-  const parent = new Map<string,string | null>([[key(...next.plaza),null]]);
+  const frontier = new Frontier();
+  const start = key(...next.plaza);
+  const parent = new Map<string,string | null>([[start,null]]);
+  const best = new Map<string,number>([[start,0]]);
+  const settled = new Set<string>();
+  frontier.push(0,...next.plaza);
   const radius = cheb(next.plaza, ...previous.plaza) + previous.radius + 2;
-  for (let n=0; n<queue.length; n++) {
-    const [i,j] = queue[n], here = key(i,j);
+  while (frontier.size) {
+    const { cost, i, j } = frontier.pop(), here = key(i,j);
+    if (settled.has(here)) continue;
+    settled.add(here);
     if (goals.has(here)) {
       const street = Math.max(...next.streets.map(s => s.street))+1;
       const link:TownStreet[] = [];
@@ -220,10 +279,13 @@ export function tradeCorridor(previous:TownPlan, next:TownPlan, cells:TownCell[]
     }
     for (const side of SIDES) {
       const [dx,dz] = SIDE_STEP[side], x = i+dx,z = j+dz,k = key(x,z);
-      if (parent.has(k) || cheb(next.plaza,x,z) > radius || streets.get(k)?.kind === "park" ||
+      if (settled.has(k) || cheb(next.plaza,x,z) > radius || streets.get(k)?.kind === "park" ||
           blocked.has(k) && !goals.has(k)) continue;
+      const total = cost + 1 + (tiles ? corridorPenalty(tiles.get(k)) : 0);
+      if (total >= (best.get(k) ?? Infinity)) continue;
+      best.set(k,total);
       parent.set(k,here);
-      queue.push([x,z]);
+      frontier.push(total,x,z);
     }
   }
 }

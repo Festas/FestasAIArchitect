@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { exportSchematic, generateSeed, importSchematic } from "@festas/voxel-forge";
+import { exportLitematic, exportSchematic, generateSeed, importSchematic } from "@festas/voxel-forge";
 import { BotDatabase } from "./database.js";
 import { SchematicLibrary } from "./schematic-library.js";
 import { WorldDirector } from "./world-director.js";
@@ -56,4 +56,18 @@ test("the director commissions a library build when no order waits, and ignores 
   assert.equal(withBooks.chooseOrder(false, true, 2).kind !== "schematic", true, "caves ask for mines");
   const bare = new WorldDirector(db, "town:b:");
   assert.notEqual(bare.chooseOrder(false, false, 2).kind, "schematic");
+});
+
+test("Litematica files are offered like Sponge files, and are re-read every time they are used", t => {
+  const directory = mkdtempSync(join(tmpdir(), "litematics-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, "Marktstand.litematic"), exportLitematic(generateSeed({ id: "m", kind: "shop" }).blocks, { name: "Marktstand" }));
+  writeFileSync(join(directory, "Kathedrale.LITEMATIC"), exportLitematic(generateSeed({ id: "c", kind: "church" }).blocks, { name: "Zu gross" }));
+  writeFileSync(join(directory, "kaputt.litematic"), Buffer.from("not a litematic"));
+  const books = new SchematicLibrary(directory);
+  assert.deepEqual(books.list().map(entry => `${entry.id}:${entry.name}`), ["marktstand:Marktstand"]);
+  const source = books.prepare("marktstand", 2)!;
+  assert.ok(importSchematic(Buffer.from(source.data, "base64"), { rotation: 2 }).plan.blocks.length > 100);
+  writeFileSync(join(directory, "Marktstand.litematic"), "damaged since the last scan");
+  assert.equal(books.prepare("marktstand", 0), undefined);
 });

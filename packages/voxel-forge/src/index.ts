@@ -29,3 +29,4 @@ export {
   type SchematicInfo,
   type SchematicLimits
 } from "./sponge.js";
+export { exportLitematic } from "./litematic.js";

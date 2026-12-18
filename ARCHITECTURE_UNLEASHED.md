@@ -18,7 +18,7 @@ Die Trennlinie verläuft **nicht** zwischen TypeScript und Java:
 | `packages/bot-client` | Node.js 22, Mineflayer, Chat, Budget-Gateway, `SettlementLoop`, Studio, SQLite, physische Ausführung |
 | `packages/city-planner`, `packages/verifier` | Stadtplan, Expertenrezepte, DesignScript, Zustandsregistry, Kollision, Wegsuche, PNG-Renderer; außerdem isolierte Blueprint- und Testjob-APIs |
 | `packages/voxel-forge`, `packages/world-brain` | Parametrische Geometrie, Skill-Interpreter, Prüfung, räumliche Analyse, Archive, Ziele, Lern- und Quotenstand |
-| `plugins/paper-ai-bridge` im AI-Repo | Java 25, Gradle, `FestasAIBridge` 0.4.0 für Paper 26.2. Lebende Welt, Claims, Besitz, Hauptthread-Mutationen, Journal und BlueMap-Atlas |
+| `plugins/paper-ai-bridge` im AI-Repo | Java 25, Gradle, `FestasAIBridge` 0.5.0 für Paper 26.2. Lebende Welt, Claims, Besitz, Hauptthread-Mutationen, Journal, BlueMap-Atlas und Spur des Architekten |
 | `FestasMinecraftServer` | Velocity, ViaVersion/ViaBackwards, Survival und natürliche Weltpersistenz, `survival/plugins/FestasAIBridge/config.yml`, Redis-ACLs, JAR-Staging, Neustart und Diagnose. Keine zweite Java-Quelle |
 
 ```text
@@ -372,9 +372,13 @@ Unklare Providerantworten behalten ihre Reservierung. Details:
 
 Der Architekt veröffentlicht sein Weltgedächtnis als Marker-Sets auf der öffentlichen BlueMap
 (`atlas.publish` über dieselbe Redis-Bridge, kein neuer Port, keine Blockänderung). Importierte Sponge-
-Schematics (`packages/voxel-forge/src/sponge.ts`, `SchematicLibrary`) sind eine weitere Art von
-Bauaufträgen (`kind: schematic`); die Bibliothek wird leer ausgeliefert. Begründung, Gegenprüfung und
-Roadmap: [`docs/ECOSYSTEM_EVALUATION.md`](docs/ECOSYSTEM_EVALUATION.md).
+Schematics (Sponge `.schem` und Litematica `.litematic`: `packages/voxel-forge/src/{sponge,litematic,nbt}.ts`,
+`SchematicLibrary`) sind eine weitere Art von Bauaufträgen (`kind: schematic`); die Bibliothek wird leer
+ausgeliefert. Die Bildkritik arbeitet mit einer festen Rubrik und einer Fehlerliste, deren Note der Code berechnet
+(`packages/bot-client/src/critique.ts`), gegengeprüft durch einen OkLab-Palettenbericht
+(`packages/verifier/src/palette.ts`). Handelsstraßen zwischen Siedlungen folgen Geländekosten aus der Vermessung
+(`tradeCorridor`, Dijkstra). Begründung, Gegenprüfung und Roadmap:
+[`docs/ECOSYSTEM_EVALUATION.md`](docs/ECOSYSTEM_EVALUATION.md).
 
 ## IPC, Ausführung und Abnahme
 

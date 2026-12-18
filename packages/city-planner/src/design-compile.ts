@@ -1,5 +1,6 @@
 import type { Position } from "@festas/shared";
 import { validateState } from "./block-states.js";
+import { didYouMean } from "./suggest.js";
 import { plantTree, type TreeKind } from "./garden.js";
 import { Furnisher, furnish, ladderShaft, quads, runner, wallBanners, type RoomKind, type Wood } from "./interior.js";
 import { cw, DIRS, finalize, Grid, hash, noise2, pruneFloating, STEP, type Dir, type Props, type VoxelBlock } from "./voxel-kit.js";
@@ -24,7 +25,8 @@ export interface DesignPlan {
   gate: Position;
   sign: { target: Position; feet: Position };
   variant: string;
-  report: { dropped: number; warnings: string[] };
+  /** `repairs` name the exact correction for each rejected motif block, ready to be told to the next draft. */
+  report: { dropped: number; warnings: string[]; repairs: string[] };
   /** Compiler statistics for the digest (not part of the build). */
   stats: DesignStats;
 }
@@ -135,6 +137,7 @@ export class Ctx {
   readonly W: number; readonly D: number; readonly maxY: number;
   readonly vols: Vol[] = [];
   readonly warnings: string[] = [];
+  readonly repairs: string[] = [];
   dropped = 0;
   readonly windows: Opening[] = [];
   readonly doors: { v: Vol; x: number; z: number; d: Dir; y: number; width: number }[] = [];
@@ -158,6 +161,7 @@ export class Ctx {
     this.maxY = F.height - 1;
   }
   warn(m: string) { if (this.warnings.length < 40) this.warnings.push(m.slice(0, 120)); }
+  repair(m: string) { if (this.repairs.length < 6 && !this.repairs.includes(m)) this.repairs.push(m.slice(0, 160)); }
   rnd(...v: number[]) { return hash(this.seed, ...v); }
   inSite(x: number, z: number) { return x >= 0 && x < this.W && z >= 0 && z < this.D; }
   ok(x: number, y: number, z: number) { return this.inSite(x, z) && y >= 0 && y <= this.maxY; }
@@ -991,8 +995,13 @@ const along = (a: Anchor, i: number, out = 0): [number, number] => {
 
 /** Motif blocks: "$token" palette references or explicit ids, validated; invalid ones are dropped and reported. */
 export function motifBlock(c: Ctx, spec: string, turns: number): [string, Props] | undefined {
+  const result = motifResolve(motifTokens(c), spec, turns);
+  return "block" in result ? result.block : undefined;
+}
+
+function motifTokens(c: Ctx): Record<string, string> {
   const P = c.pal, F = P.frame;
-  const tokens: Record<string, string> = {
+  return {
     wall: P.wall, accent: P.accent.full, accent_stairs: P.accent.stairs, accent_slab: P.accent.slab, accent_wall: P.accent.wall,
     base: P.base.full, base_stairs: P.base.stairs, base_slab: P.base.slab, base_wall: P.base.wall, frame: F.log, log: F.log,
     stripped: F.stripped, planks: F.planks, frame_stairs: F.stairs, frame_slab: F.slab, fence: F.fence, gate: F.gate,
@@ -1000,15 +1009,32 @@ export function motifBlock(c: Ctx, spec: string, turns: number): [string, Props]
     trim_stairs: P.trim.stairs, trim_slab: P.trim.slab, window: P.window, stained: P.stained, detail: P.detail, path: P.path,
     floor: P.floor, light: P.light, banner: `${P.banner}_wall_banner`, flag: `${P.banner}_banner`
   };
-  const m = /^(\$?[a-z0-9_:]+)(?:\[([a-z0-9_=,]*)\])?$/.exec(spec);
-  if (!m) return undefined;
+}
+
+const MOTIF_SPEC = /^(\$?[a-z0-9_:]+)(?:\[([a-z0-9_=,]*)\])?$/;
+const stateText = (name: string, props: Props) =>
+  `minecraft:${name}${Object.keys(props).length ? `[${Object.entries(props).map(([k, v]) => `${k}=${v}`).join(",")}]` : ""}`;
+
+type MotifResult = { block: [string, Props] } | { why: string; near?: string[] };
+
+/** One parser for both jobs: the block to place, or the reason it was refused and the closest allowed spelling. */
+function motifResolve(tokens: Record<string, string>, spec: string, turns: number): MotifResult {
+  const m = MOTIF_SPEC.exec(spec);
+  if (!m) return { why: "is not name[prop=value] syntax" };
   let name = m[1].replace(/^minecraft:/, "");
-  if (name.startsWith("$")) { const t = tokens[name.slice(1)]; if (!t) return undefined; name = t; }
-  if (!MATERIAL_SET.has(name)) return undefined;
+  const viaToken = name.startsWith("$");
+  if (viaToken) {
+    const t = tokens[name.slice(1)];
+    if (!t) return { why: "has no such palette token", near: didYouMean(name.slice(1), Object.keys(tokens)).map(n => `$${n}`) };
+    name = t;
+  }
+  if (!MATERIAL_SET.has(name)) {
+    return viaToken ? { why: `resolves to ${name}, which is not an allowed block` } : { why: "is not an allowed block", near: didYouMean(name, MATERIAL_SET, 2) };
+  }
   const props: Props = {};
   for (const pair of (m[2] ?? "").split(",").filter(Boolean)) {
     const [k, val] = pair.split("=");
-    if (!k || val === undefined) return undefined;
+    if (!k || val === undefined) return { why: "has a property without a value" };
     props[k] = val;
   }
   if (props.facing && (DIRS as readonly string[]).includes(props.facing)) props.facing = cw(props.facing as Dir, turns);
@@ -1019,9 +1045,18 @@ export function motifBlock(c: Ctx, spec: string, turns: number): [string, Props]
   if (/(_fence|_wall|_pane|iron_bars)$/.test(name)) for (const d of DIRS) delete props[d];
   if (/_wall$/.test(name)) delete props.up;
   if (name.endsWith("_fence") || name.endsWith("_pane") || name === "iron_bars") delete props.waterlogged;
-  try { validateState(`minecraft:${name}${Object.keys(props).length ? `[${Object.entries(props).map(([k, v]) => `${k}=${v}`).join(",")}]` : ""}`); }
-  catch { return undefined; }
-  return [name, props];
+  try { validateState(stateText(name, props)); }
+  catch (error) { return { why: `has invalid properties (${(error instanceof Error ? error.message : "rejected").slice(0, 80)})` }; }
+  return { block: [name, props] };
+}
+
+/** Says why a rejected motif block was refused and what to write instead. */
+export function motifRepair(c: Ctx, motif: string, spec: string): string {
+  const result = motifResolve(motifTokens(c), spec, 0);
+  const head = `motif ${motif}: "${spec.slice(0, 48)}"`;
+  if ("block" in result) return `${head} was rejected`;
+  if (result.near?.length) return `${head} ${result.why}; did you mean ${result.near.map(n => `"${n}"`).join(" or ")}?`;
+  return `${head} ${result.why}${result.why === "has no such palette token" ? `; valid: ${Object.keys(motifTokens(c)).slice(0, 12).join(", ")}` : ""}`;
 }
 
 function placeMotif(c: Ctx, f: DesignFeature) {
@@ -1034,8 +1069,13 @@ function placeMotif(c: Ctx, f: DesignFeature) {
   const [sx] = motif.size;
   const n = f.count ?? 1, spacing = f.spacing ?? sx + 1;
   const parsed = motif.blocks.map(([dx, dy, dz, s]) => ({ dx, dy, dz, b: motifBlock(c, s, turns) }));
-  const bad = parsed.filter(p => !p.b).length;
-  if (bad) { c.dropped += bad * n; c.warn(`motif ${motif.name}: ${bad} invalid block(s) dropped`); }
+  const rejected = motif.blocks.filter((_, i) => !parsed[i]!.b);
+  const bad = rejected.length;
+  if (bad) {
+    c.dropped += bad * n;
+    c.warn(`motif ${motif.name}: ${bad} invalid block(s) dropped`);
+    for (const [, , , spec] of rejected) c.repair(motifRepair(c, motif.name, spec));
+  }
   c.g.group = "details";
   for (let i = 0; i < n; i++) {
     const shift = Math.round((i - (n - 1) / 2) * spacing) - (sx >> 1);
@@ -1784,7 +1824,7 @@ export function compileDesign(script: DesignScript, rotation: Rotation = 0): Des
   return {
     recipe: script, rotation, width: fin.width, depth: fin.depth, height: fin.height, blocks: fin.blocks, phases, stances,
     gate: [gx, 0, gz], sign: { target: [tx, 1, tz], feet: [fx, 1, fz] }, variant,
-    report: { dropped: c.dropped, warnings: c.warnings },
+    report: { dropped: c.dropped, warnings: c.warnings, repairs: c.repairs },
     stats: {
       volumes: c.vols.map(v => ({ id: v.id, shape: v.shape, w: v.x1 - v.x0 + 1, d: v.z1 - v.z0 + 1, floors: v.floors, base: v.base, top: v.top,
         roof: v.roofType, ridge: v.E })),

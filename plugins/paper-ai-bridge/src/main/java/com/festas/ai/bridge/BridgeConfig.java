@@ -44,7 +44,8 @@ record BridgeConfig(
         boolean livingDetails,
         int buildReach,
         BridgeZone architectZone,
-        boolean atlasEnabled
+        boolean atlasEnabled,
+        boolean atlasTrail
 ) {
     static BridgeConfig load(FileConfiguration config) {
         String configuredClaimBotId = config.getString("claimProtection.bot-uuid", "");
@@ -110,7 +111,8 @@ record BridgeConfig(
                         config.getInt("architect.zone.minZ", config.getInt("settlementBounds.minZ", 1)),
                         config.getInt("architect.zone.maxZ", config.getInt("settlementBounds.maxZ", 0))
                 ),
-                config.getBoolean("atlas.enabled", false)
+                config.getBoolean("atlas.enabled", false),
+                config.getBoolean("atlas.trail", false)
         );
         result.validate();
         return result;

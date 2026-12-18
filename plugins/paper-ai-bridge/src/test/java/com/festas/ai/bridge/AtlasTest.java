@@ -44,6 +44,9 @@ public final class AtlasTest {
         emitsMarkersBlueMapReads();
         storeSurvivesCrashesAndCorruption();
         viewMirrorsOntoEveryMapAndReappliesOnReload();
+        trackerFollowsOneWalkerAndForgetsTeleports();
+        trailDocumentFollowsTheContract();
+        viewDrawsTheTrailOutsideTheAtlasPrefix();
         System.out.println("AtlasTest passed");
     }
 
@@ -242,6 +245,93 @@ public final class AtlasTest {
         check(wrongWorld.apply(document).maps() == 0 && other.markerSets.isEmpty(), "an unknown world shows nothing");
         wrongWorld.close();
         fourth.unregister();
+    }
+
+    private static void trackerFollowsOneWalkerAndForgetsTeleports() {
+        TrailTracker tracker = new TrailTracker();
+        check(!tracker.record(null, 0, 64, 0) && !tracker.record("world", Double.NaN, 64, 0)
+                && !tracker.record("world", 0, Double.POSITIVE_INFINITY, 0), "nothing unusable is recorded");
+        check(tracker.record("world", 0, 64, 0) && tracker.snapshot().size() == 1, "the first point starts the trail");
+        check(!tracker.record("world", 0.5, 64, 0.5) && tracker.snapshot().size() == 1, "standing still adds nothing");
+        check(tracker.record("world", 3, 64, 0) && tracker.snapshot().size() == 2, "a real step is added");
+        tracker.snapshot().get(0)[0] = 999;
+        check(tracker.snapshot().get(0)[0] == 0, "a snapshot is a copy");
+        check(tracker.record("world", 3 + TrailTracker.MAX_JUMP + 1, 64, 0) && tracker.snapshot().size() == 1,
+                "a teleport starts a new trail instead of drawing a road across the map");
+        check(tracker.record("elsewhere", 0, 64, 0) && tracker.snapshot().size() == 1 && tracker.world().equals("elsewhere"),
+                "another world starts a new trail");
+        TrailTracker long_ = new TrailTracker();
+        for (int step = 0; step < 400; step++) long_.record("world", step * 2.0, 64, 0);
+        List<double[]> kept = long_.snapshot();
+        check(kept.size() == TrailTracker.MAX_POINTS && kept.get(kept.size() - 1)[0] == 798 && kept.get(0)[0] == 798 - 2.0 * (TrailTracker.MAX_POINTS - 1),
+                "the ring keeps the newest points and drops the oldest");
+        long_.clear();
+        check(long_.snapshot().isEmpty() && long_.world() == null, "clear forgets everything");
+    }
+
+    private static void trailDocumentFollowsTheContract() throws Exception {
+        check(TrailDocument.of("world", List.of(new double[] {0, 64, 0})) == null, "one point is no line");
+        List<double[]> path = new java.util.ArrayList<>();
+        for (int n = 0; n < TrailTracker.MAX_POINTS; n++) path.add(new double[] {n * 2.5, 64 + (n % 5), -n * 1.7});
+        for (List<double[]> sample : List.of(path.subList(0, 2), path.subList(0, 64), path.subList(0, 65), path)) {
+            JsonObject document = TrailDocument.of("world", sample);
+            AtlasDocument.Parsed parsed = AtlasDocument.validate(document, false);
+            check(parsed.sets() == 1 && parsed.markers() == 1, "the trail is one set with one line: " + sample.size());
+            JsonArray points = document.getAsJsonArray("sets").get(0).getAsJsonObject().getAsJsonArray("markers").get(0)
+                    .getAsJsonObject().getAsJsonArray("points");
+            check(points.size() >= 2 && points.size() <= TrailDocument.MAX_VERTICES, "at most 64 vertices: " + points.size());
+            check(points.get(0).getAsJsonArray().get(0).getAsInt() == (int) Math.floor(sample.get(0)[0])
+                    && points.get(points.size() - 1).getAsJsonArray().get(2).getAsInt() == (int) Math.floor(sample.get(sample.size() - 1)[2]),
+                    "the line starts and ends where the walk did");
+        }
+        String text = TrailDocument.of("world", path).toString().toLowerCase();
+        check(!text.contains("uuid") && !text.contains("player"), "no identifier of a person is in the document");
+        Map<String, JsonObject> sets = AtlasDocument.markerSets(TrailDocument.of("world", path), icon -> null);
+        LineMarker line = (LineMarker) MarkerGson.INSTANCE.fromJson(sets.get(TrailDocument.SET), MarkerSet.class).get("architekt");
+        check(line.getLine().getPointCount() <= 64 && line.getLineWidth() == 3, "BlueMap reads the trail as a line");
+    }
+
+    private static void viewDrawsTheTrailOutsideTheAtlasPrefix() throws Exception {
+        Logger logger = Logger.getLogger("trail-test");
+        BlueMapAtlasView view = new BlueMapAtlasView(logger, name -> name.equals("world") ? "bukkit-world" : null);
+        List<double[]> path = List.of(new double[] {0, 64, 0}, new double[] {5, 64, 3}, new double[] {9, 65, 8});
+        AtlasView.Applied absent = view.trail(TrailDocument.of("world", path));
+        check(!absent.active() && absent.maps() == 0, "without BlueMap the trail is only remembered");
+
+        FakeMap surface = new FakeMap("world");
+        FakeMap architect = new FakeMap("architect");
+        surface.markerSets.put("fremd", new MarkerSet("Eines anderen Plugins"));
+        FakeApi api = new FakeApi(new FakeWorld(List.of(surface, architect)));
+        check(api.register(), "BlueMap enables");
+        for (FakeMap map : List.of(surface, architect)) {
+            check(map.markerSets.containsKey("festas-trail"), "the trail reaches every map when BlueMap enables");
+        }
+        check(((LineMarker) surface.markerSets.get("festas-trail").get("architekt")).getLine().getPointCount() == 3, "with its points");
+
+        JsonObject document = request();
+        for (String key : List.of("requestId", "deadline", "operation")) document.remove(key);
+        check(view.apply(document).maps() == 2, "the atlas is applied");
+        check(surface.markerSets.containsKey("festas-trail") && surface.markerSets.containsKey("festas-atlas-regions"),
+                "publishing an atlas never removes the trail");
+        check(view.trail(TrailDocument.of("world", path.subList(0, 2))).maps() == 2
+                && ((LineMarker) surface.markerSets.get("festas-trail").get("architekt")).getLine().getPointCount() == 2,
+                "a newer trail replaces the older one");
+        check(view.trail(null).maps() == 2 && !surface.markerSets.containsKey("festas-trail")
+                && !architect.markerSets.containsKey("festas-trail") && surface.markerSets.containsKey("fremd"),
+                "removing the trail leaves other sets alone");
+
+        view.trail(TrailDocument.of("world", path));
+        api.unregister();
+        FakeMap reloaded = new FakeMap("world");
+        FakeApi second = new FakeApi(new FakeWorld(List.of(reloaded)));
+        check(second.register() && reloaded.markerSets.containsKey("festas-trail"), "a reload brings the trail back");
+        view.close();
+        second.unregister();
+        FakeMap ignored = new FakeMap("world");
+        FakeApi third = new FakeApi(new FakeWorld(List.of(ignored)));
+        third.register();
+        check(ignored.markerSets.isEmpty(), "a closed view no longer listens");
+        third.unregister();
     }
 
     private static JsonObject request() {

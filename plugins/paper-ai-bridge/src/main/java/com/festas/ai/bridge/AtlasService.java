@@ -1,8 +1,11 @@
 package com.festas.ai.bridge;
 
 import com.google.gson.JsonObject;
+import org.bukkit.Location;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
 
 import java.io.IOException;
 import java.util.function.Function;
@@ -18,6 +21,8 @@ final class AtlasService {
     private final BridgeConfig config;
     private final AtlasStore store;
     private AtlasView view;
+    private final TrailTracker trail = new TrailTracker();
+    private BukkitTask sampler;
 
     AtlasService(JavaPlugin plugin, BridgeConfig config) {
         this.plugin = plugin;
@@ -37,10 +42,32 @@ final class AtlasService {
             }
         });
         plugin.getLogger().info("Architect atlas enabled; BlueMap " + (view == null ? "not found." : "found."));
+        startTrail();
     }
 
     void stop() {
+        if (sampler != null) sampler.cancel();
         if (view != null) view.close();
+    }
+
+    /** Only the configured architect account is ever read, once every five seconds, and only its position. */
+    private void startTrail() {
+        if (!config.atlasTrail() || view == null || config.claimBotId() == null) return;
+        sampler = plugin.getServer().getScheduler().runTaskTimer(plugin, this::sampleTrail, 200L, 100L);
+        plugin.getLogger().info("Architect trail enabled for the configured architect account only.");
+    }
+
+    private void sampleTrail() {
+        Player architect = plugin.getServer().getPlayer(config.claimBotId());
+        if (architect == null || !architect.isOnline()) return;
+        Location at = architect.getLocation();
+        if (at.getWorld() == null || !config.world().equals(at.getWorld().getName())) return;
+        if (!trail.record(at.getWorld().getName(), at.getX(), at.getY(), at.getZ())) return;
+        try {
+            view.trail(TrailDocument.of(trail.world(), trail.snapshot()));
+        } catch (RuntimeException | LinkageError exception) {
+            plugin.getLogger().log(Level.WARNING, "The architect trail could not be shown on BlueMap.", exception);
+        }
     }
 
     /** Throws an {@link AtlasException} whose code the atlas result schema accepts. */

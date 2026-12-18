@@ -21,11 +21,11 @@ export interface SchematicSource {
 const MAX_FILES = 64;
 const MAX_HEIGHT = 96;
 const RESCAN_MS = 300_000;
-const slug = (file: string) => file.replace(/\.schem$/i, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+const slug = (file: string) => file.replace(/\.(schem|litematic)$/i, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
 
 /**
- * Human-made builds the operator drops into `<data>/schematics/*.schem` (Sponge v1-v3, e.g. WorldEdit or
- * Litematica exports). Only files that parse, keep at least one placeable block and fit a single parcel are offered.
+ * Human-made builds the operator drops into `<data>/schematics/` as `*.schem` (Sponge v1-v3, e.g. WorldEdit) or
+ * `*.litematic` (Litematica v5-v7, every region). Only files that parse, keep at least one placeable block and fit a single parcel are offered.
  * The library ships empty.
  */
 export class SchematicLibrary {
@@ -69,7 +69,7 @@ export class SchematicLibrary {
     this.entries = new Map();
     let files: string[];
     try {
-      files = readdirSync(directory).filter(file => /^[A-Za-z0-9][A-Za-z0-9 _.()-]{0,100}\.schem$/.test(file)).sort().slice(0, MAX_FILES);
+      files = readdirSync(directory).filter(file => /^[A-Za-z0-9][A-Za-z0-9 _.()-]{0,100}\.(schem|litematic)$/i.test(file)).sort().slice(0, MAX_FILES);
     } catch {
       return;
     }
@@ -82,7 +82,7 @@ export class SchematicLibrary {
         const { info, plan } = importSchematic(readFileSync(join(directory, file)), { id });
         const { x, y, z } = plan.dimensions;
         if (x > CELL_SIZE || z > CELL_SIZE || y > MAX_HEIGHT) continue;
-        const name = (info.name ?? file.replace(/\.schem$/i, "")).normalize("NFC").replace(/[^\p{L}\p{N} .'-]/gu, " ")
+        const name = (info.name ?? file.replace(/\.(schem|litematic)$/i, "")).normalize("NFC").replace(/[^\p{L}\p{N} .'-]/gu, " ")
           .replace(/\s+/g, " ").trim().slice(0, 40) || id;
         this.entries.set(id, { id, name, width: x, height: y, length: z, file });
       } catch (error) {
