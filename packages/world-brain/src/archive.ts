@@ -13,7 +13,7 @@ const header = z.strictObject({
 });
 export type ConstructHeader = z.infer<typeof header>;
 export type ConstructRecord = ConstructHeader & { mask: PhysicalProject["blocks"] };
-export type ConstructFootprint = ConstructHeader & { footprint: Footprint };
+export type ConstructFootprint = ConstructHeader & { footprint: Footprint; title?: string; story?: string };
 const footprintV1 = z.strictObject({
   x0: z.int(), x1: z.int(), y0: z.int(), y1: z.int(), z0: z.int(), z1: z.int(), blocks: z.int().nonnegative(),
   hull: z.array(z.tuple([z.number(),z.number()])).min(3).max(MAX_HULL),

@@ -134,6 +134,12 @@ Verbindungen, Erneuerung oder Beurteilung. Eine 3×3-Expedition nutzt 18 einzeln
 Terrain-/Volumenabfragen. Das 30-s-Ausführungsrecht kann bei Fortschritt innerhalb
 eines 120-s-Fensters erneuert werden. Nach Verlust ist zuerst der Istzustand maßgeblich.
 
+`ARCHITECT_GIGA=true` (benötigt Frontier und Bridge-Bau, ohne `AI_SETTLEMENT_BOUNDS`) schaltet Gigabuilds ein: Nach
+mindestens sechs gewöhnlichen Bauten und drei Stunden Pause sucht der Bot 380–900 Blöcke von der Heimat entfernt einen
+Platz, entwirft dort einen Gesamtplan, überarbeitet ihn und baut ihn in 40 × 40-Paketen samt Fernweg. Solange ein Projekt
+läuft, baut er keine gewöhnlichen Häuser. Voraussetzung ist eine Bridge mit der erweiterten Materialliste. Details:
+[`GIGABUILD.md`](GIGABUILD.md).
+
 `ARCHITECT_BRIDGE_BUILD` setzt über Paper, auch wenn nicht genug Baumaterial im
 Inventar liegt. Vorhandene Gegenstände können abgezogen werden. Im alternativen
 physischen Survival-Pfad beschafft `AUTONOMOUS_SURVIVAL` Material aus Forst und

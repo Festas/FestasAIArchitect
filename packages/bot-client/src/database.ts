@@ -63,6 +63,17 @@ function toArchitectCell(row: RawArchitectCell): ArchitectCellRow {
 export type ExecutorOperationState = "pending" | "intent" | "confirmed" | "conflict";
 const MAX_EXECUTOR_LEASE_TTL_MS = 30_000;
 
+export interface GigaRow {
+  id: string; scope: string; status: string; name: string; meta: string; plan: string; terrain: string; raster: string;
+  createdAt: number; updatedAt: number;
+}
+interface RawGiga {
+  id: string; scope: string; status: string; name: string; meta: string; plan: string; terrain: string; raster: string;
+  created_at: number; updated_at: number;
+}
+const toGiga = (r: RawGiga): GigaRow => ({ id: r.id, scope: r.scope, status: r.status, name: r.name, meta: r.meta, plan: r.plan,
+  terrain: r.terrain, raster: r.raster, createdAt: r.created_at, updatedAt: r.updated_at });
+
 export class BotDatabase {
   private readonly db: DatabaseSync;
   readonly world: WorldArchive;
@@ -157,6 +168,19 @@ export class BotDatabase {
         fencing_token INTEGER NOT NULL,
         expires_at_ms INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS giga_projects (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        status TEXT NOT NULL,
+        name TEXT NOT NULL,
+        meta TEXT NOT NULL,
+        plan TEXT NOT NULL DEFAULT '',
+        terrain TEXT NOT NULL DEFAULT '',
+        raster TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS giga_projects_scope ON giga_projects (scope, status);
     `);
     this.copyLegacyMemories();
     this.world = new WorldArchive(this.db);
@@ -524,6 +548,38 @@ export class BotDatabase {
 
   evolution(scope: string): Evolution {
     return new Evolution(this.db, scope);
+  }
+
+  /** Gigabuild projects: compact metadata plus the heavy blobs (plan, terrain, graded raster) that exceed the meta limit. */
+  putGiga(row: GigaRow): void {
+    this.db.prepare(`INSERT INTO giga_projects (id, scope, status, name, meta, plan, terrain, raster, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET status = excluded.status, name = excluded.name, meta = excluded.meta, plan = excluded.plan,
+        terrain = excluded.terrain, raster = excluded.raster, updated_at = excluded.updated_at`)
+      .run(row.id, row.scope, row.status, row.name, row.meta, row.plan, row.terrain, row.raster, row.createdAt, row.updatedAt);
+  }
+
+  /** Light update that leaves the blobs alone. */
+  setGigaMeta(id: string, status: string, meta: string, now: number): void {
+    this.db.prepare("UPDATE giga_projects SET status = ?, meta = ?, updated_at = ? WHERE id = ?").run(status, meta, now, id);
+  }
+
+  getGiga(id: string): GigaRow | undefined {
+    const row = this.db.prepare("SELECT * FROM giga_projects WHERE id = ?").get(id) as RawGiga | undefined;
+    return row && toGiga(row);
+  }
+
+  /** The project being worked on (at most one is active per scope), oldest first. */
+  activeGiga(scope: string): GigaRow | undefined {
+    const row = this.db.prepare(`SELECT * FROM giga_projects WHERE scope = ? AND status IN ('scouting','planning','building')
+      ORDER BY created_at LIMIT 1`).get(scope) as RawGiga | undefined;
+    return row && toGiga(row);
+  }
+
+  listGiga(scope: string): Pick<GigaRow, "id" | "status" | "name" | "meta" | "createdAt" | "updatedAt">[] {
+    return (this.db.prepare("SELECT id, status, name, meta, created_at, updated_at FROM giga_projects WHERE scope = ? ORDER BY created_at")
+      .all(scope) as unknown as Pick<RawGiga, "id" | "status" | "name" | "meta" | "created_at" | "updated_at">[]).map(r => ({
+      id: r.id, status: r.status, name: r.name, meta: r.meta, createdAt: r.created_at, updatedAt: r.updated_at }));
   }
 
   settlementWork(scope: string): string | undefined {

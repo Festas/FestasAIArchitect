@@ -5,7 +5,7 @@ import { paletteReport, renderIso, type PaletteReport } from "@festas/verifier";
 import { inspectVoxelPlan, SEED_ARCHETYPES, SKILL_LANGUAGE, SkillProgramSchema } from "@festas/voxel-forge";
 import {
   ArchitectChronicle, AutonomousWorldOrchestrator, buildAtlas, CivilizationSchema, MetaLearningMemory, PersistentWorldGraph, ProceduralSkillRegistry,
-  QuotaDeferredError, type ChronicleEntry, type ConstructHeader, type ConstructRecord, type WorldBrainStore
+  QuotaDeferredError, type ChronicleEntry, type ConstructFootprint, type ConstructHeader, type ConstructRecord, type WorldBrainStore
 } from "@festas/world-brain";
 import type { TownPlan } from "@festas/city-planner";
 import { z } from "zod";
@@ -41,6 +41,8 @@ const policy = z.strictObject({
 interface DecisionInput {
   infrastructure:boolean; available:boolean; grand:boolean; weak:boolean; rebuild:boolean;
   survey:boolean; review:boolean; lore:boolean; works:number;
+  /** A gigabuild is ready for work (scouting, planning, building) or ready to be founded. */
+  giga?:boolean; gigaActive?:boolean;
 }
 interface Completion {
   id:string; kind:string; region:string; i:number; j:number; baseY:number;
@@ -105,8 +107,8 @@ export class WorldDirector {
   }
 
   /** The public map, derived only from memory the bot already holds; no world read and no model call. */
-  atlas(world:string, settlement:string) {
-    return buildAtlas({ world,settlement,constructs:this.db.world.footprints(this.key),regions:this.graph.regions(),
+  atlas(world:string, settlement:string, extra:ConstructFootprint[] = []) {
+    return buildAtlas({ world,settlement,constructs:[...extra,...this.db.world.footprints(this.key)],regions:this.graph.regions(),
       chronicle:this.chronicle.entries() });
   }
 
@@ -151,6 +153,7 @@ export class WorldDirector {
 
   decide(s:DecisionInput) {
     const selected = this.goals.decide([
+      { goal:"gigabuild",ready:Boolean(s.giga),urgency:s.gigaActive ? 1 : .93,impact:1,novelty:1,cost:s.gigaActive ? .1 : .15 },
       { goal:"renewal",ready:s.weak && !s.rebuild,urgency:1,impact:1,novelty:.99,cost:.2 },
       { goal:"critique",ready:s.review && !s.rebuild,urgency:1,impact:.95,novelty:.85,cost:.25 },
       { goal:"survey",ready:s.survey && !s.rebuild,urgency:.81,impact:.86,novelty:1,cost:.1 },
@@ -161,7 +164,7 @@ export class WorldDirector {
         impact:s.grand ? .97 : .84,novelty:s.grand || s.works > 0 && s.works%3 !== 1 ? .85 : .58,cost:.3 }
     ],s.available)!;
     this.note("goal",`${selected.goal} (${selected.productiveMode}, utility ${selected.score.toFixed(2)}): `+
-      `${s.works} works; ${s.rebuild ? "reclaim site" : s.weak ? "weak legacy structure" : s.grand ? "landmark due" : "street access and variety"}.`);
+      `${s.works} works; ${selected.goal === "gigabuild" ? s.gigaActive ? "gigabuild in progress" : "found a gigabuild" : s.rebuild ? "reclaim site" : s.weak ? "weak legacy structure" : s.grand ? "landmark due" : "street access and variety"}.`);
     const raw = this.db.getArchitectMeta("gemini-router-v1");
     if (raw) {
       const q = JSON.parse(raw);

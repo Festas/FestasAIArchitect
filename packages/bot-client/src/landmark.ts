@@ -35,9 +35,9 @@ export interface LandmarkState {
   name: string;
   lore: string;
   /** Absent on castles queued before houses used this pipeline. */
-  kind?: "castle" | "cathedral" | "garden" | "house" | "street" | "demolish" | "design" | "forge";
+  kind?: "castle" | "cathedral" | "garden" | "house" | "street" | "demolish" | "design" | "forge" | "giga";
   /** Demolition carries only its stances; its air blocks live in the site phases. */
-  recipe: CastleRecipe | CathedralRecipe | GardenRecipe | HouseRecipe | StreetRecipe | DemolishRecipe | DesignScript | ForgeRecipe;
+  recipe: CastleRecipe | CathedralRecipe | GardenRecipe | HouseRecipe | StreetRecipe | DemolishRecipe | GigaRecipe | DesignScript | ForgeRecipe;
   /** Settlement purpose of a house (residence, workshop, civic ...). */
   purpose?: string;
   /** Size of the parcel in settlement cells (3 for castles, 1 for houses). */
@@ -55,6 +55,8 @@ export interface LandmarkState {
 }
 
 export interface DemolishRecipe { stances: Position[] }
+/** One package of a gigabuild: its blocks live in the site phases, like a demolition's. */
+export interface GigaRecipe { stances: Position[]; project: string; tile: number }
 
 /** Read only the replay fields from pre-archive phase records; never trust their old phase or completion data. */
 const legacyPlot = z.object({
@@ -279,8 +281,8 @@ export interface DesignPlan {
 export function designOf(state: Pick<LandmarkState, "kind" | "recipe" | "rotation" | "purpose">): DesignPlan {
   if (state.kind === "forge") return forgeDesign(state.recipe as ForgeRecipe);
   if (state.kind === "street") return generateStreet(state.recipe as StreetRecipe);
-  if (state.kind === "demolish") {
-    const stances = (state.recipe as DemolishRecipe).stances;
+  if (state.kind === "demolish" || state.kind === "giga") {
+    const stances = (state.recipe as DemolishRecipe | GigaRecipe).stances;
     return { blocks: [], phases: [], stances, gate: stances[0], sign: { target: stances[0], feet: stances[0] }, width: 1, depth: 1, height: 1 };
   }
   if (state.kind === "design") return compileDesign(state.recipe as DesignScript, state.rotation);

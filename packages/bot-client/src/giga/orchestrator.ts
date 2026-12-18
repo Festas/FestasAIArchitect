@@ -1,0 +1,709 @@
+import { randomUUID } from "node:crypto";
+import { deflateSync, inflateSync } from "node:zlib";
+import type { Bot } from "mineflayer";
+import {
+  fitPlan, Heightfield, MasterPlanSchema, planBounds, PlanRaster, reviewPlan, revisePlan, scoreSite, type Bounds, type FitReport, type MasterPlan, type V2
+} from "@festas/masterplan";
+import type { Position } from "@festas/shared";
+import type { ConstructFootprint } from "@festas/world-brain";
+import type { BotDatabase } from "../database.js";
+import { encodeSite, type GigaRecipe, type LandmarkState } from "../landmark.js";
+import { CELL_SIZE } from "../architect-city.js";
+import { conceive, GOOD_ENOUGH, MAX_ROUNDS, reviseRound, seeRound, type AtelierLLM, type Experience } from "./atelier.js";
+import { buildPackage, makeTiles, pickTile, setTile, splitRect, tally, tileCenter, tileRect } from "./packages.js";
+import { botReader, scanArea } from "./read.js";
+import { findRoute } from "./route.js";
+import { emptyLessons, emptyMeta, parseMeta, TILE, type GigaLessons, type GigaMeta } from "./types.js";
+
+export interface GigaConfig {
+  /** Settlement works that must exist before the first gigabuild is founded. */
+  minWorks: number;
+  /** Rest between two projects. */
+  cooldownMs: number;
+  /** How far from where it stands the architect looks for a site. */
+  minDistance: number;
+  maxDistance: number;
+  /** Half-width of the surveyed square around a site; plans never exceed it. */
+  scanRadius: number;
+}
+export const GIGA_DEFAULTS: GigaConfig = { minWorks: 6, cooldownMs: 3 * 3_600_000, minDistance: 380, maxDistance: 900, scanRadius: 270 };
+
+export interface GigaHost {
+  bot: Bot;
+  alive(): boolean;
+  /** Move toward a point in the world (walking or a server-checked hop). */
+  travel(x: number, z: number): Promise<"arrived" | "moved" | "failed">;
+  /** Make a prepared package the current physical job. */
+  queue(state: LandmarkState, chunks: string[]): void;
+  llm?: AtelierLLM;
+  note(summary: string): void;
+  say(text: string): void;
+  now(): number;
+}
+
+interface Loaded { hf?: Heightfield; plan?: MasterPlan; raster?: PlanRaster; stamp: number }
+
+const pack = (text: string) => deflateSync(Buffer.from(text), { level: 6 }).toString("base64");
+const unpack = (text: string) => inflateSync(Buffer.from(text, "base64")).toString("utf8");
+export const packPlan = (plan: MasterPlan) => pack(JSON.stringify(plan));
+export const unpackPlan = (text: string) => MasterPlanSchema.parse(JSON.parse(unpack(text)));
+
+const planarDistance = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!);
+const LESSONS = "gigaLessons";
+const NEXT = "gigaNext";
+
+/** German one-liners for the chronicle; the measured codes come from the plan critic. */
+const WORDS: Record<string, string> = {
+  orthogonal: "zu rechtwinklig", monotone: "zu gleichförmig", isolated: "Gebäude ohne Weg", overlap: "Überschneidungen",
+  wet_plot: "Bauplätze im Wasser", steep_plot: "Bauplätze am Steilhang", no_focus: "kein Mittelpunkt", dead_end: "Sackgassen",
+  sparse: "zu lückenhaft", earthworks: "zu viel Erdbewegung"
+};
+const words = (codes: string[]) => codes.map(c => WORDS[c] ?? c).join(", ");
+
+export class GigaBuilder {
+  private readonly loaded = new Map<string, Loaded>();
+
+  constructor(private readonly db: BotDatabase, private readonly scope: string, private readonly cfg: GigaConfig = GIGA_DEFAULTS) {}
+
+  lessons(): GigaLessons {
+    try {
+      const parsed = JSON.parse(this.db.getArchitectMeta(this.scope + LESSONS) ?? "null") as GigaLessons | null;
+      return parsed?.v === 1 ? parsed : emptyLessons();
+    } catch { return emptyLessons(); }
+  }
+  private saveLessons(lessons: GigaLessons) {
+    const trimmed: GigaLessons = { ...lessons, history: lessons.history.slice(-24), notes: lessons.notes.slice(-12) };
+    this.db.setArchitectMeta(this.scope + LESSONS, JSON.stringify(trimmed).slice(0, 60_000));
+  }
+
+  private head() {
+    return this.db.listGiga(this.scope).find(r => r.status === "scouting" || r.status === "planning" || r.status === "building");
+  }
+  projects() { return this.db.listGiga(this.scope).map(r => ({ ...r, meta: (() => { try { return parseMeta(r.meta); } catch { return undefined; } })() })); }
+  active() { const h = this.head(); return h ? { id: h.id, status: h.status, name: h.name } : undefined; }
+
+  /** Map outlines for the atlas: a ring around each planned site and a line along each Fernweg. */
+  footprints(): ConstructFootprint[] {
+    const out: ConstructFootprint[] = [];
+    for (const row of this.projects()) {
+      const m = row.meta;
+      if (!m || row.status === "abandoned" || !["build", "done"].includes(m.stage)) continue;
+      const y = m.y ?? 64, [cx, cz] = m.center;
+      const header = {
+        scope: this.scope, id: m.id, regionId: `giga:${m.id}`, i: Math.floor(cx / CELL_SIZE), j: Math.floor(cz / CELL_SIZE), baseY: y,
+        version: "masterplan-1", builtAt: row.createdAt, score: Math.max(0, Math.min(10, m.approvedScore ?? m.atelier.bestScore)),
+        disposition: row.status === "complete" ? "active" as const : "partial" as const
+      };
+      const common = { y0: y - 2, y1: y + 24, blocks: m.stats.blocks, materials: [] as [string, number][] };
+      if (m.leg) {
+        const [ex, ez] = m.leg.end ?? m.leg.to;
+        const half = 2;
+        out.push({ ...header, kind: "fernweg", title: m.name, story: "Ein Weg, den der Architekt zwischen zwei Orten angelegt hat.",
+          footprint: { ...common, x0: Math.min(cx, ex), x1: Math.max(cx, ex), z0: Math.min(cz, ez), z1: Math.max(cz, ez),
+            hull: [[cx - half, cz - half], [ex + half, ez - half], [ex + half, ez + half], [cx - half, cz + half]],
+            centre: [[Math.round(cx), y, Math.round(cz)], [Math.round(ex), y, Math.round(ez)]] } });
+        continue;
+      }
+      const r = Math.max(30, m.radius);
+      const hull = Array.from({ length: 16 }, (_, k) => [Math.round(cx + Math.cos(k / 16 * Math.PI * 2) * r), Math.round(cz + Math.sin(k / 16 * Math.PI * 2) * r)] as [number, number]);
+      const t = m.tiles ? tally(m.tiles) : undefined;
+      const story = [m.concept ?? "", t ? `${t.done + t.partial} von ${t.total - t.skipped} Abschnitten stehen.` : "", m.lesson ?? ""].filter(Boolean).join(" ");
+      out.push({ ...header, kind: "giga", title: m.name, story,
+        footprint: { ...common, x0: Math.round(cx - r), x1: Math.round(cx + r), z0: Math.round(cz - r), z1: Math.round(cz + r), hull, centre: [] } });
+    }
+    return out;
+  }
+
+  /**
+   * What the director needs to know before it picks a goal. An active project always keeps the goal, even while it
+   * waits for the free quota: the bot stands still instead of improvising ordinary houses on the project site.
+   */
+  want(info: { works: number; now: number }) {
+    const h = this.head();
+    if (!h) {
+      const next = Number(this.db.getArchitectMeta(this.scope + NEXT) ?? 0);
+      return { active: false, ready: info.works >= this.cfg.minWorks && info.now >= next, planning: false };
+    }
+    return { active: true, ready: true, planning: h.status === "planning" };
+  }
+
+  private load(id: string): Loaded | undefined {
+    const row = this.db.getGiga(id);
+    if (!row) return undefined;
+    const cached = this.loaded.get(id);
+    if (cached && cached.stamp === row.updatedAt) return cached;
+    const next: Loaded = { stamp: row.updatedAt };
+    try {
+      if (row.terrain) next.hf = Heightfield.deserialize(row.terrain);
+      if (row.plan) next.plan = unpackPlan(row.plan);
+      if (row.raster) next.raster = PlanRaster.deserialize(row.raster);
+    } catch { return undefined; }
+    this.loaded.clear();
+    this.loaded.set(id, next);
+    return next;
+  }
+
+  private status(meta: GigaMeta) {
+    return meta.stage === "scout" ? "scouting" : meta.stage === "build" ? "building" : meta.stage === "done" ? "complete" : "planning";
+  }
+
+  private saveMeta(meta: GigaMeta, now: number, status = this.status(meta)) {
+    this.db.setGigaMeta(meta.id, status, JSON.stringify(meta), now);
+    const cached = this.loaded.get(meta.id);
+    if (cached) cached.stamp = now;
+  }
+
+  private saveAll(meta: GigaMeta, now: number, blobs: { hf?: Heightfield; plan?: MasterPlan; raster?: PlanRaster }, status = this.status(meta)) {
+    const before = this.db.getGiga(meta.id)!;
+    this.db.putGiga({
+      ...before, name: meta.name.slice(0, 80), status, meta: JSON.stringify(meta), updatedAt: now,
+      terrain: blobs.hf ? blobs.hf.serialize() : before.terrain,
+      plan: blobs.plan ? packPlan(blobs.plan) : before.plan,
+      raster: blobs.raster ? blobs.raster.serialize() : before.raster
+    });
+    const cached = this.loaded.get(meta.id);
+    if (cached) {
+      cached.stamp = now;
+      if (blobs.hf) cached.hf = blobs.hf;
+      if (blobs.plan) cached.plan = blobs.plan;
+      if (blobs.raster) cached.raster = blobs.raster;
+    }
+  }
+
+  /** One unit of work; undefined means there was nothing to do. */
+  async step(host: GigaHost, works: number): Promise<string | undefined> {
+    const now = host.now();
+    const head = this.head();
+    if (!head) {
+      if (!this.want({ works, now }).ready) return undefined;
+      return this.found(host);
+    }
+    let meta: GigaMeta;
+    try { meta = parseMeta(head.meta); } catch {
+      this.db.setGigaMeta(head.id, "abandoned", head.meta, now);
+      return "giga-corrupt";
+    }
+    if (meta.stage !== "build" && meta.stage !== "scout" && meta.atelier.waitUntil > now) return "giga-waiting";
+    try {
+      if (meta.leg) return await this.legStep(host, meta);
+      switch (meta.stage) {
+        case "scout": return await this.scout(host, meta);
+        case "concept": return await this.concept(host, meta);
+        case "revise": return await this.revise(host, meta);
+        case "verify": return await this.verify(host, meta);
+        case "fit": return await this.fit(host, meta);
+        case "build": return await this.build(host, meta);
+        default: return undefined;
+      }
+    } catch (error) {
+      meta.failures++;
+      console.warn(`Architect gigabuild step failed (${meta.stage}): ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+      if (meta.failures >= 8) return this.abandon(host, meta, "Die Arbeit hakt immer wieder; ich lasse das Projekt ruhen.");
+      this.saveMeta(meta, now);
+      return "giga-error";
+    }
+  }
+
+  private abandon(host: GigaHost, meta: GigaMeta, reason: string) {
+    const now = host.now();
+    meta.stage = "done";
+    this.saveMeta(meta, now, "abandoned");
+    this.db.setArchitectMeta(this.scope + NEXT, String(now + Math.max(this.cfg.cooldownMs / 3, 30 * 60_000)));
+    host.note(`Projekt „${meta.name}“ aufgegeben: ${reason}`);
+    return "giga-abandoned";
+  }
+
+  private found(host: GigaHost) {
+    const p = host.bot.entity.position;
+    const now = host.now();
+    const meta = emptyMeta(randomUUID(), [Math.round(p.x), Math.round(p.z)], Math.floor(Math.random() * 2_147_483_647));
+    this.db.putGiga({ id: meta.id, scope: this.scope, status: "scouting", name: meta.name, meta: JSON.stringify(meta), plan: "", terrain: "", raster: "",
+      createdAt: now, updatedAt: now });
+    host.note("Ich will etwas Großes bauen und suche dafür einen neuen Platz.");
+    host.say("Ich breche zu einem neuen Großprojekt auf. Zuerst suche ich mir einen guten Platz.");
+    return "giga-founded";
+  }
+
+  // ---- scouting ------------------------------------------------------------------------------------------------
+
+  private candidate(meta: GigaMeta): V2 | undefined {
+    const others: V2[] = [meta.home, ...meta.scout.rejected];
+    for (const project of this.projects()) if (project.meta && project.id !== meta.id) others.push(project.meta.center);
+    const rng = (n: number) => { const x = Math.sin((meta.seed + meta.scout.tries * 131 + n * 17.17) * 12.9898) * 43758.5453; return x - Math.floor(x); };
+    let best: { p: V2; clearance: number } | undefined;
+    for (let n = 0; n < 48; n++) {
+      const angle = rng(n) * Math.PI * 2, d = this.cfg.minDistance + rng(n + 100) * (this.cfg.maxDistance - this.cfg.minDistance);
+      const p: V2 = [Math.round(meta.home[0] + Math.cos(angle) * d), Math.round(meta.home[1] + Math.sin(angle) * d)];
+      const clearance = Math.min(...others.map(o => planarDistance(o, p)));
+      if (clearance >= 420) return p;
+      if (!best || clearance > best.clearance) best = { p, clearance };
+    }
+    return best?.p;
+  }
+
+  /** Viewpoints for a terrain survey: the centre first, then a hexagonal lattice around it, nearest first. */
+  tour(center: V2, radius: number, spacing = 110): V2[] {
+    const points: V2[] = [];
+    const rows = Math.ceil(radius / (spacing * 0.866));
+    for (let r = -rows; r <= rows; r++) {
+      for (let c = -rows - 1; c <= rows + 1; c++) {
+        const p: V2 = [center[0] + (c + (Math.abs(r) % 2) * 0.5) * spacing, center[1] + r * spacing * 0.866];
+        if (planarDistance(p, center) <= radius + spacing * 0.35 && !(r === 0 && c === 0)) points.push([Math.round(p[0]), Math.round(p[1])]);
+      }
+    }
+    const order: V2[] = [];
+    let at: V2 = center;
+    const rest = [...points];
+    while (rest.length) {
+      rest.sort((a, b) => planarDistance(a, at) - planarDistance(b, at));
+      at = rest.shift()!;
+      order.push(at);
+    }
+    return [[Math.round(center[0]), Math.round(center[1])], ...order];
+  }
+
+  private async scout(host: GigaHost, meta: GigaMeta): Promise<string> {
+    const now = host.now();
+    const bot = host.bot;
+    if (!meta.scout.waypoints.length) {
+      const pick = this.candidate(meta);
+      if (!pick || meta.scout.tries >= 6) return this.abandon(host, meta, "Ich finde keinen geeigneten Platz in Reichweite.");
+      meta.center = pick;
+      meta.scout.waypoints = this.tour(pick, this.cfg.scanRadius - 20);
+      meta.scout.next = 0; meta.scout.stuck = 0;
+      const r = this.cfg.scanRadius;
+      const hf = new Heightfield(pick[0] - r, pick[1] - r, 2 * r + 1, 2 * r + 1);
+      const row = this.db.getGiga(meta.id)!;
+      this.db.putGiga({ ...row, terrain: hf.serialize(), meta: JSON.stringify(meta), updatedAt: now });
+      host.note(`Ich erkunde einen möglichen Bauplatz bei x ${pick[0]}, z ${pick[1]}.`);
+      return "giga-site-chosen";
+    }
+    const loaded = this.load(meta.id);
+    const hf = loaded?.hf;
+    if (!hf) throw new Error("Missing terrain");
+    const waypoint = meta.scout.waypoints[meta.scout.next];
+    if (!waypoint) return this.finishScout(host, meta, hf);
+    const p = bot.entity.position;
+    if (planarDistance([p.x, p.z], waypoint) > 14) {
+      const result = await host.travel(waypoint[0], waypoint[1]);
+      if (result === "failed") meta.scout.stuck++; else if (result === "moved") meta.scout.stuck = 0;
+      meta.hops++;
+      if (meta.scout.stuck >= 5 || meta.hops > 70) {
+        if (meta.scout.next === 0) return this.rejectSite(host, meta, "Ich komme dort nicht hin.");
+        meta.scout.next++; meta.scout.stuck = 0; meta.hops = 0;
+      }
+      this.saveMeta(meta, now);
+      return "giga-scout-travel";
+    }
+    meta.hops = 0;
+    const area: Bounds = { minX: waypoint[0] - 92, minZ: waypoint[1] - 92, maxX: waypoint[0] + 92, maxZ: waypoint[1] + 92 };
+    const outcome = await scanArea(botReader(bot), hf, area, { hint: Math.round(p.y), alive: () => host.alive() });
+    if (outcome.aborted) return "paused";
+    meta.scout.next++; meta.scout.stuck = 0;
+    if (meta.scout.next === 1) {
+      const quick = hf.stats({ minX: meta.center[0] - 110, minZ: meta.center[1] - 110, maxX: meta.center[0] + 110, maxZ: meta.center[1] + 110 }, 3);
+      if (quick.samples < 400 || quick.wet > 0.6 || quick.steep > 0.45) {
+        return this.rejectSite(host, meta, quick.wet > 0.6 ? "Zu viel Wasser." : quick.steep > 0.45 ? "Zu steil." : "Zu wenig zu sehen.");
+      }
+    }
+    this.saveAll(meta, now, { hf });
+    return "giga-scanned";
+  }
+
+  private rejectSite(host: GigaHost, meta: GigaMeta, why: string) {
+    meta.scout.rejected.push(meta.center);
+    meta.scout.waypoints = []; meta.scout.next = 0; meta.scout.tries++; meta.scout.stuck = 0; meta.hops = 0;
+    host.note(`Platz bei x ${meta.center[0]}, z ${meta.center[1]} verworfen: ${why}`);
+    this.saveMeta(meta, host.now());
+    return "giga-site-rejected";
+  }
+
+  private finishScout(host: GigaHost, meta: GigaMeta, hf: Heightfield) {
+    const area = { minX: meta.center[0] - 150, minZ: meta.center[1] - 150, maxX: meta.center[0] + 150, maxZ: meta.center[1] + 150 };
+    const stats = hf.stats(area, 4);
+    if (stats.samples < 2000) return this.rejectSite(host, meta, "Zu wenig Gelände erfasst.");
+    const site = scoreSite(hf, meta.center, 150);
+    if (site.score < 0.28) return this.rejectSite(host, meta, `Gelände ungeeignet (${site.notes.slice(0, 2).join(", ") || "Wertung niedrig"}).`);
+    hf.fillUnknown();
+    meta.y = Math.round(hf.groundAt(meta.center[0], meta.center[1]));
+    meta.stage = "concept";
+    host.note(`Gelände vermessen: ${Math.round(stats.wet * 100)}% Wasser, Höhen ${stats.min}–${stats.max}. Jetzt entwerfe ich.`);
+    this.saveAll(meta, host.now(), { hf });
+    return "giga-surveyed";
+  }
+
+  // ---- atelier -------------------------------------------------------------------------------------------------
+
+  private experience(): Experience {
+    const lessons = this.lessons();
+    return { archetypes: lessons.history.map(h => h.archetype), kits: lessons.history.map(h => h.kit), signatures: lessons.history.map(h => `${h.archetype}/${h.kit}`), lessons };
+  }
+
+  /** Quota pacing: wait a little for the free key before falling back to the deterministic architect. */
+  private llmGate(host: GigaHost, meta: GigaMeta, needsModel: boolean): boolean {
+    if (!needsModel || host.llm?.ready() || meta.atelier.waits >= 12) return true;
+    meta.atelier.waits++;
+    meta.atelier.waitUntil = host.now() + 150_000;
+    this.saveMeta(meta, host.now());
+    return false;
+  }
+
+  private async concept(host: GigaHost, meta: GigaMeta): Promise<string> {
+    if (!this.llmGate(host, meta, true)) return "giga-waiting";
+    const hf = this.load(meta.id)?.hf;
+    if (!hf) throw new Error("Missing terrain");
+    const exp = this.experience();
+    const result = await conceive({ hf, center: meta.center, maxRadius: this.cfg.scanRadius - 20, seed: meta.seed, llm: host.llm, exp });
+    const best = result.drafts[0];
+    if (!best) throw new Error("No layout engine produced a plan");
+    meta.atelier.llmCalls += result.calls; meta.atelier.paid ||= result.paid;
+    meta.atelier.waitUntil = 0;
+    meta.name = best.plan.name; meta.archetype = best.plan.archetype; meta.kit = best.plan.kit; meta.concept = best.plan.concept;
+    meta.radius = best.plan.radius; meta.atelier.knobs = best.concept.knobs;
+    meta.atelier.avoid = exp.signatures.slice(-8);
+    meta.atelier.rounds.push({ n: 0, archetype: best.plan.archetype, score: best.review.score, note: `Entwurf aus ${result.drafts.length} Ideen gewählt (${result.source}).` });
+    meta.atelier.thoughts.push(`Ich habe ${result.drafts.length} Ideen verglichen und „${best.plan.name}“ gewählt: ${best.concept.why || best.plan.concept.slice(0, 120)}`);
+    meta.atelier.round = 1; meta.atelier.bestScore = best.review.score; meta.stage = "revise";
+    this.saveAll(meta, host.now(), { plan: best.plan });
+    host.note(`Idee: „${best.plan.name}“ – ${best.plan.concept.slice(0, 200)}`);
+    host.say(`Neues Großprojekt: ${best.plan.name}. ${best.plan.concept.slice(0, 160)}`);
+    return "giga-concept";
+  }
+
+  private async revise(host: GigaHost, meta: GigaMeta): Promise<string> {
+    const loaded = this.load(meta.id);
+    if (!loaded?.hf || !loaded.plan) throw new Error("Missing plan");
+    if (!this.llmGate(host, meta, meta.atelier.round <= 3)) return "giga-waiting";
+    const review = reviewPlan(loaded.plan, loaded.hf);
+    const result = await reviseRound({ plan: loaded.plan, review, hf: loaded.hf, meta, llm: host.llm, center: meta.center,
+      maxRadius: this.cfg.scanRadius - 20, avoid: meta.atelier.avoid });
+    meta.atelier.llmCalls += result.calls;
+    meta.atelier.waitUntil = 0;
+    meta.atelier.knobs = result.knobs;
+    meta.atelier.rounds.push({ n: meta.atelier.round, archetype: result.plan.archetype, score: result.review.score, note: result.note });
+    meta.atelier.thoughts.push(`Runde ${meta.atelier.round}: ${result.review.score.toFixed(1)}/10. ${result.note}`.slice(0, 280));
+    meta.atelier.bestScore = Math.max(meta.atelier.bestScore, result.review.score);
+    meta.atelier.round++;
+    meta.name = result.plan.name; meta.kit = result.plan.kit; meta.radius = result.plan.radius;
+    const done = result.settled || meta.atelier.round > MAX_ROUNDS || result.review.score >= GOOD_ENOUGH + 1;
+    if (done) meta.stage = "verify";
+    this.saveAll(meta, host.now(), result.adopted ? { plan: result.plan } : {});
+    host.note(`Entwurf „${result.plan.name}“, Runde ${meta.atelier.round - 1}: ${result.review.score.toFixed(1)}/10. ${result.note}`);
+    return done ? "giga-revised-final" : "giga-revised";
+  }
+
+  private async verify(host: GigaHost, meta: GigaMeta): Promise<string> {
+    const loaded = this.load(meta.id);
+    if (!loaded?.hf || !loaded.plan) throw new Error("Missing plan");
+    const llm = host.llm;
+    if (llm && meta.atelier.step !== "vision" && !llm.visionReady() && meta.atelier.waits < 12) {
+      meta.atelier.waits++; meta.atelier.waitUntil = host.now() + 150_000;
+      this.saveMeta(meta, host.now());
+      return "giga-waiting";
+    }
+    meta.atelier.waitUntil = 0;
+    if (llm && llm.visionReady() && meta.atelier.step !== "vision") {
+      meta.atelier.step = "vision";
+      const seen = await seeRound(llm, loaded.plan, loaded.hf).catch(() => undefined);
+      if (seen) {
+        meta.atelier.llmCalls++;
+        meta.atelier.thoughts.push(`Blick von oben: ${seen.score}/10. ${seen.note || seen.issues[0] || ""}`.slice(0, 280));
+        host.note(`Der Grundriss von oben gesehen: ${seen.score}/10. ${seen.note || seen.issues.join("; ")}`.slice(0, 300));
+        if (seen.score <= 5) {
+          const review = reviewPlan(loaded.plan, loaded.hf);
+          const synthetic = { ...review, defects: [...seen.issues.map(i => ({ code: "vision", severity: 2, detail: i })), ...review.defects].slice(0, 24) };
+          try {
+            const next = revisePlan(loaded.plan, synthetic, loaded.hf, meta.atelier.round + 3);
+            const after = reviewPlan(next, loaded.hf);
+            if (after.score >= review.score - 0.1) {
+              meta.atelier.rounds.push({ n: meta.atelier.round, archetype: next.archetype, score: after.score, note: "Nach dem Blick von oben nachgebessert." });
+              meta.stage = "fit";
+              this.saveAll(meta, host.now(), { plan: next });
+              return "giga-verified-revised";
+            }
+          } catch { /* keep the current plan */ }
+        }
+      }
+    }
+    meta.stage = "fit";
+    this.saveMeta(meta, host.now());
+    return "giga-verified";
+  }
+
+  private evaluateFit(plan: MasterPlan, report: FitReport) {
+    const dropRate = report.dropped.length / Math.max(1, plan.elements.length);
+    const perColumn = report.earthworks / Math.max(1, report.gradedColumns);
+    return { dropRate, perColumn, poor: dropRate > 0.12 || perColumn > 6 };
+  }
+
+  private async fit(host: GigaHost, meta: GigaMeta): Promise<string> {
+    const loaded = this.load(meta.id);
+    if (!loaded?.hf || !loaded.plan) throw new Error("Missing plan");
+    let plan = loaded.plan;
+    let result = fitPlan(plan, loaded.hf);
+    let verdict = this.evaluateFit(result.plan, result.report);
+    // Second thoughts: if the land fights the plan, repair once and fit again before a single block is placed.
+    if (verdict.poor && meta.atelier.round < MAX_ROUNDS + 3) {
+      const review = reviewPlan(plan, loaded.hf);
+      try {
+        const next = revisePlan(plan, review, loaded.hf, meta.atelier.round + 5);
+        const again = fitPlan(next, loaded.hf);
+        const better = this.evaluateFit(again.plan, again.report);
+        if (better.dropRate <= verdict.dropRate && better.perColumn <= verdict.perColumn * 1.05) {
+          plan = next; result = again; verdict = better;
+          meta.atelier.rounds.push({ n: meta.atelier.round, archetype: next.archetype, score: reviewPlan(next, loaded.hf).score, note: "Gelände angepasst, Plan neu eingepasst." });
+          meta.atelier.round++;
+        }
+      } catch { /* keep the first fit */ }
+    }
+    const fitted = result.plan;
+    const review = reviewPlan(fitted, loaded.hf);
+    const tiles = { ...makeTiles(result.raster, TILE), order: [] as number[] };
+    const stats = tally(tiles);
+    meta.tiles = tiles;
+    meta.approvedScore = review.score;
+    meta.stage = "build";
+    meta.failures = 0;
+    meta.stats.tiles = stats.total - stats.skipped;
+    meta.atelier.thoughts.push(`Zweite Prüfung: ${result.report.dropped.length} Elemente musste ich verschieben oder streichen, ${Math.round(result.report.earthworks / 1000)}k Blöcke Erdarbeiten.`);
+    this.saveAll(meta, host.now(), { plan: fitted, raster: result.raster });
+    host.note(`Der Plan steht (${review.score.toFixed(1)}/10, ${fitted.elements.length} Elemente, ${stats.total - stats.skipped} Bauabschnitte). Ich beginne mit dem Bau.`);
+    host.say(`„${fitted.name}“ ist durchgeplant: ${fitted.elements.length} Elemente auf ${Math.round(fitted.radius * 2)} Blöcken. Ich fange im Zentrum an.`);
+    return "giga-planned";
+  }
+
+  // ---- building --------------------------------------------------------------------------------------------------
+
+  private async build(host: GigaHost, meta: GigaMeta): Promise<string> {
+    const loaded = this.load(meta.id);
+    if (!loaded?.hf || !loaded.plan || !loaded.raster || !meta.tiles) throw new Error("Missing plan");
+    const now = host.now();
+    let tiles = meta.tiles;
+    const p = host.bot.entity.position;
+    if (meta.current?.queued && !this.hasJob(meta)) meta.current = undefined;
+    const index = meta.current?.tile ?? pickTile(tiles, [p.x, p.z], meta.center);
+    if (index === undefined) return meta.leg ? this.legBuilt(host, meta) : this.complete(host, meta, loaded.plan);
+    const parts = meta.current?.parts ?? [tileRect(tiles, index)];
+    const rect = parts[0]!;
+    const cx = (rect.minX + rect.maxX + 1) / 2, cz = (rect.minZ + rect.maxZ + 1) / 2;
+    if (!meta.current) meta.current = { tile: index, startedAt: now, blocks: 0, parts, queued: false };
+    if (planarDistance([p.x, p.z], [cx, cz]) > 24) {
+      const result = await host.travel(cx, cz);
+      if (result === "failed") meta.failures++; else if (result === "moved") meta.failures = 0;
+      meta.hops++;
+      if (meta.failures >= 7 || meta.hops > 90) {
+        tiles = setTile(tiles, index, "p"); meta.tiles = tiles; meta.current = undefined; meta.failures = 0; meta.hops = 0; meta.stats.partial++;
+        host.note(`Abschnitt ${index + 1} ist unerreichbar; ich lasse ihn vorerst aus.`);
+      }
+      this.saveMeta(meta, now);
+      return "giga-travel";
+    }
+    meta.hops = 0;
+    const outcome = buildPackage({ plan: loaded.plan, raster: loaded.raster, hf: loaded.hf, rect, reader: botReader(host.bot) });
+    if (outcome.kind === "unloaded") {
+      meta.failures++;
+      if (meta.failures >= 6) {
+        tiles = setTile(tiles, index, "p"); meta.tiles = tiles; meta.current = undefined; meta.failures = 0; meta.stats.partial++;
+        host.note(`Abschnitt ${index + 1}: Gelände nicht geladen, ich überspringe ihn.`);
+      }
+      this.saveMeta(meta, now);
+      return "giga-unloaded";
+    }
+    if (outcome.kind === "empty") return this.advanceTile(host, meta, index, parts, rect, "d", 0);
+    const chunks = encodeSite(outcome.blocks, outcome.origin);
+    if (chunks.length > 60 || outcome.blocks.length > 180_000) {
+      const [a, b] = splitRect(rect);
+      meta.current = { tile: index, startedAt: now, blocks: 0, parts: [a, b, ...parts.slice(1)], queued: false, partial: meta.current.partial };
+      this.saveMeta(meta, now);
+      return "giga-split";
+    }
+    const origin = outcome.origin;
+    const stances = (outcome.stances.length ? outcome.stances : [origin]).map(([x, y, z]) => [x - origin[0], y - origin[1], z - origin[2]] as Position);
+    const label = `Abschnitt ${tally(tiles).done + tally(tiles).partial + 1}/${meta.stats.tiles}`;
+    const state: LandmarkState = {
+      id: randomUUID(), kind: "giga", name: meta.name.slice(0, 48), lore: label, purpose: "giga", cells: 1,
+      recipe: { stances, project: meta.id, tile: index } satisfies GigaRecipe, rotation: 0,
+      i0: Math.floor(cx / CELL_SIZE), j0: Math.floor(cz / CELL_SIZE), origin, siteChunks: chunks.length, phase: 0, phases: chunks.length, started: now
+    };
+    host.queue(state, chunks);
+    meta.current = { tile: index, startedAt: now, blocks: outcome.blocks.length, parts, queued: true, partial: meta.current.partial };
+    meta.failures = 0;
+    this.saveMeta(meta, now);
+    console.info(`Architect gigabuild package ${label}: ${outcome.blocks.length} blocks in ${chunks.length} phases (${outcome.skipped} skipped, ${outcome.wet} wet columns)`);
+    return "giga-package-queued";
+  }
+
+  private legBuilt(host: GigaHost, meta: GigaMeta) {
+    meta.stage = "done";
+    this.saveMeta(meta, host.now(), "complete");
+    this.afterLeg(host, meta);
+    return "giga-leg-built";
+  }
+
+  private hasJob(meta: GigaMeta) {
+    const state = this.db.getArchitectMeta(this.scope + "landmark");
+    if (!state) return false;
+    try { const s = JSON.parse(state) as LandmarkState; return s.kind === "giga" && (s.recipe as GigaRecipe).project === meta.id; } catch { return false; }
+  }
+
+  private advanceTile(host: GigaHost, meta: GigaMeta, index: number, parts: Bounds[], rect: Bounds, mark: "d" | "p", blocks: number) {
+    const rest = parts.filter(r => r !== rect && !(r.minX === rect.minX && r.minZ === rect.minZ && r.maxX === rect.maxX && r.maxZ === rect.maxZ));
+    meta.stats.blocks += blocks;
+    if (rest.length) {
+      meta.current = { tile: index, startedAt: host.now(), blocks: 0, parts: rest, queued: false, partial: mark === "p" || meta.current?.partial === true };
+    } else {
+      const partial = mark === "p" || meta.current?.partial === true;
+      meta.tiles = setTile(meta.tiles!, index, partial ? "p" : "d");
+      if (partial) meta.stats.partial++;
+      meta.current = undefined;
+    }
+    this.saveMeta(meta, host.now());
+    return "giga-tile-done";
+  }
+
+  /** The finished (or partly finished) package of the current tile; called by the settlement loop. */
+  onPackage(host: GigaHost, state: LandmarkState, complete: boolean, built: number): void {
+    const recipe = state.recipe as GigaRecipe;
+    const row = recipe.project ? this.db.getGiga(recipe.project) : undefined;
+    if (!row) return;
+    let meta: GigaMeta;
+    try { meta = parseMeta(row.meta); } catch { return; }
+    if (!meta.tiles || meta.current === undefined || meta.current.tile !== recipe.tile) return;
+    const rect = meta.current.parts[0]!;
+    this.advanceTile(host, meta, meta.current.tile, meta.current.parts, rect, complete ? "d" : "p", built);
+    const t = tally(meta.tiles!);
+    if ((t.done + t.partial) % 8 === 0) host.say(`„${meta.name}“: ${t.done + t.partial} von ${t.total - t.skipped} Abschnitten stehen.`);
+  }
+
+  private complete(host: GigaHost, meta: GigaMeta, plan: MasterPlan) {
+    const now = host.now();
+    const t = tally(meta.tiles!);
+    const hf = this.load(meta.id)?.hf;
+    const review = hf ? reviewPlan(plan, hf) : undefined;
+    const lessons = this.lessons();
+    lessons.history.push({ archetype: plan.archetype, kit: plan.kit, score: meta.approvedScore ?? review?.score ?? 0, name: plan.name, at: now });
+    for (const d of review?.defects ?? []) lessons.defects[d.code] = (lessons.defects[d.code] ?? 0) + 1;
+    const note = `${plan.archetype}/${plan.kit}: ${(meta.approvedScore ?? 0).toFixed(1)}/10 nach ${meta.atelier.round - 1} Runden${review?.defects.length ? `; offen: ${words(review.defects.slice(0, 3).map(d => d.code))}` : ""}; ${t.partial} Abschnitte unvollständig.`;
+    lessons.notes.push(note);
+    const previous = lessons.best[plan.archetype];
+    if (!previous || previous.score <= (meta.approvedScore ?? 0)) lessons.best[plan.archetype] = { score: meta.approvedScore ?? 0, knobs: meta.atelier.knobs };
+    this.saveLessons(lessons);
+    meta.lesson = note;
+    meta.stage = "done";
+    meta.link = { to: meta.home, built: false };
+    this.saveMeta(meta, now, "complete");
+    this.db.setArchitectMeta(this.scope + NEXT, String(now + this.cfg.cooldownMs));
+    host.note(`„${plan.name}“ ist vollendet (${t.done} Abschnitte, ${t.partial} unvollständig). Gelernt: ${note}`);
+    host.say(`„${plan.name}“ ist fertig! ${t.done + t.partial} Abschnitte, ${meta.stats.blocks} Blöcke gesetzt.`);
+    this.startLeg(host, meta, plan);
+    return "giga-complete";
+  }
+
+  // ---- long-distance roads ----------------------------------------------------------------------------------------
+
+  /** Begin the road that links a finished site with the place the architect came from; planned leg by leg on the way. */
+  private startLeg(host: GigaHost, parent: GigaMeta, plan: MasterPlan) {
+    const gate = [...plan.gates].sort((a, b) => planarDistance(a.at, parent.home) - planarDistance(b.at, parent.home))[0];
+    const from: V2 = gate ? [Math.round(gate.at[0]), Math.round(gate.at[1])] : [Math.round(parent.center[0]), Math.round(parent.center[1])];
+    this.createLeg(host, parent, from, parent.home, 1);
+  }
+
+  private createLeg(host: GigaHost, parent: GigaMeta, from: V2, to: V2, ordinal: number) {
+    const now = host.now();
+    const meta = emptyMeta(randomUUID(), parent.home, Math.floor(Math.random() * 2_147_483_647));
+    meta.name = `Fernweg ${ordinal} von ${parent.name}`.slice(0, 48);
+    meta.center = from; meta.kit = parent.kit; meta.archetype = "fernweg";
+    meta.leg = { to, parent: parent.id, ordinal, kit: parent.kit ?? "timber_town" };
+    this.db.putGiga({ id: meta.id, scope: this.scope, status: "scouting", name: meta.name, meta: JSON.stringify(meta), plan: "", terrain: "", raster: "",
+      createdAt: now, updatedAt: now });
+  }
+
+  private async legStep(host: GigaHost, meta: GigaMeta): Promise<string> {
+    const leg = meta.leg!;
+    const now = host.now();
+    const bot = host.bot;
+    if (meta.stage === "build") return this.build(host, meta);
+    const p = bot.entity.position;
+    const remaining = planarDistance(meta.center, leg.to);
+    if (remaining <= 45) return this.finishLeg(host, meta);
+    if (planarDistance([p.x, p.z], meta.center) > 14) {
+      const result = await host.travel(meta.center[0], meta.center[1]);
+      if (result === "failed" && ++meta.scout.stuck >= 6) return this.abandon(host, meta, "Der Weg zum Startpunkt ist versperrt.");
+      this.saveMeta(meta, now);
+      return "giga-leg-travel";
+    }
+    // Scan the corridor ahead, then route to the farthest point the loaded chunks allow.
+    const reach = Math.min(105, remaining);
+    const bearing = Math.atan2(leg.to[1] - meta.center[1], leg.to[0] - meta.center[0]);
+    const margin = 46;
+    const ends: V2[] = [];
+    for (const turn of [0, 0.35, -0.35, 0.7, -0.7]) {
+      const a = bearing + turn;
+      ends.push([Math.round(meta.center[0] + Math.cos(a) * reach), Math.round(meta.center[1] + Math.sin(a) * reach)]);
+    }
+    const minX = Math.floor(Math.min(meta.center[0], ...ends.map(e => e[0])) - margin), maxX = Math.ceil(Math.max(meta.center[0], ...ends.map(e => e[0])) + margin);
+    const minZ = Math.floor(Math.min(meta.center[1], ...ends.map(e => e[1])) - margin), maxZ = Math.ceil(Math.max(meta.center[1], ...ends.map(e => e[1])) + margin);
+    const hf = new Heightfield(minX, minZ, maxX - minX + 1, maxZ - minZ + 1);
+    const scanned = await scanArea(botReader(bot), hf, { minX, minZ, maxX, maxZ }, { hint: Math.round(p.y), alive: () => host.alive() });
+    if (scanned.aborted) return "paused";
+    hf.fillUnknown();
+    meta.y = Math.round(hf.groundAt(meta.center[0], meta.center[1]));
+    let route: V2[] | undefined, end: V2 | undefined;
+    for (const candidate of ends) {
+      route = findRoute(hf, [Math.round(meta.center[0]), Math.round(meta.center[1])], candidate, { margin: 30 });
+      if (route && route.length >= 2) { end = candidate; break; }
+    }
+    if (!route || !end) return this.abandon(host, meta, "Kein gangbarer Weg durch dieses Gelände.");
+    const path = route.map(([x, z]) => [Math.round(x), Math.round(z)] as V2);
+    const plan = legPlan(meta, path, leg.kit);
+    const fitted = fitPlan(plan, hf);
+    meta.tiles = { ...makeTiles(fitted.raster, TILE), order: [] };
+    meta.stats.tiles = tally(meta.tiles).total - tally(meta.tiles).skipped;
+    meta.stage = "build";
+    leg.end = end;
+    meta.radius = plan.radius;
+    this.saveAll(meta, now, { hf, plan: fitted.plan, raster: fitted.raster });
+    host.note(`Fernweg: ${Math.round(planarDistance(meta.center, end))} Blöcke Weg Richtung Heimat geplant.`);
+    return "giga-leg-planned";
+  }
+
+  private finishLeg(host: GigaHost, meta: GigaMeta) {
+    const leg = meta.leg!;
+    meta.stage = "done";
+    this.saveMeta(meta, host.now(), "complete");
+    const parent = this.db.getGiga(leg.parent);
+    if (parent) {
+      try {
+        const p = parseMeta(parent.meta);
+        p.stats.roads++; p.link = { to: p.home, built: true };
+        this.db.setGigaMeta(parent.id, parent.status, JSON.stringify(p), host.now());
+      } catch { /* the leg stands on its own */ }
+    }
+    host.note("Der Fernweg ist vollendet: Wanderer finden nun zwischen den Orten.");
+    return "giga-leg-complete";
+  }
+
+  /** Called when the last tile of a leg is placed: the next leg starts where this one ended. */
+  afterLeg(host: GigaHost, meta: GigaMeta) {
+    const leg = meta.leg!;
+    if (!leg.end) return;
+    const parent = this.db.getGiga(leg.parent);
+    if (!parent) return;
+    this.createLeg(host, parseMeta(parent.meta), leg.end, leg.to, leg.ordinal + 1);
+  }
+}
+
+/** One lane through the countryside, drawn along the surveyed route. */
+export function legPlan(meta: GigaMeta, path: V2[], kit: string): MasterPlan {
+  const xs = path.map(p => p[0]), zs = path.map(p => p[1]);
+  const center: V2 = [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2];
+  const radius = Math.max(20, Math.min(400, Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 2 + 10));
+  return MasterPlanSchema.parse({
+    version: 1, id: `leg-${meta.id.slice(0, 8)}`, name: meta.name.replace(/[^\p{L}\p{N} .,-]/gu, " ").slice(0, 48) || "Fernweg",
+    archetype: "fernweg", concept: "Ein Weg verbindet zwei Orte.", seed: meta.seed % 2_147_483_647, revision: 0, center, radius, kit, districts: [],
+    elements: [{ type: "road", id: "weg", kind: "lane", path, closed: false, width: 3, lamps: "sparse", curb: false, smooth: 0.5, priority: 50 }],
+    gates: [], chronicle: []
+  });
+}
+
+export { planBounds };

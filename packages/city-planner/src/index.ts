@@ -47,3 +47,4 @@ export {
   synthesizeDesign, reviseDesign, fallbackDesign
 } from "./design.js";
 export type { DesignScript, DesignPlan, DesignContext } from "./design.js";
+export { STONE_FAMILIES, ROOF_FAMILIES, WOODS, woodFamily, type Family, type WoodKey } from "./design-schema.js";
