@@ -94,7 +94,7 @@ export async function postJson(
         const rateLimited = response.status === 429;
         if (rateLimited && !response.body) throw quotaError(response, undefined);
         if ((!rateLimited && !response.ok) || !response.body)
-          throw new Error("Provider response failed", { cause: response.status >= 500 ? "http-server" : response.status === 400 ? "http-bad-request" : "http-client" });
+          throw new Error("Provider response failed", { cause: response.status >= 500 ? "http-server" : response.status === 400 ? "http-bad-request" : `http-${response.status >= 400 && response.status < 500 ? response.status : "client"}` });
         const byteLimit = rateLimited ? Math.min(options.maxResponseBytes, 16_384) : options.maxResponseBytes;
         const length = response.headers.get("content-length");
         if (length !== null && (!/^\d+$/.test(length) || Number(length) > byteLimit)) {
@@ -143,5 +143,5 @@ export async function postJson(
 /** Fixed failure category (never message text) carried in `Error.cause` through provider and gateway. */
 export function failureCategory(error: unknown): string | undefined {
   const cause = error instanceof Error ? error.cause : undefined;
-  return typeof cause === "string" && /^[a-z-]{1,24}$/.test(cause) ? cause : undefined;
+  return typeof cause === "string" && /^[a-z0-9-]{1,24}$/.test(cause) ? cause : undefined;
 }

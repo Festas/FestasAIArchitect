@@ -214,7 +214,7 @@ test("planner research uses only the free key, grounded, on its own interval and
   t.mock.timers.tick(45 * 60_000);
   assert.equal(studio().researchReady(), false);
   assert.equal(await studio().research(research), undefined);
-  assert.deepEqual(free, [{ model: "gemini-2.5-flash-lite", grounding: true }, { model: "gemini-2.5-flash-lite", grounding: true }]);
+  assert.deepEqual(free, [{ model: "gemini-3.1-flash-lite", grounding: true }, { model: "gemini-3.1-flash-lite", grounding: true }]);
   assert.deepEqual(paid, []);
 });
 

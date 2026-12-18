@@ -46,7 +46,7 @@ Die Kalkulation `studio-lite-ceiling-v1` reserviert konservativ 0,30/2,50 USD pr
 Eingabe-/Ausgabetokens, nicht als Zusage eines Tarifs. Gleiches Tagesbudget und gemeinsame
 429-Sperre wie beim Hauptmodell. Keine Servertools; einzige Ausnahme ist die Bau-Recherche:
 Nur mit separatem Free-Tier-Key, höchstens alle 45 Minuten (eigener Schlüssel `studio:research`),
-nie während einer 429-Sperre und nie über den Tier-1-Pool darf `gemini-2.5-flash-lite` mit
+nie während einer 429-Sperre und nie über den Tier-1-Pool darf `gemini-3.1-flash-lite` mit
 `google_search`-Grounding antworten (Reservierung inklusive bis zu 16.000 Eingabetokens für
 Suchergebnisse). Funktionsaufrufe bleiben verboten; Ergebnisse sind untrusted und werden nur als
 bereinigte, begrenzte Gestaltungsprinzipien gespeichert. Nach Fehlern bleibt das betroffene
