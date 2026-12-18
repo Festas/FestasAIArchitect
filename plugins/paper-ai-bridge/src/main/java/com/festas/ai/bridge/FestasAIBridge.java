@@ -61,7 +61,7 @@ public final class FestasAIBridge extends JavaPlugin implements org.bukkit.event
         getLogger().info("Bounded Paper bridge enabled for world '" + config.world() + "'; build.apply="
                 + config.buildEnabled() + "; living-details=" + config.livingDetails()
                 + "; displace-water=" + config.displaceWater() + "; slice-ceiling=" + config.maxBuildBlocksPerTick()
-                + "; atlas=" + config.atlasEnabled() + ".");
+                + "; atlas=" + config.atlasEnabled() + "; trail=" + config.atlasTrail() + ".");
     }
 
     @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR, ignoreCancelled = true)

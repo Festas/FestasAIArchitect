@@ -27,6 +27,8 @@ import java.util.logging.Logger;
  */
 public final class BlueMapAtlasView implements AtlasView {
     static final String PREFIX = "festas-atlas-";
+    /** Deliberately outside PREFIX, so publishing a new atlas never removes the trail as a stale set. */
+    static final String TRAIL_SET = "festas-trail";
     private static final String[][] ICONS = {
             {"civilization", "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'>"
                     + "<rect x='6' y='3' width='3' height='26' fill='#5a3d1e'/>"
@@ -46,6 +48,8 @@ public final class BlueMapAtlasView implements AtlasView {
     private final Function<String, Object> worlds;
     private final Consumer<BlueMapAPI> listener = this::onEnable;
     private JsonObject latest;
+    private JsonObject trail;
+    private String trailWorld;
 
     public BlueMapAtlasView(Logger logger, Function<String, Object> worlds) {
         this.logger = logger;
@@ -64,6 +68,15 @@ public final class BlueMapAtlasView implements AtlasView {
     }
 
     @Override
+    public Applied trail(JsonObject document) {
+        synchronized (this) {
+            trail = document;
+        }
+        Optional<BlueMapAPI> api = BlueMapAPI.getInstance();
+        return api.map(value -> new Applied(true, showTrail(value))).orElseGet(() -> new Applied(false, 0));
+    }
+
+    @Override
     public void close() {
         BlueMapAPI.unregisterListener(listener);
     }
@@ -74,6 +87,32 @@ public final class BlueMapAtlasView implements AtlasView {
         } catch (RuntimeException exception) {
             logger.log(Level.WARNING, "The architect atlas could not be shown on BlueMap.", exception);
         }
+        try {
+            showTrail(api);
+        } catch (RuntimeException exception) {
+            logger.log(Level.WARNING, "The architect trail could not be shown on BlueMap.", exception);
+        }
+    }
+
+    private synchronized int showTrail(BlueMapAPI api) {
+        String name = trail == null ? trailWorld : trail.get("world").getAsString();
+        if (name == null) return 0;
+        Object handle = worlds.apply(name);
+        Optional<BlueMapWorld> world = handle == null ? Optional.empty() : api.getWorld(handle);
+        if (world.isEmpty()) return 0;
+        JsonObject json = trail == null ? null : AtlasDocument.markerSets(trail, icon -> null).get(TrailDocument.SET);
+        trailWorld = trail == null ? null : name;
+        int shown = 0;
+        for (BlueMapMap map : world.get().getMaps()) {
+            try {
+                if (json == null) map.getMarkerSets().remove(TRAIL_SET);
+                else map.getMarkerSets().put(TRAIL_SET, MarkerGson.INSTANCE.fromJson(json, MarkerSet.class));
+                shown++;
+            } catch (RuntimeException exception) {
+                logger.log(Level.WARNING, "The architect trail could not be applied to a BlueMap map.", exception);
+            }
+        }
+        return shown;
     }
 
     private synchronized int show(BlueMapAPI api) {

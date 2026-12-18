@@ -81,3 +81,6 @@ claimProtection:
 # Display only: stores the architect's world memory and shows it on BlueMap as marker sets named festas-atlas-*.
 atlas:
   enabled: false
+  # Needs atlas.enabled and claimProtection.bot-uuid. Draws the recent path of that one account (the architect bot) as
+  # the BlueMap marker set festas-trail; no other player is ever sampled or shown. Held in memory only.
+  trail: false

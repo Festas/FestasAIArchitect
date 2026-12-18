@@ -87,7 +87,7 @@ gh workflow run deploy-ai-bridge.yml --repo github.com/Festas/FestasMinecraftSer
 | --- | --- |
 | Läuft die richtige Version? | `release` entspricht dem AI-SHA, `bot_state=running`, Startzeit, kein wachsender Fehlerzähler. Auf Survival stimmt die SHA-256 der aktiven `FestasAIBridge.jar` mit `INSTALLED_VERSION` überein. Eine JAR nur unter `update/` ist noch nicht aktiv. |
 | Ist der Spieler wirklich da? | `route_confirmed=1` allein genügt nicht. `bot_in_survival=true` aus der aktuellen Paper-Abfrage und `dedicated_bot_is_operator=false` ergänzen den Nachweis. Bei fehlender Bestätigung erst Login, Routing, Welt und Neustart prüfen. |
-| Ist die Bridge bereit? | `survival_running=true`, `Enabling FestasAIBridge v0.4.0`, `bridge_enabled=true`, `bridge_loaded=living-details=true; displace-water=true; slice-ceiling=128`, `bridge_atlas=true`, `atlas_bluemap=found`, `Architect build bridge is running`. Dateiinhalte sind kein Beleg für geladene Werte. |
+| Ist die Bridge bereit? | `survival_running=true`, `Enabling FestasAIBridge v0.5.0`, `bridge_enabled=true`, `bridge_loaded=living-details=true; displace-water=true; slice-ceiling=128`, `bridge_atlas=true`, `bridge_trail=true`, `atlas_bluemap=found`, `Architect build bridge is running`. Dateiinhalte sind kein Beleg für geladene Werte. |
 | Arbeitet der Bot? | `architect_skills` mindestens 23, `architect_goal`, `architect_survey_tiles`, `architect_orders`, `architect_visionQueue`, `architect_details`, `architect_constructs_*`, `architect_renewal_retries`, `architect_landmark_phase`. Archivzähler wachsen erst nach tatsächlichen Beobachtungen. |
 | Erscheint der Atlas auf BlueMap? | `architect_atlas_published` zählt gesendete Revisionen im Logfenster, `architect_atlas_bluemap_active` bzw. `_absent` zeigt, ob BlueMap beim Anwenden bereit war. `architect_atlas_unavailable` heißt: ältere Bridge oder keine Antwort (neuer Versuch nach 5 Minuten). `architect_atlas_rejected_<CODE>` (`PAUSED`, `BOUNDS`, `LIMIT`, `TIMEOUT`, `INTERNAL`) nennt die Ablehnung. Sichtprüfung: Workflow `BlueMap screenshots` im Server-Repo und `…/maps/<map>/live/markers.json` mit den Sets `festas-atlas-*`. |
 | Wer wurde beurteilt? | `architect_legacy_audited` zählt importierte Altbauten, `architect_visual_reviews` archivierte Werke mit visueller Note. `architect_studio_vision-judged` zählt angenommene Bildurteile der Warteschlange im aktuellen Logfenster, nicht alle Einträge des Archivs. |
@@ -101,14 +101,15 @@ Chattexte oder Positionsdaten übernehmen.
 
 ### Schematic-Bibliothek (optional)
 
-Der Architekt kann fertige Sponge-Schematics (`.schem`, WorldEdit/FAWE, v1–v3) als Bauart `schematic` wählen.
+Der Architekt kann fertige Schematics (Sponge `.schem`, WorldEdit/FAWE, v1–v3, oder Litematica `.litematic`, v5–v7,
+alle Regionen) als Bauart `schematic` wählen.
 Das Verzeichnis `schematics/` liegt neben der SQLite-Datei des Bots (also im persistenten Datenvolumen) und
 **ist beim Auslieferungsstand leer**; solange keine passende Datei darin liegt, wird die Art nicht angeboten.
-Es zählen höchstens 64 Dateien mit Namen `[A-Za-z0-9][A-Za-z0-9 _.()-]*.schem`, die auf eine 20×20-Parzelle
+Es zählen höchstens 64 Dateien mit Namen `[A-Za-z0-9][A-Za-z0-9 _.()-]*.schem` oder `….litematic`, die auf eine 20×20-Parzelle
 und 96 Blöcke Höhe passen; ein Neuabgleich erfolgt alle 5 Minuten, Symlinks werden ignoriert.
 Vor dem Ablegen prüfen: `npm run schematic -- inspect <datei>` meldet Maße, Blockzahl und je Material, was die
 Survival-Palette verwirft (Exit 0 passt, 2 zu groß für eine Parzelle, 1 Datei ungültig, 64 falsche Verwendung). Nur Dateien mit passender Lizenz
-ablegen. `npm run schematic -- export <archetyp> <ziel>` schreibt einen eigenen Entwurf als v3.
+ablegen. `npm run schematic -- export <archetyp> <ziel>` schreibt einen eigenen Entwurf als Sponge v3 (`.schem`) oder, bei der Endung `.litematic`, als einregionige Litematica-Datei v6.
 
 ## Was weiterläuft, wenn Gemini wartet
 

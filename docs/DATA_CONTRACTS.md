@@ -24,6 +24,29 @@ Die unabhängige Gestaltungskritik v1 liegt in `design_reviews` je `(scope,id)` 
 `improve` depth/contrast/silhouette/rhythm/variety, `setting` lanterns/courtyard/avenue).
 Sie enthält keine Befehle, Koordinaten oder Freitextfelder und ersetzt keine Weltprüfung.
 
+### Bild-Urteil mit Rubrik (Design-Studio, Weltdirektor)
+
+Die Bildjury (wie bisher: kostenloser Schlüssel, Meilensteinprüfungen über die bezahlte Eskalation) antwortet mit festen Kategorien und einer Fehlerliste. Die **Note
+berechnet der Code**, nicht das Modell (`packages/bot-client/src/critique.ts`):
+
+```json
+{"scores":{"silhouette":0-10,"detail":0-10,"function":0-10,"story":0-10,"terrain":0-10},
+ "defects":["flat_walls","flush_roof","monotone_palette","floating_parts","no_entrance","terrain_clash","unlit","proportion_off"],
+ "strengths":["…"],"improve":["…"],"note":"…"}
+```
+
+- Gewichte: `silhouette` 1,5; `detail` 1,5; `function`, `story`, `terrain` je 1. `terrain` nur bei Standortbildern.
+  Gewichteter Mittelwert minus Fehlerabzüge (`flat_walls` 1,5; `monotone_palette` 1,5; `floating_parts` 1,5;
+  `flush_roof` 1; `no_entrance` 1; `terrain_clash` 1; `unlit` 0,5; `proportion_off` 0,5), auf 1–10 begrenzt, eine
+  Nachkommastelle. Mindestens drei gültige Kategorien, sonst gilt das alte Feld `score`; Unbekanntes wird ignoriert.
+- **Gemessene Fakten schlagen Behauptungen:** Der OkLab-Palettenbericht (`packages/verifier/src/palette.ts`) kann
+  `monotone_palette` hinzufügen (≥ 150 gezählte Blöcke, dominantes Material ≥ 70 % oder höchstens 2 Materialien) oder
+  einen behaupteten Fehler dieser Art entfernen. Die Fixtexte der Fehler und Palettenhinweise landen in `improve`.
+- **Rückwärtskompatibel:** `{"score":n,…}` wird weiter gelesen. Gespeicherte Studio-Zustände sind additiv
+  (`scores`, `defects` optional).
+- Der Design-Compiler liefert zusätzlich `report.repairs`: je abgelehntem Motivblock die genaue Korrektur
+  („`oak_plank` … meinten Sie `oak_planks`“, höchstens 6, drei davon gehen in die Revision).
+
 ## Paper Bridge build.apply/build.undo v2
 
 `BuildApplyRequestSchema` und `BuildUndoRequestSchema` in `packages/shared/src/build-bridge.ts` sind strikt und unabhängig von den unveränderten Read-RPCs v1. `build.apply` enthält `schemaVersion: 2`, `requestId`, `deadline`, `operation`, `jobId`, den 64-stelligen Hex-`planHash`, `world`, absoluten `origin`, `rotation` (`0|90|180|270`) und `blocks` mit lokalen ganzzahligen Positionen sowie Minecraft-`BlockData`-Strings. Die Bridge rotiert Koordinaten und richtungsabhängige Blockdaten deterministisch. Doppelte Zielpositionen, unbekannte Felder und ungültige States werden abgelehnt. `build.undo` enthält nur Request-/Job-ID und Deadline; der Job-Hash und die Vorher-Zustände stammen ausschließlich aus dem plugin-eigenen Journal. Die aktuelle Implementierung akzeptiert inline `blocks`; die alternative Bibliotheksreferenz auf gehashte Sponge `.schem` v2/v3 wird nicht akzeptiert, solange kein isolierter, gehärteter Decoder/Bibliotheksspeicher installiert ist.
@@ -118,9 +141,24 @@ Die Bridge speichert das Dokument atomar in `plugins/FestasAIBridge/atlas.json` 
 Format (kein Snapshot-Fehler), damit der Bot sie parsen kann. Eine ältere Bridge antwortet nicht mit dem
 Atlas-Format; der Bot behandelt das als „nicht verfügbar“ und versucht es später erneut.
 
+Popups der Bauten enthalten die Zeile `Baustoffe`: die höchstens sechs meistgenutzten Materialien mit Stack-Rechnung
+(„440 Oak Planks (6 St. + 56)“; Schilder und Banner stapeln zu 16, Doppelstufen zählen doppelt, Wasser, Luft und Licht
+nicht). Sie wird einmal aus der Maske berechnet und im Footprint-Cache der Zeile abgelegt; ältere Caches ohne
+Materialien werden beim nächsten Lesen einmal ergänzt.
+
+### Spur des Architekten (ab FestasAIBridge 0.5.0, kein Teil von `atlas.publish`)
+
+Der Server zeichnet den Weg **nur des konfigurierten Architekten-Kontos** (`claimProtection.bot-uuid`) als Linie in
+das BlueMap-Set `festas-trail` (bewusst nicht `festas-atlas-*`, damit ein neuer Atlas es nie als veraltet entfernt).
+Schalter `atlas.trail` (Plugin-Standard `false`, benötigt `atlas.enabled`). Alle 5 Sekunden eine Position, Schritte
+unter 1,5 Blöcken zählen nicht, ein Sprung über 48 Blöcke oder ein Weltwechsel beginnt eine neue Spur, höchstens 256
+Punkte im Speicher und 64 Eckpunkte im Marker. Es gibt keinen Namen, keine UUID und keinen Spieler im Dokument; die
+Spur liegt nur im Speicher und verschwindet beim Neustart. Über Redis wird dafür nichts übertragen.
+
 ### Schematic-Rezept (Forge `source.schematic`)
 
-`{ "schematic": { "name": string, "data": "<base64 gzip Sponge .schem>", "rotation": 0|1|2|3 } }`. Die Datei steckt
+`{ "schematic": { "name": string, "data": "<base64 gzip Sponge .schem oder Litematica .litematic>", "rotation": 0|1|2|3 } }`.
+Das Format wird am Inhalt erkannt (Wurzel mit `Regions` = Litematica, v5–v7, alle Regionen). Die Datei steckt
 im Rezept, damit ein Replay das Verzeichnis `schematics/` nicht braucht. Grenzen: komprimiert ≤ 256 KiB,
 Volumen ≤ 4.194.304, Palette ≤ 4096, ≤ 262.144 Blöcke; Parzelle x,z ≤ 20, y ≤ 96. Verworfene Zustände
 (nicht in der Survival-Palette) werden je Material gemeldet, `waterlogged` entfällt.

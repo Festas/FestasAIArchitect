@@ -1,7 +1,8 @@
 # Ökosystem-Bewertung: Was wir übernehmen, was nicht, und was als Nächstes kommt
 
 Stand: Ergebnis der Prüfung von azalea, prismarine-viewer, minecraft-agentic, gdpc, prismarine-schematic,
-BlueMap und BlueMapAPI sowie einer eigenen Recherche. Jede Entscheidung nennt ihren Beleg. „Umgesetzt“ heißt:
+BlueMap und BlueMapAPI sowie einer eigenen Recherche; die zweite Runde (craftmatic, voxwright, hueblocks,
+BlockPrint, MGAIA, BMTrails, LandsAPI, deepslate) steht ab „Zweite Runde“. Jede Entscheidung nennt ihren Beleg. „Umgesetzt“ heißt:
 im Code, mit Test; „Roadmap“ heißt ausdrücklich **nicht** gebaut.
 
 ## Entscheidungen im Überblick
@@ -81,12 +82,11 @@ Reihenfolge nach Nutzen pro Aufwand:
 1. **Korrekturpatch statt Neubau** (Idee aus minecraft-agentic): Kritik liefert eine ASCII-Schichtenansicht
    des Ist-Zustands plus Mehrwinkel-Bilder und erhält als Antwort einen Patch (Blöcke hinzufügen/entfernen, < 120).
    Spart Abriss und Token. Voraussetzung: Screenshots der Karte oder des Renderers als Eingabe der Bildjury.
-2. **GDMC-Rubrik in den Kritik-Prompts** (Idee aus gdpc): vier Kriterien (Anpassung, Funktionalität,
-   erzählerische Wirkung, Ästhetik) als billige Textprüfung für den kostenlosen Schlüssel.
+2. ~~**GDMC-Rubrik in den Kritik-Prompts**~~ umgesetzt (feste Rubrik mit Fehlerliste), siehe „Zweite Runde“.
 3. **BlueMap-Bilder als Kritik-Eingabe:** Der Workflow `BlueMap screenshots` im Server-Repo erzeugt die
    Ansichten bereits für Menschen. Eine Anbindung an die Bildjury des Bots (Abholen des Artefakts, Vorschau pro
    Bau) fehlt noch.
-4. **`.litematic`-Import:** Format ist verbreiteter als `.schem` für Community-Bauten; würde den Codec ergänzen.
+4. ~~**`.litematic`-Import**~~ umgesetzt, siehe „Zweite Runde“.
 5. **Retrieval über Bau-Einbettungen:** Ähnliche gelungene Bauten finden statt nur Tags zu vergleichen.
 6. **Headless-Renderer im Bot:** Eigene Isometrie aus Voxeln, unabhängig von BlueMap. Der vorhandene
    PNG-Renderer in `packages/verifier` ist der Ausgangspunkt.
@@ -95,6 +95,99 @@ Reihenfolge nach Nutzen pro Aufwand:
 8. **Implizites Gemini-Caching:** Präfix-stabile Prompts sind bereits Teil des Routers; eine Messung der
    tatsächlichen Cache-Treffer wäre der nächste Schritt, bevor Modelle gewechselt werden. Es wurden **keine**
    Modell-Einstellungen auf schwacher Evidenz geändert.
+
+## Zweite Runde: acht weitere Repositories
+
+Geprüft wurden README, Lizenz und der tragende Code. **Lizenzregel:** Aus Projekten ohne Lizenz oder mit AGPL
+(voxwright) wurde nichts kopiert, nur die Idee übernommen; alles Umgesetzte ist eigener Code. Die MIT-Projekte
+(craftmatic, MGAIA, BMTrails, deepslate) dienten als Referenz. craftmatic-Funktionen wurden ausschließlich in einem
+wegwerfbaren Prüfskript außerhalb des Repos zur Gegenprüfung benutzt.
+
+| Projekt (Lizenz) | Entscheidung | Warum |
+| --- | --- | --- |
+| [craftmatic](https://github.com/tribixbite/craftmatic) (MIT) | **Zwei Ideen umgesetzt** | (1) Deterministische Bewertung per binärer Fehlerliste statt freier Note, weil das die Streuung des Bildmodells senkt (`defect-score.ts`). (2) `.litematic` lesen und schreiben. Nicht übernommen: GLB-Voxelisierer, texturierter Renderer und Google-Tiles (kein Nutzen für einen Bot, der aus Voxeln baut und BlueMap bereits hat). Neue Raumtypen (Observatorium, Tresor, Galerie, Gewächshaus, Schmiede) bleiben Roadmap: `interior.ts`, `ROOMS` und die Block-Allowlist bräuchten dafür Erweiterungen. |
+| [voxwright](https://github.com/lzif/voxwright) (AGPL-3.0) | **Nur Ideen** | Registerprüfung mit „meintest du …“-Fehlern wurde als eigene Reparaturhinweise umgesetzt (`suggest.ts`). Die Exportformate `.nbt` und `.mcstructure` sind Roadmap. Seine echten `.litematic`-Dateien dienten **lokal** zur Gegenprüfung und sind nicht im Repo. |
+| [hueblocks](https://github.com/1280px/hueblocks) (keine Lizenz) | **Nur Idee** | OkLab als Farbraum, um Paletten zu beurteilen. Umgesetzt als deterministischer Palettenbericht (`packages/verifier/src/palette.ts`). |
+| [Minecraft-Building-App / BlockPrint](https://github.com/Bearcraft02/Minecraft-Building-App) (keine Lizenz) | **Nur Idee** | Materialliste mit Stack-Rechnung, jetzt im Popup jedes Baus. Schichtweise Anleitung entspricht bereits unseren Bauphasen. Eine Quellen-/Credit-Datei je Bibliotheksbau bleibt Roadmap. |
+| [MGAIA-Minecraft-GDMC](https://github.com/ScholliYT/MGAIA-Minecraft-GDMC) (MIT) | **Eine Idee umgesetzt** | Seine „Wassersimulation“ ist eigentlich ein iteratives Glätten von Wegen mit Anziehung zwischen Wegen und Abstoßung durch Hänge und Häuser. Übernommen wurde der Kern: Straßen sollen Gelände „spüren“. Handelsstraßen zwischen Siedlungen nutzen nun Dijkstra mit Geländekosten statt Breitensuche. Nicht übernommen: Wave-Function-Collapse-Gebäude (Python-Pickles, kein Formatvorteil für uns), LLM-Erzähler (wir haben Lore und Chronik). |
+| [BMTrails](https://github.com/Mark-225/BMTrails) (MIT) | **Angepasst, nur für den Bot** | Spuren als BlueMap-Linien. Wir zeichnen ausschließlich den Weg des Architekten-Kontos, **nie** echte Spieler (Datenschutz). |
+| [LandsAPI](https://github.com/IncrediblePlugins/LandsAPI) | **Nichts zu tun** | Unser `LandsClaimProtectionAdapter` nutzt bereits `LandsIntegration`, `LandWorld.getArea(x,y,z)` und die Wildnis-Rollenprüfung; das veraltete `getArea(Location)` verwenden wir nicht. Compile-Abhängigkeit 8.0.0, Server Lands 8.1.0. Optional und gering im Nutzen: `getAreaByUnloaded`. |
+| [deepslate](https://github.com/misode/deepslate) (MIT) | **Roadmap, nicht jetzt** | Kann Weltgenerierung nachrechnen (NoiseRouter), der Seed steht im Server-Repo (`survival/server.properties`). Gründe dagegen: Versionsdrift (Paper 26.2 gegen deepslate 0.27.3), es braucht Datapack-JSON, wir können es hier nicht gegen die echte Welt prüfen, und echte Vermessungen brauchen wir ohnehin. Nutzen für später: unbegangenes Gelände vorab einschätzen. |
+
+### Umgesetzt (Runde 2)
+
+1. **Feste Rubrik statt freier Note** (`packages/bot-client/src/critique.ts`). Kategorien Silhouette, Detail,
+   Funktion, Geschichte (und Gelände bei Standortbildern) plus Fehlerliste (flache Wände, bündiges Dach, eintönige
+   Palette, schwebende Teile, kein Eingang, Geländekonflikt, unbeleuchtet, falsche Proportionen). Die Note
+   berechnet der Code aus Gewichten und Abzügen; dasselbe Urteil ergibt immer dieselbe Note, unabhängig von der
+   Stimmung des Modells. Die Prompts von Design-Studio (Vorschau, `reviewBuilt`, Meilenstein) und Weltdirektor
+   (`critique`, `refine`) nutzen die Rubrik, das alte `{"score":n}` wird weiter gelesen. Die Fixtexte der Fehler
+   fließen als konkrete Änderungswünsche in die nächste Revision.
+2. **Gemessene Palette schlägt Behauptung** (`packages/verifier/src/palette.ts`). Materialfamilien (Treppen, Stufen,
+   Zäune … zählen zu ihrem Grundmaterial), OkLab-Kontrast (P90−P10 der Helligkeit), Farbfamilien und die Flags
+   `monotone`, `low-contrast`, `busy` (erst ab 150 gezählten Blöcken; Gelände, Laub, Wasser und Pflanzen zählen
+   nicht). Ein gemessener monotoner Bau bekommt den Fehler `monotone_palette`, auch wenn das Modell ihn nicht sah;
+   eine gemessen gute Palette entfernt einen behaupteten.
+3. **Reparaturhinweise statt „ungültig“** (`packages/city-planner/src/suggest.ts`). Ein verworfener Motivblock meldet
+   den Grund und die Korrektur („`oak_plank` ist kein erlaubter Block, meintest du `oak_planks`?“, „kein solches
+   Palettentoken, nutze `$frame_stairs`“, ungültige Eigenschaften). Der Abstand ist Damerau-Levenshtein mit
+   Obergrenze, Gleichstand entscheidet alphabetisch. Das Studio gibt bis zu drei Hinweise an die Revision weiter.
+4. **Handelsstraßen mit Geländekosten** (`tradeCorridor` in `packages/city-planner/src/town.ts`, Aufruf in
+   `settlement-loop.ts`). Dijkstra mit festem Gleichstandsverhalten. Zusatzkosten je 20×20-Zelle aus der Vermessung:
+   Wasser > 100 Spalten +6, > 20 +2; Schlucht > 30 +8, sonst +2; Hang bis +4; Höhlen +2; Hindernisse +1; nie
+   vermessen +0,5. Ohne Vermessung ist das Ergebnis **identisch** zur alten Breitensuche. Folge: eine Straße
+   umgeht einen See, wenn der Umweg billiger ist als die Brücke, und bricht nicht in endlose Umwege aus.
+5. **`.litematic`** (`packages/voxel-forge/src/{litematic,nbt,sponge}.ts`). Ein gemeinsamer Rohschematic-Typ
+   (Palette plus Zellenstrom) lässt Sponge und Litematica dieselbe Normalisierung, Rotation und dieselben Grenzen
+   nutzen. Gelesen werden Litematica v5–v7 mit **allen Regionen** (Versätze, negative Größen, Überlappung),
+   geschrieben wird eine einregionige v6-Datei. Bibliothek und CLI nehmen beide Endungen. Dateien aus neueren
+   Minecraft-Versionen verlieren unbekannte Blöcke **gemeldet**, nicht still.
+6. **Baustoffliste im Popup** (`footprint.ts`, `archive.ts`, `atlas.ts`): „440 Oak Planks (6 St. + 56)“,
+   höchstens sechs Materialien. Alt-Caches werden beim nächsten Lesen einmal ergänzt und überstehen eine
+   unlesbare Maske.
+7. **Spur des Architekten** (Java: `TrailTracker`, `TrailDocument`, `BlueMapAtlasView`, `AtlasService`, FestasAIBridge
+   0.5.0). Eigenes BlueMap-Set `festas-trail`, Schalter `atlas.trail`. Datenschutz durch Konstruktion: nur das
+   konfigurierte Architekten-Konto wird gelesen, nur seine Position, nur im Speicher, ohne Namen oder UUID im
+   Dokument. Details und Grenzen in [`DATA_CONTRACTS.md`](DATA_CONTRACTS.md).
+
+### Nachweis dieser Runde
+
+- **`.litematic` gegen unabhängige Leser geprüft** (prismarine-nbt und die reinen Bit-Packer von craftmatic, außerhalb
+  des Repos): `Rafeals_house.litematic` (Litematica v7, Datenversion 5023) 762 Nicht-Luft-Blöcke = 725 übernommen +
+  37 verworfen, **725 von 725 Positionen** stimmen; `basic.litematic` (v6) 37 von 37. Die 37 verworfenen Blöcke sind
+  Kisten, Fässer, Eisentüren, Öfen und Blöcke neuerer Versionen; sie stehen im Bericht. Von uns geschriebene Dateien
+  (Haus 1614, Kirche 12.622, Schiff 1370, Kaverne 2692 Blöcke) lesen die unabhängigen Leser mit 0 Abweichungen. Die
+  Palettenbreiten bis 300 (inklusive Werten über zwei 64-Bit-Wörter) prüft ein Test mit einem eigenen, bitweisen
+  Schreiber.
+- **Tests, die den Fehler wirklich fangen:** Absichtlich eingebaute Fehler in der Zwei-Wort-Grenze des Entpackers und des
+  Packers lassen die Tests fehlschlagen (Mutationsprobe). Prüffälle: alle Palettenbreiten bis 300, Region mit negativer
+  Größe, Überlappung, beschädigte und feindliche Dateien.
+- Java (`AtlasTest`, lokal gegen die echten BlueMap-Klassen 5.23): Tracker (Schrittweite, Sprung, Weltwechsel,
+  Ringspeicher), Dokument gegen den Atlas-Vertrag, Darstellung auf allen Karten, Wiederherstellung nach Reload, und
+  dass ein neuer Atlas die Spur nicht entfernt. Der Paper-spezifische Teil (Scheduler, Spielersuche) lässt sich
+  lokal nicht kompilieren, weil `repo.papermc.io` hier nicht erreichbar ist; er wird vom gehosteten Gradle-Build
+  geprüft.
+
+### Ehrliche Grenzen
+
+- Dass die feste Rubrik die Streuung des Bildmodells **in der Praxis** senkt, ist belegt für die Berechnung (gleiche
+  Eingabe, gleiche Note), nicht gemessen für die Urteile des Modells. Das zeigen erst Produktionsdaten.
+- Die Geländekosten sind Schätzwerte aus der Vermessung, nicht kalibriert; Tests belegen die Richtung (Umweg um
+  einen See, kein absurder Umweg), nicht die beste Gewichtung.
+- Litematica-Dateien mit Block-Entities (Kisten, Schilder-Text), Entitäten oder Ticks verlieren diese bewusst.
+- Die Spur ist ein Anzeigehilfsmittel: Sie speichert nichts, überlebt keinen Neustart und zeigt nur die letzten ~256
+  Messpunkte (alle 5 Sekunden).
+- Ein echter Bau aus einer `.litematic`-Datei auf dem Server steht aus, weil die Bibliothek leer ausgeliefert wird.
+
+### Roadmap aus Runde 2 (nicht gebaut)
+
+1. **Geländevorschau mit deepslate** (siehe Tabelle) für unbegangenes Gelände.
+2. **Neue Raumtypen** (Observatorium, Tresor, Galerie, Gewächshaus, Schmiede) in `interior.ts`, `ROOMS` und der
+   Allowlist.
+3. **Export `.nbt` und `.mcstructure`** neben `.schem` und `.litematic`.
+4. **Quellen-/Credit-Datei** je Bibliotheksbau (Autor, Lizenz) und Anzeige im Popup.
+5. **Wegverschmelzung** (MGAIA-Idee): Straßen, die nahe beieinander verlaufen, zu einer gemeinsamen Achse relaxieren.
+6. **`getAreaByUnloaded`** der Lands-API für Claim-Prüfungen in nicht geladenen Chunks (geringer Nutzen).
 
 ## Live-Nachweis und offene Punkte
 
