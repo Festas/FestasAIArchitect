@@ -316,7 +316,7 @@ export type GrandRecipe = CastleRecipe | CathedralRecipe | GardenRecipe | Design
 export function landmarkState(recipe: GrandRecipe, rotation: CastlePlan["rotation"], i0: number, j0: number,
   origin: Position, siteChunks: number, now = Date.now(), kind: GrandKind = "castle"): LandmarkState {
   const plan = designOf({ kind, recipe, rotation });
-  return { id: randomUUID(), kind, cells: LANDMARK_CELLS, name: recipe.name, lore: recipe.lore,
+  return { id: randomUUID(), kind, cells: LANDMARK_CELLS, name: recipe.name, lore: (recipe as { lore?: string }).lore ?? recipe.name,
     recipe: "recipe" in plan ? plan.recipe as GrandRecipe : recipe, rotation, i0, j0, origin, siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
 }
 

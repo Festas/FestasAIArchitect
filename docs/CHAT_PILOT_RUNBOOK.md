@@ -272,3 +272,15 @@ Ergebnisprotokoll enthält nur geprüften Commit, nicht geheime Versions-/Preisq
 - **Einrichtung (`interior.ts`):** Häuser und Burgen werden je Zweck möbliert (Küche, Tafel, Bibliothek, Werkstatt, Schankraum); nur speicherfreie Blöcke, Werkbänke sind in der Bridge als Möbel erlaubt, Redstone bleibt verboten.
 - **Lernen:** Alle 45 Minuten recherchiert der Free-Key mit Google-Suche Bau-Praktiken zu einem rotierenden Thema; die Wissensbasis (`<scope>knowledge`) fließt in Haus-, Stadt-, Geschichten- und Wahrzeichen-Entwürfe.
 - **Wachstum:** Der Stadtplan wächst ringweise bis Radius 12; danach gründet der Bot eine Schwesterstadt jenseits des Rands.
+
+### Eigenes Design-Studio
+
+Der Bot entwirft eigene Gebäude in der Bausprache **DesignScript** (`packages/city-planner/src/design*.ts`: Baukörper, Dachformen, Fassaden, Anbauten, eigene Motive, Einrichtung, Außenanlagen). Ablauf im Hintergrund, ohne das Bauen anzuhalten:
+
+1. **Auftrag:** das aktuelle Kapitel der Stadtgeschichte, sonst ein freier Entwurf (abwechselnd Häuser und alle drei Aufträge ein großes Wahrzeichen).
+2. **Entwurf:** Tier-1-Rolle `studio` (3.1 Pro → 4 Hydrogen → 3.8 Flash) mit Sprache, Stadtkontext, Web-Wissen, Bibliothekslektionen und eigenen Motiven.
+3. **Ansehen:** Kompilieren, isometrisch rendern (`renderIso`), Bildkritik über den Free-Key (Fallback Tier-1-`critic`).
+4. **Überarbeiten** bis 8/10 oder 4 Runden; gebaut wird ab 6/10 über die normale Phasen-Pipeline (`kind: "design"`).
+5. **Nachkontrolle:** Die echten Blöcke werden gerendert und bewertet; Skript, Urteil und Motive landen in der Entwurfsbibliothek (`<scope>designLibrary`), schwache Bauten kann der Stadtrundgang abreißen.
+
+Story-Kapitel warten auf ihren Studio-Entwurf (höchstens 3 Stunden), dazwischen wachsen Straßen und Generatorhäuser weiter. `status` zeigt `architect_studio`, `architect_studio_*` und `architect_design_library`.

@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fallbackDesign } from "@festas/city-planner";
+import { DesignStudio, parseVerdict, STUDIO_MAX_ITERATIONS, type StudioBrief, type StudioDeps } from "./design-studio.js";
+
+const brief: StudioBrief = { key: "Gilde#0", footprint: "plot", purpose: "civic", name: "Gildehalle", brief: "Eine Gildehalle am Markt." };
+
+function harness(scores: number[], options: { studioReady?: () => boolean; visionReady?: () => boolean } = {}) {
+  const meta = new Map<string, string>();
+  const calls: string[] = [];
+  let seen = 0;
+  const deps: StudioDeps = {
+    get: key => meta.get(key), set: (key, value) => { if (value) meta.set(key, value); else meta.delete(key); }, key: "t:",
+    studioReady: options.studioReady ?? (() => true),
+    async studio(request) {
+      calls.push(/previous|revise/i.test(request.systemPrompt) ? "revise" : "draft");
+      return { text: JSON.stringify(fallbackDesign(calls.length, "plot", "civic", `Entwurf ${calls.length}`)) };
+    },
+    visionReady: options.visionReady ?? (() => true),
+    async see(request) {
+      assert.equal(request.images.length, 1);
+      assert.deepEqual([...request.images[0].data.slice(1, 4)], [80, 78, 71], "a PNG is shown to the critic");
+      const score = scores[seen++] ?? 5;
+      return { model: "m", text: JSON.stringify({ score, strengths: ["Dach"], improve: ["Mehr Tiefe"], note: "ok" }) };
+    },
+    context: () => ({ brief: brief.brief, footprint: "plot", settlement: "A", identity: "x", climate: "plains", era: "EARLY_VILLAGE",
+      neighbours: [], practices: [] }),
+    log: () => undefined
+  };
+  return { studio: new DesignStudio(deps), calls, meta };
+}
+
+test("the studio drafts, looks at its rendering, revises until convinced and hands the best design over once", async () => {
+  const { studio, calls } = harness([5, 9]);
+  assert.equal(await studio.tick(() => brief), "drafted");
+  assert.equal(studio.statusFor("Gilde#0"), "working");
+  assert.equal(await studio.tick(() => brief), "judged");
+  assert.equal(await studio.tick(() => brief), "revised");
+  assert.equal(await studio.tick(() => brief), "ready");
+  assert.deepEqual(calls, ["draft", "revise"]);
+  assert.equal(studio.take("grand"), undefined, "footprint must match");
+  const taken = studio.take("plot", "Gilde#0");
+  assert.equal(taken?.score, 9);
+  assert.equal(studio.take("plot"), undefined, "a design is handed over only once");
+});
+
+test("weak designs stop after the iteration budget and are discarded instead of built", async () => {
+  const { studio } = harness([2, 3, 2, 3]);
+  let outcome = "";
+  for (let n = 0; n < 2 * STUDIO_MAX_ITERATIONS && outcome !== "ready"; n++) outcome = await studio.tick(() => brief);
+  assert.equal(outcome, "ready");
+  assert.equal(studio.take("plot"), undefined);
+});
+
+test("without model slots the studio rests and never blocks", async () => {
+  const { studio } = harness([9], { studioReady: () => false });
+  assert.equal(await studio.tick(() => brief), "resting");
+  assert.equal(await studio.tick(() => undefined), "resting");
+});
+
+test("built designs are judged from real blocks and teach later drafts with their motifs", async () => {
+  const { studio } = harness([8]);
+  const script = fallbackDesign(4, "plot", "civic", "Halle");
+  const entry = await studio.reviewBuilt({ name: "Halle", brief, script, designScore: 8, variant: "v",
+    blocks: [{ position: [0, 0, 0], state: "minecraft:stone" }, { position: [0, 1, 0], state: "minecraft:oak_planks" }], completion: 100 });
+  assert.equal(entry?.builtScore, 8);
+  assert.equal(studio.library().length, 1);
+  assert.match(studio.lessons()[0], /Halle/);
+});
+
+test("critic verdicts are bounded and sanitised", () => {
+  assert.equal(parseVerdict("kein json"), undefined);
+  const v = parseVerdict('{"score":"7","strengths":["<b>gut</b>"],"improve":["/op x mehr Tiefe"],"note":"https://x schön"}');
+  assert.equal(v?.score, 7);
+  assert.ok(!/[<>]/.test(v!.strengths[0]));
+});
