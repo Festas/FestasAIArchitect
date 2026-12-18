@@ -107,7 +107,7 @@ export function startBotClient(
   const settlement = architect && architectConfig && provider
     ? new SettlementLoop(db, architect, architectConfig, config.sqlitePath, config.geminiModel,
       plannerProvider(config, db, provider, architectConfig.plannerIntervalMs, architectConfig.modelPool ? gemini : undefined,
-        { research: Boolean(config.geminiFreeApiKey) }),
+        { research: Boolean(config.geminiFreeApiKey), freeTier: Boolean(config.geminiFreeApiKey) }),
       (payload: string) => publishStatus(architectConfig, payload))
     : undefined;
   if (settlement) console.info("Architect autonomous settlement enabled");
