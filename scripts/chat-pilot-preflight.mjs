@@ -151,6 +151,11 @@ bot-1 | Architect llm vision failed (max-tokens)
 bot-1 | Architect llm vision failed (http-403)
 bot-1 | Architect llm vision failed (network) FIXTURE-PAYLOAD
 bot-1 | Architect llm studio failed (http-server)
+bot-1 | Architect bridge isolated oak_door
+bot-1 | Architect bridge isolated oak_door FIXTURE-PAYLOAD
+bot-1 | Architect bridge confirmed 3
+bot-1 | Architect step bridge-reconciled
+bot-1 | Architect bridge confirmed 20
 bot-1 | failed with private payload FIXTURE-PAYLOAD
 LOGS
     ;;
@@ -177,6 +182,9 @@ esac
   assert.match(stdout, /^architect_llm_vision_failed_max-tokens=1$/m);
   assert.match(stdout, /^architect_llm_vision_failed_http-403=1$/m);
   assert.match(stdout, /^architect_llm_studio_failed_http-server=1$/m);
+  assert.match(stdout, /^architect_bridge_isolated_oak_door=1$/m);
+  assert.match(stdout, /^architect_bridge_confirmed_blocks=23$/m);
+  assert.match(stdout, /^architect_step_bridge-reconciled=1$/m);
   assert.doesNotMatch(stdout, /architect_llm_vision_failed_network/);
   assert.match(stdout, /^architect_survey_tiles=1$/m);
   assert.match(stdout, /^architect_renewal_retries=1$/m);

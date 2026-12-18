@@ -294,9 +294,12 @@ kein Snapshot der Umgebung. `architect_cells` gehört zum einen aktiven Weltkont
 30-Sekunden-Lease kann bei Fortschritt innerhalb von 120 Sekunden erneuert werden,
 auch während der neun Survey-Paare. Ein abgelaufener Lease erlaubt keine weitere
 Aktion. SQLite und Paper bilden **keine** gemeinsame Transaktion. Vor dem Versand wird
-`bridgePending` gespeichert. Bei verlorener Antwort wartet der Client bis zur Deadline
-und vergleicht die Welt mit Soll und Ausgangsmaterial. Unbestätigte Batches blockieren
-höchstens weitere 60 Sekunden; die abschließende Gesamtprüfung bleibt obligatorisch.
+`bridgePending` gespeichert. Bei einer verlorenen oder unklaren Antwort wartet der
+Client bis zur Deadline. Nach einer abschließenden Teilantwort kann er schon im
+nächsten Schritt zurücklesen. Ist jede Position entweder im Soll oder nachweislich
+noch im Ausgangszustand, zählt er nur die erfüllten Ziele und plant den Rest neu.
+Fremde Änderungen oder unklare Aufnahmen bleiben bis zu 60 Sekunden in Prüfung.
+Die abschließende Gesamtprüfung bleibt obligatorisch.
 
 ## 7. Zwei Gemini-Schlüssel, zwei unabhängige Entscheidungen
 
@@ -326,8 +329,10 @@ Prompts sind nicht dauerhaft gespeichert, Aufträge und Prüfungen schon.
 Hintergrundabstand: `max(ceil(60000/RPM), ceil((nächster RPD-Verfall−jetzt)/max(1,RPD−belegt)))`.
 Bei leerem Fenster und 1.000 RPD sind das 86,4 Sekunden. Dringliche Anfragen können
 kurzzeitig bis zum Minutenlimit vorziehen. `Retry-After` versteht Sekunden und HTTP-Datum.
-Kurze 429 beginnen bei mindestens einer Minute und verdoppeln die Wartezeit; Tagesfehler
-pausieren 24 Stunden. Grounding hat eine eigene Sperre von mindestens sechs Stunden.
+Kurze 429 und HTTP 5xx beginnen bei mindestens einer Minute und verdoppeln die Wartezeit
+bis auf 32 Minuten, bei längerem `Retry-After` bis zu 24 Stunden. Tagesfehler pausieren
+24 Stunden. Ein Serverfehler bleibt `http-server`, kein Quotenurteil oder Wechsel der
+Schlüssel. Grounding hat bei Quotenfehlern eine eigene Sperre von mindestens sechs Stunden.
 
 `escalationPolicy` verlangt JSON, kein Grounding und genau das konfigurierte Flaggschiff.
 Die Entscheidungsbelege kommen aus dem Programm:
@@ -370,10 +375,11 @@ verteiltes Exactly-once. Statusprojektion: `festas:ai:public_status`, 180 s.
 Dach/Hülle/Gewölbe/Takelage → Ausstattung → Gerüstabbau → Ist-Prüfung → Ortsdetails.
 Forge teilt Phasen bei 3.800 Zielen. `nearbyBatch` gruppiert über Schichten, maximal
 512 Ziele pro Bauphase, sonst 96, bis 512 X/Z-Spalten und 65.536 Rücklesepositionen.
-Wand und Stütze kommen vor abhängigen Blöcken. Der Client plant mit 47 Blöcken
-Reichweite, Paper prüft 48. Auf erfolgreiche Schreib- und Leseschritte folgen je 2 s,
-auf andere aktive Schritte 5 s, auf Leerlauf regulär bis 90 s. Das sind Wartezeiten,
-keine gemessene Rate.
+Wand und Stütze kommen vor abhängigen Blöcken. Bei einer eindeutigen Stützablehnung
+wartet nur der betroffene Block drei Minuten. Der Client plant mit 47 Blöcken
+Reichweite, Paper prüft 48. Nach Schreibbestätigung, Rücklesebestätigung,
+Teilabgleich oder Einzelrückstellung folgen je 2 s, auf andere aktive Schritte 5 s,
+auf Leerlauf regulär bis 90 s. Das sind Wartezeiten, keine gemessene Rate.
 
 **Paper:** Survival konfiguriert 90 gemeinsame RPCs/min, 16 Chunks/Aufnahme, zwei
 Chunks/Tick, zwei parallele Snapshot-Jobs, 5 s Lese- und 300 s maximales Build-Fenster.

@@ -329,6 +329,39 @@ test("gateway reserves a fixed token charge per image and enforces image limits"
 const studioConfig = { geminiModel: "gemini-3.5-flash-lite", priceTableVersion: "v1",
   inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 5_000_000, dailyTokenBudget: 2_000_000 };
 
+test("free 5xx responses preserve Retry-After and back off across restarts without becoming a quota or a paid call", async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  let attempts = 0;
+  t.mock.method(globalThis,"fetch",async () => {
+    attempts++;
+    if (attempts === 1) return new Response(null,{status:503,headers:{"Retry-After":new Date(Date.now()+135_000).toUTCString()}});
+    if (attempts === 3) return Response.json(payload);
+    return new Response(null,{status:502});
+  });
+  const restart = () => {
+    const router = route(db,new GeminiProvider("key",{disableThinking:true}),{async generateText(){assert.fail("paid spillover");}});
+    return plannerProvider(studioConfig,db,quotaLimited(db,router),60_000,router,{freeTier:true});
+  };
+  await assert.rejects(restart().studio(request),{cause:"http-server"});
+  t.mock.timers.tick(134_999);
+  assert.equal(restart().studioReady(),false);
+  await assert.rejects(restart().studio(request),QuotaDeferredError);
+  assert.equal(attempts,1);
+  t.mock.timers.tick(1);
+  await assert.rejects(restart().studio(request),{cause:"http-server"});
+  t.mock.timers.tick(119_999);
+  assert.equal(restart().freeReady(),false);
+  t.mock.timers.tick(1);
+  assert.equal((await restart().studio(request)).text,"ok");
+  await assert.rejects(restart().studio(request),{cause:"http-server"});
+  t.mock.timers.tick(60_000);
+  assert.equal(restart().freeReady(),true,"successful calls reset the exponential backoff");
+  assert.equal(attempts,4);
+  assert.equal(JSON.parse(db.getArchitectMeta("gemini-router-v1")!).paid.requests,0);
+});
+
 test("a refused free vision response reports only the cause and keeps its full unknown reservation", async t => {
   const db = new BotDatabase(":memory:");
   t.after(() => db.close());

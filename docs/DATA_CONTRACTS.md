@@ -50,6 +50,14 @@ Ausgangszustand erneut geprüft. Unter `minimum-tps` pausiert der Lauf. Für Anb
 zählt die Stütze unmittelbar vor dem Setzen, auch wenn sie im selben Paket früher kam.
 V2 übernimmt keine Schildertexte, Inventardaten, Befehle oder Flüssigkeiten als Ziel.
 
+Für `DENIED / Unsupported placement` prüft Paper in Antragsreihenfolge. **Nur ohne
+Skips** ist `appliedBlocks` der nullbasierte Index des abgelehnten Ziels: `skippedBlocks`
+enthält schon identische Blöcke des ganzen aktuellen Teilpakets, auch hinter der
+Fehlerstelle. Der Bot nutzt diesen Index ausschließlich zum zeitweisen Zurückstellen.
+Bei `partial` wird das Paket frisch zurückgelesen. Gemischte Ergebnisse zählen nur
+bei vollständigen Ausgangsmaterialien und ausschließlich Soll- oder Vorzuständen je
+Position. Die Zähler ersetzen weder diese Prüfung noch die Abnahme des Gesamtwerks.
+
 Vor jeder Weltänderung wird der Vorher-/Nachher-Zustand des gesamten Batches asynchron in `undo-<jobId>.jsonl` geschrieben und fsync-abgesichert. Manifest, Pausezustand und Audit-Log liegen im Plugin-Ordner; das Audit-Log rotiert begrenzt. Ein unvollständiges Journal wird nie automatisch wiederholt; nach Neustart muss Ist-/Soll-/Vorzustand geprüft und explizit `/architect undo <jobId>` (oder `build.undo`) benutzt werden. `/architect pause|resume|status|undo <jobId>` erfordert `festas.architect.admin`; Pause bleibt persistent und Fehler beim Schreiben lassen den Pfad pausiert. Redis nutzt den bestehenden privaten `festas:ai:rpc:requests`-Stream und `festas:ai:rpc:reply:<requestId>` mit höchstens zehn Minuten TTL; zusätzliche Ports/Namespaces gibt es nicht. Antwort- und Requestgrößen, Timeout, Batches, TPS und Jobrate sind hart begrenzt.
 
 `projectBatchRequest` hasht die JSON-Daten `{projectId,world,origin,blocks}` mit SHA-256.

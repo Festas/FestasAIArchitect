@@ -62,6 +62,19 @@ export class ProviderQuotaError extends Error {
   }
 }
 
+class ProviderServerError extends Error {
+  readonly scope = "short";
+  constructor(readonly retryAfterMs: number) {
+    super("Provider request failed", { cause: "http-server" });
+  }
+}
+
+function retryAfterMs(response: Response) {
+  const header = response.headers.get("retry-after");
+  const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : header ? Date.parse(header) - Date.now() : 0;
+  return Number.isFinite(delay) ? Math.min(86_400_000, Math.max(0, delay)) : 0;
+}
+
 function quotaError(response: Response, body: unknown): ProviderQuotaError {
   const details = object(object(body)?.error)?.details;
   const daily = Array.isArray(details) && details.some(detail => {
@@ -72,10 +85,7 @@ function quotaError(response: Response, body: unknown): ProviderQuotaError {
         return typeof quotaId === "string" && /PerDay/i.test(quotaId);
       });
   });
-  const header = response.headers.get("retry-after");
-  const delay = header && /^\d+$/.test(header) ? Number(header) * 1000 : header ? Date.parse(header) - Date.now() : 0;
-  return new ProviderQuotaError(daily ? "daily" : "short",
-    Number.isFinite(delay) ? Math.min(86_400_000, Math.max(0, delay)) : 0);
+  return new ProviderQuotaError(daily ? "daily" : "short", retryAfterMs(response));
 }
 
 export async function postJson(
@@ -93,8 +103,9 @@ export async function postJson(
         });
         const rateLimited = response.status === 429;
         if (rateLimited && !response.body) throw quotaError(response, undefined);
+        if (response.status >= 500) throw new ProviderServerError(retryAfterMs(response));
         if ((!rateLimited && !response.ok) || !response.body)
-          throw new Error("Provider response failed", { cause: response.status >= 500 ? "http-server" : response.status === 400 ? "http-bad-request" : `http-${response.status >= 400 && response.status < 500 ? response.status : "client"}` });
+          throw new Error("Provider response failed", { cause: response.status === 400 ? "http-bad-request" : `http-${response.status >= 400 && response.status < 500 ? response.status : "client"}` });
         const byteLimit = rateLimited ? Math.min(options.maxResponseBytes, 16_384) : options.maxResponseBytes;
         const length = response.headers.get("content-length");
         if (length !== null && (!/^\d+$/.test(length) || Number(length) > byteLimit)) {
@@ -133,7 +144,7 @@ export async function postJson(
     ]);
   } catch (error) {
     controller.abort();
-    if (error instanceof ProviderQuotaError) throw error;
+    if (error instanceof ProviderQuotaError || error instanceof ProviderServerError) throw error;
     throw new Error("Provider request failed", { cause: failureCategory(error) ?? "network" });
   } finally {
     if (timer !== undefined) clearTimeout(timer);

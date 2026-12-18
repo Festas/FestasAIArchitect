@@ -249,7 +249,8 @@ export function startBotClient(
         let workDelayMs = 5_000;
         activeArchitectTask = settlement.step(currentBot, active)
           .then(outcome => {
-            if (outcome === "bridge-written" || outcome === "bridge-confirmed") workDelayMs = 2_000;
+            if (outcome === "bridge-written" || outcome === "bridge-confirmed" ||
+                outcome === "bridge-reconciled" || outcome === "bridge-isolated") workDelayMs = 2_000;
             console.info(`Architect step ${outcome}`);
           })
           .catch((error: unknown) => {

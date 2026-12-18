@@ -131,13 +131,18 @@ Begonnene Terrassen und Nachpflanzungen bleiben gespeichert.
 
 ## Fehlerfälle und Eingriffe
 
-- **Kein Fortschritt:** Nach erfolgreichem Schreiben und Bestätigen wartet der Bot je
-  zwei Sekunden, bei anderer aktiver Arbeit fünf. Eine Phase sendet bis 512 Ziele,
+- **Kein Fortschritt:** Nach Schreiben, Bestätigung, Teilabgleich oder gezielter
+  Rückstellung wartet der Bot je zwei Sekunden, bei anderer aktiver Arbeit fünf.
+  Eine Phase sendet bis 512 Ziele,
   sonst bis 96. Ein `BOUNDS` kann die Clientreichweite vorübergehend von 47 auf fünf
-  senken. Bei `DENIED`/`CONFLICT` isoliert er 45 s lang einzelne Ziele und stellt
-  abgelehnte Einzelblöcke drei Minuten zurück. Fehlende Stützen oder nicht geladene
-  Chunks zuerst prüfen. Bei unerreichbaren Stellen kann `relocate` den Bot höchstens
+  senken. Bei eindeutiger Stützablehnung stellt er nur das abgelehnte Ziel drei
+  Minuten zurück (`architect_bridge_isolated_<material>`). Bei mehrdeutigem
+  `DENIED`/`CONFLICT` prüft er 45 s lang Einzelziele. Fehlende Stützen oder nicht
+  geladene Chunks zuerst prüfen. Bei unerreichbaren Stellen kann `relocate` den Bot höchstens
   192 Blöcke zu einem geprüften Standplatz versetzen.
+- **Teilantwort:** `architect_step_bridge-reconciled` zählt frisch abgeglichene
+  Mischpakete. `architect_bridge_confirmed_blocks` zählt darin nur erfüllte Ziele,
+  nicht pauschal die Paketgröße. Unerledigte Ziele bleiben im laufenden Bauauftrag.
 - **Antwortverlust:** `bridgePending` bleibt bis zur Rücklesung erhalten. Nach maximal
   60 s über der Deadline prüft der Loop die restliche Baustelle weiter. Erst die
   Abschlussprüfung entscheidet zwischen `built` und `partial`. Standortdetails v3
