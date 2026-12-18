@@ -96,11 +96,24 @@ Reihenfolge nach Nutzen pro Aufwand:
    tatsächlichen Cache-Treffer wäre der nächste Schritt, bevor Modelle gewechselt werden. Es wurden **keine**
    Modell-Einstellungen auf schwacher Evidenz geändert.
 
-## Was nicht belegt ist
+## Live-Nachweis und offene Punkte
 
-- Der Atlas wurde mit Fake-`BlueMapAPI` und echten Marker-Serialisierern getestet. Sichtbar auf der
-  Live-Karte ist er erst nach dem Plugin-Update und Neustart; der Screenshot-Workflow belegt das dann.
-- Das Aussehen der Karten wurde nicht an echtem Chunk-Material geprüft, solange der Architekt-Render
-  noch nicht gelaufen ist.
-- Die Annahme, dass Papers Plugin-Classloader BlueMap-Klassen über `join-classpath` sieht, wird durch den
-  Logeintrag `Architect atlas enabled; BlueMap found.` bestätigt, nicht vorab.
+Geprüft am Produktivserver nach dem Neustart mit FestasAIBridge 0.4.0:
+
+- Diagnose: `Enabling FestasAIBridge v0.4.0`, `atlas_bluemap=found`, `bridge_atlas=true`, `atlas.json` gespeichert
+  (22.759 Bytes), Paper bei 20,00 TPS (`tps_100:2000`), MSPT 5,7 ms, `bot_in_survival=true`.
+- Bot-Status: `architect_atlas_published=1`, `architect_atlas_bluemap_active=1`; `architect_atlas_unavailable=2`
+  stammen aus der Zeit vor dem Neustart (ältere Bridge) und zeigen den vorgesehenen Rückzug.
+- Screenshots des Workflows `BlueMap screenshots` (Artefakt, nicht im Repo): Auf `world` und `architect` stehen
+  die Sets `festas-atlas-regions` (4), `-constructs` (18 bzw. 19 Quader), `-chronicle` (1) und das versteckte
+  `-quality` (18 bzw. 19). Fremde Sets (`me.angeschossen.lands`, `CMIWarps`) blieben unberührt. Die Quader und
+  der Zivilisationsumriss liegen sichtbar über dem gerenderten Gelände und den Gebäuden.
+- Leere Sets entfallen: `festas-atlas-routes` fehlt, solange keine Beziehung zwischen Zivilisationen existiert.
+
+Noch offen:
+
+- Die Karte `architect` rendert mit einem Thread und war beim Test erst teilweise fertig (schwarze Flächen);
+  der Untergrund-Nutzen ist erst danach beurteilbar. Der Atlas selbst liegt bereits darüber.
+- Die Schematic-Bibliothek ist leer und wurde daher nie produktiv gewählt; die Pipeline ist durch Tests und die
+  Gegenprüfung belegt, nicht durch einen echten Bau auf dem Server.
+- Das Aussehen der Popups wurde nicht geprüft (nur die Marker und ihre Anzahl).
