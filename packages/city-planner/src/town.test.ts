@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateState } from "./block-states.js";
 import { encodeGround, generateStreet, STREET_CELL } from "./street.js";
-import { layoutTown, nextStreetToward, OPPOSITE, SIDE_STEP, streetDistances, streetLinks, townPlots, tradeCorridor, type TownCell } from "./town.js";
+import { corridorPenalty, layoutTown, nextStreetToward, OPPOSITE, SIDE_STEP, streetDistances, streetLinks, townPlots, tradeCorridor, type CorridorTile, type TownCell } from "./town.js";
 
 const houses: TownCell[] = [[0, 0], [1, 0], [0, 1], [-1, 0], [2, 1], [1, 2]].map(([i, j]) => ({ i, j, state: "built", kind: "residence" }));
 const cells: TownCell[] = [...houses, { i: 3, j: -1, state: "skipped", kind: "skipped" }];
@@ -74,4 +74,38 @@ test("street cells follow the terrain, keep trees and water untouched and use va
       b.state.includes("_slab")), "paving first, at ground level");
     assert.ok(plan.stances.length > 0);
   }
+});
+
+test("a priced corridor swerves around water and a ravine and never changes an unpriced route", () => {
+  const first = layoutTown({seed:12,center:[0,0],cells:[]});
+  const sites = [{i:0,j:0,state:"built",kind:"plaza"}];
+  const next = layoutTown({seed:5,center:[14,0],cells:sites});
+  const flat = tradeCorridor(first,next,sites)!;
+  assert.deepEqual(tradeCorridor(first,next,sites,new Map())!.link, flat.link, "no survey, same road");
+  const lake = (i:number,j:number) => i >= 4 && i <= 9 && j >= -1 && j <= 1;
+  const tiles = new Map<string,CorridorTile>();
+  for (let i = -4; i <= 24; i++) for (let j = -6; j <= 6; j++) {
+    tiles.set(`${i},${j}`, { slope:0, wet:lake(i,j) ? 300 : 0, caverns:0, obstacles:0, ravines:0 });
+  }
+  const around = tradeCorridor(first,next,sites,tiles)!;
+  assert.ok(flat.link.some(c => lake(c.i,c.j)), "the plain route would wade through the lake");
+  assert.ok(!around.link.some(c => lake(c.i,c.j)), "the priced route goes around it");
+  assert.equal(around.link[0].i, 0, "it ends on the built road");
+  assert.deepEqual([around.link.at(-1)?.i, around.link.at(-1)?.j], next.plaza);
+  for (const [n,cell] of around.link.slice(1).entries()) {
+    assert.equal(Math.abs(cell.i-around.link[n].i)+Math.abs(cell.j-around.link[n].j),1, "still contiguous");
+  }
+  // When the water has no end within reach, bridging beats an endless detour.
+  for (let i = 4; i <= 9; i++) for (let j = -40; j <= 40; j++) tiles.set(`${i},${j}`, { slope:0, wet:300, caverns:0, obstacles:0, ravines:0 });
+  const bridged = tradeCorridor(first,next,sites,tiles)!;
+  assert.ok(bridged.link.length <= flat.link.length + 2, "no absurd detour when every way is wet");
+});
+
+test("slope, ravines and unknown ground are priced in order of how much they hurt", () => {
+  const easy = { slope:0, wet:0, caverns:0, obstacles:0, ravines:0 };
+  assert.equal(corridorPenalty(easy), 0);
+  assert.ok(corridorPenalty(undefined) > 0 && corridorPenalty(undefined) < corridorPenalty({ ...easy, slope:1.2 }));
+  assert.ok(corridorPenalty({ ...easy, slope:1.2 }) < corridorPenalty({ ...easy, wet:150 }));
+  assert.ok(corridorPenalty({ ...easy, wet:150 }) < corridorPenalty({ ...easy, ravines:90 }));
+  assert.equal(corridorPenalty({ slope:9, wet:999, caverns:9, obstacles:9, ravines:999 }), 6 + 8 + 4 + 2 + 1);
 });

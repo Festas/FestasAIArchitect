@@ -1734,7 +1734,11 @@ export class SettlementLoop {
       const center: [number, number] = [plan.plaza[0] + Math.round(Math.cos(angle) * reach), plan.plaza[1] + Math.round(Math.sin(angle) * reach)];
       const sister = await this.nameTown(layoutTown({ seed: Math.floor(Math.random() * 2_147_483_647), center, cells }), charter, cells, valid);
       if (!valid()) return "paused";
-      const route = tradeCorridor(plan,sister,cells);
+      // The road between the towns follows what the scouts measured: it prefers dry, gentle ground over bridges and cliffs.
+      const span = Math.ceil(Math.max(Math.abs(sister.plaza[0]-plan.plaza[0]),Math.abs(sister.plaza[1]-plan.plaza[1]))/2) + plan.radius + sister.radius + 4;
+      const tiles = new Map(this.db.world.vicinity(this.key,Math.round((plan.plaza[0]+sister.plaza[0])/2),
+        Math.round((plan.plaza[1]+sister.plaza[1])/2),span).reverse().map(t => [cellKey(t.i,t.j),t] as const));
+      const route = tradeCorridor(plan,sister,cells,tiles);
       const from = this.director.region(plan,charter,this.state.era() ?? "PIONEER_CAMP");
       this.db.transaction(() => {
         this.db.setArchitectMeta(this.key + "townsDone", JSON.stringify([...towns, { plaza: plan!.plaza, name: plan!.names.plaza }].slice(-24)));
