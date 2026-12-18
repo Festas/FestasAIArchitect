@@ -18,7 +18,7 @@ Die Trennlinie verläuft **nicht** zwischen TypeScript und Java:
 | `packages/bot-client` | Node.js 22, Mineflayer, Chat, Budget-Gateway, `SettlementLoop`, Studio, SQLite, physische Ausführung |
 | `packages/city-planner`, `packages/verifier` | Stadtplan, Expertenrezepte, DesignScript, Zustandsregistry, Kollision, Wegsuche, PNG-Renderer; außerdem isolierte Blueprint- und Testjob-APIs |
 | `packages/voxel-forge`, `packages/world-brain` | Parametrische Geometrie, Skill-Interpreter, Prüfung, räumliche Analyse, Archive, Ziele, Lern- und Quotenstand |
-| `plugins/paper-ai-bridge` im AI-Repo | Java 25, Gradle, `FestasAIBridge` 0.3.0 für Paper 26.2. Lebende Welt, Claims, Besitz, Hauptthread-Mutationen und Journal |
+| `plugins/paper-ai-bridge` im AI-Repo | Java 25, Gradle, `FestasAIBridge` 0.4.0 für Paper 26.2. Lebende Welt, Claims, Besitz, Hauptthread-Mutationen, Journal und BlueMap-Atlas |
 | `FestasMinecraftServer` | Velocity, ViaVersion/ViaBackwards, Survival und natürliche Weltpersistenz, `survival/plugins/FestasAIBridge/config.yml`, Redis-ACLs, JAR-Staging, Neustart und Diagnose. Keine zweite Java-Quelle |
 
 ```text
@@ -35,7 +35,8 @@ SQLite ↔ SettlementLoop ↔ CityArchitect ↔ privates Redis RESP2 ↔ BridgeW
 Die Minecraft-Verbindung liefert Präsenz, Bewegungen, die Ansicht eines Spielers und
 optionale Survival-Handlungen. Sie ersetzt nicht die Bridge. Kein RCON, öffentlicher
 HTTP-/WebSocket-Server, WorldEdit oder Schematic-Upload schreibt die Live-Welt.
-Sponge-`.schem` und Manifest gehören zum lokalen Blueprint-Katalog. Die externe
+Sponge-`.schem` und Manifest gehören zum lokalen Blueprint-Katalog; ein importiertes
+`.schem` aus `schematics/` wird zu einem normalen Forge-Plan und läuft durch dieselbe Bridge. Die externe
 Modellverbindung ist HTTPS REST `v1beta/models/<model>:generateContent` mit
 `x-goog-api-key`, kein LLM-SDK. GitHub Actions/SSH transportieren Releases, keine Bauzüge.
 
@@ -366,6 +367,14 @@ Beim ersten Upgrade werden potenziell bezahlte Altreservierungen desselben UTC-T
 einmal übernommen. Das kann den bezahlten Pfad bis Mitternacht vollständig sperren.
 Unklare Providerantworten behalten ihre Reservierung. Details:
 [Kostenkontrolle](docs/SECURITY_AND_COST_CONTROL.md).
+
+## Ökosystem-Erweiterung: Atlas und Schematics
+
+Der Architekt veröffentlicht sein Weltgedächtnis als Marker-Sets auf der öffentlichen BlueMap
+(`atlas.publish` über dieselbe Redis-Bridge, kein neuer Port, keine Blockänderung). Importierte Sponge-
+Schematics (`packages/voxel-forge/src/sponge.ts`, `SchematicLibrary`) sind eine weitere Art von
+Bauaufträgen (`kind: schematic`); die Bibliothek wird leer ausgeliefert. Begründung, Gegenprüfung und
+Roadmap: [`docs/ECOSYSTEM_EVALUATION.md`](docs/ECOSYSTEM_EVALUATION.md).
 
 ## IPC, Ausführung und Abnahme
 
