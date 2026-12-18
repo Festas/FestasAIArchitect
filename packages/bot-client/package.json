@@ -10,6 +10,7 @@
   "private": true,
   "dependencies": {
     "@festas/city-planner": "1.0.0",
+    "@festas/masterplan": "1.0.0",
     "@festas/shared": "1.0.0",
     "@festas/verifier": "1.0.0",
     "@festas/voxel-forge": "2.0.0",

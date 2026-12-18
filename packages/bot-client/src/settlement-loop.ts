@@ -39,6 +39,9 @@ import {
   decodeSite, demolishState, designOf, encodeSite, houseState, streetState, surveyStreet, inspectLandmark, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
   designState, LegacyPlotSchema, replayGarden, rotationToward, surveyParcel, weatheredFabric, type Apron, type GrandEntry, type GrandKind, type GrandRecipe, type LandmarkState
 } from "./landmark.js";
+import { GigaBuilder, type GigaHost } from "./giga/orchestrator.js";
+import type { AtelierLLM } from "./giga/atelier.js";
+import { botReader, findStance } from "./giga/read.js";
 
 /** Cells that carry streets, plazas, parks or a running demolition rather than a building. */
 const INFRASTRUCTURE = new Set(["landmark", "street", "plaza", "park", "bridge", "demolition", "skipped"]);
@@ -113,6 +116,7 @@ export class SettlementLoop {
   private readonly studio?: DesignStudio;
   private studioWork?: Promise<void>;
   private readonly director: WorldDirector;
+  private readonly giga?: GigaBuilder;
   private readonly directory: string;
   private readonly owner = crypto.randomUUID();
   private readonly radius: number;
@@ -144,6 +148,7 @@ export class SettlementLoop {
     }
     this.key = `town:${scope}:`;
     this.director = new WorldDirector(db,this.key,new SchematicLibrary(join(dirname(path),"schematics")));
+    if (cfg.giga) this.giga = new GigaBuilder(db, this.key);
     if (planner.studio && planner.see && planner.studioReady && planner.visionReady) {
       this.studio = new DesignStudio({
         get: key => db.getArchitectMeta(key) ?? undefined, set: (key, value) => db.setArchitectMeta(key, value), key: this.key,
@@ -172,7 +177,8 @@ export class SettlementLoop {
     this.db.setArchitectMeta(key, String(Date.now()+300_000));
   }
   feedback(player: string) { this.state.feedback(player); }
-  hasJob() { return Boolean(this.db.settlementWork(this.key) || this.db.getArchitectMeta(this.key+"details")); }
+  /** True while there is physical work to do; an active gigabuild also counts, so its scouting and planning hops run on the short cadence. */
+  hasJob() { return Boolean(this.db.settlementWork(this.key) || this.db.getArchitectMeta(this.key+"details") || this.giga?.active()); }
   async settleBackground() { await this.studioWork; }
 
   /** Zero-token housekeeping: mirror the archive, civilizations and chronicle onto the public live map. */
@@ -184,7 +190,7 @@ export class SettlementLoop {
     const defer = (minutes:number) => this.db.setArchitectMeta(after,String(now+minutes*60_000));
     let document;
     try {
-      document = this.director.atlas(this.bounds.world,charter.name);
+      document = this.director.atlas(this.bounds.world,charter.name,this.giga?.footprints());
     } catch {
       console.warn("Architect atlas unavailable");
       defer(30);
@@ -341,7 +347,7 @@ export class SettlementLoop {
             .filter(([, at]) => at > Date.now());
           for (const [key] of denied) parked.add(key);
           const blocks = nearbyBatch(bot, job.blocks, this.advance("bridgeCursor"), p, this.reach(),
-            Date.now() < this.singleUntil ? 1 : job.landmark ? 512 : 96, parked, condition, marine);
+            Date.now() < this.singleUntil ? 1 : job.landmark ? job.schematic.startsWith("giga-") ? 1024 : 512 : 96, parked, condition, marine);
           if (blocks.length) {
             const before = blocks.map(({position: [x,y,z]}) => bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name)
               .map(name => name === undefined ? undefined : "minecraft:" + name);
@@ -578,6 +584,11 @@ export class SettlementLoop {
           return "sign";
         }
       }
+      if (this.giga && this.bridgeBuild && this.giga.active() && this.state.charter()) {
+        // An active gigabuild runs on the short work cadence, outside the slow town-planning interval.
+        const outcome = await this.gigaStep(bot, valid, walker, 0);
+        if (outcome) return outcome;
+      }
       if (Date.now() < this.nextSurvey) return "idle";
       this.nextSurvey = Date.now() + this.interval;
       const charter = this.state.charter();
@@ -620,10 +631,16 @@ export class SettlementLoop {
       const target = free && this.bridgeBuild && this.planner.critiqueReady?.() && this.planner.critique ? this.state.reviewTarget() : undefined;
       const grand = this.bridgeBuild && this.landmarkDue();
       const scout = inTown && plan && works > 0 && Date.now() >= Number(this.db.getArchitectMeta(this.key+"scoutAfter") ?? 0);
+      const gigaWant = this.giga && this.bridgeBuild ? this.giga.want({ works, now: Date.now() }) : undefined;
       const decision = this.director.decide({ infrastructure:inTown && (!plan || plan.streets.some(s => !this.db.getArchitectCell(s.i,s.j))),
         available:free,grand,weak:Boolean(weak),rebuild,survey:Boolean(scout),works,
+        giga:Boolean(gigaWant?.ready),gigaActive:Boolean(gigaWant?.active),
         review:Boolean(audit || free && pendingReview && this.planner.review || target),
         lore:Boolean(plan && inTown && !currentChapter(this.arcProgress()) && this.planner.ready()) });
+      if (decision.goal === "gigabuild" && this.giga) {
+        const outcome = await this.gigaStep(bot, valid, walker, works);
+        if (outcome) return outcome;
+      }
       if (decision.goal === "renewal" && weak) return this.planDemolition(bot,weak.i,weak.j,charter);
       if (decision.goal === "critique" && audit) {
         const mask = this.db.world.mask(this.key,audit.id);
@@ -887,7 +904,9 @@ export class SettlementLoop {
   }
 
   /** A phase with only a few stubborn blocks left moves on quickly; a final rescan and repair follow anyway. */
-  private stallLimit(missing: number, total: number) {
+  private stallLimit(missing: number, total: number, giga = false) {
+    // Gigabuild packages hold dozens of phases; a few stubborn blocks must not cost minutes each.
+    if (giga) return missing <= Math.max(6, total * 0.03) ? 40_000 : 4 * 60_000;
     return missing <= Math.max(4, total * 0.03) ? 3 * 60_000 : 10 * 60_000;
   }
 
@@ -1389,7 +1408,7 @@ export class SettlementLoop {
     if (saved.id !== job.id || placed > (saved.placed ?? -1)) {
       this.db.setArchitectMeta(key, JSON.stringify({ id: job.id, placed, at: now }));
       if (placed < job.blocks.length) return;
-    } else if (placed < job.blocks.length && now - (saved.at ?? now) < this.stallLimit(job.blocks.length - placed, job.blocks.length)) return;
+    } else if (placed < job.blocks.length && now - (saved.at ?? now) < this.stallLimit(job.blocks.length - placed, job.blocks.length, job.schematic.startsWith("giga-"))) return;
     if (placed < job.blocks.length) console.warn(`Architect landmark phase stalled ${placed}/${job.blocks.length}`);
     let state: LandmarkState | undefined;
     try { state = JSON.parse(this.db.getArchitectMeta(this.key + "landmark") || "null") ?? undefined; } catch { state = undefined; }
@@ -1402,21 +1421,21 @@ export class SettlementLoop {
       const site = next.phase < next.siteChunks
         ? decodeSite(this.db.getArchitectMeta(`${this.key}landmarkSite${next.phase}`) ?? "", next.origin) : [];
       if (next.phase < next.siteChunks && !site.length) {
-        if (state.kind === "demolish") throw new Error("Missing demolition phase");
+        if (state.kind === "demolish" || state.kind === "giga") throw new Error("Missing demolition phase");
         // A missing platform phase is skipped; the castle phases still follow.
         next.phase = next.siteChunks;
       }
-      this.say(bot, `${state.name}: ${PHASE_WORDS[designPhaseName(next)] ?? "nächster Bauabschnitt"} (${next.phase + 1}/${next.phases}).`);
+      if (state.kind !== "giga") this.say(bot, `${state.name}: ${PHASE_WORDS[designPhaseName(next)] ?? "nächster Bauabschnitt"} (${next.phase + 1}/${next.phases}).`);
       this.db.transaction(() => {
         this.db.setArchitectMeta(this.key + "landmark", JSON.stringify(next));
-        if (state.kind !== "demolish") this.db.setArchitectMeta(`${this.key}landmarkSite${state.phase}`, "");
+        if (state.kind !== "demolish" && state.kind !== "giga") this.db.setArchitectMeta(`${this.key}landmarkSite${state.phase}`, "");
         this.db.setSettlementWork(this.key);
         this.store(landmarkJob(next, this.mode, job.town ?? state.name, site));
       });
       return "landmark-phase";
     }
     // Revisit earlier stalled phases after adjacent blocks have provided support.
-    const targets = state.kind === "demolish" ? this.demolitionBlocks(state) : landmarkBlocks(state);
+    const targets = state.kind === "demolish" ? this.demolitionBlocks(state) : state.kind === "giga" ? this.gigaBlocks(state) : landmarkBlocks(state);
     const final = inspectLandmark(bot,targets,strict);
     if (final.missing.length && !job.repair) {
       const repair = PhysicalProjectSchema.parse({
@@ -1439,6 +1458,7 @@ export class SettlementLoop {
         !["air","dirt","grass_block"].includes(baseBlock(b.state)))) : [];
       return this.finishDemolition(state,final.missing.length,final.unknown,ruins);
     }
+    if (state.kind === "giga") return this.finishGiga(bot,state,targets.length,complete,final.missing.length);
     const mask = this.observed(bot,targets);
     const kind = state.kind === "forge" ? job.purpose : state.kind === "street" ? job.purpose === "street" ? "road" : job.purpose
       : state.kind === "design" && state.cells !== 1 ? "grand-design" : state.kind ?? "castle";
@@ -2250,7 +2270,7 @@ export class SettlementLoop {
 
   private store(job: PhysicalProject) {
       // Replanting retains all nine partial parcels until the whole site passes readback.
-      if (job.purpose !== REPLANT) this.record(job,"pending");
+      if (job.purpose !== REPLANT && !job.schematic.startsWith("giga-")) this.record(job,"pending");
       this.db.setSettlementWork(this.key, JSON.stringify(job));
       this.db.setArchitectMeta(this.key+"cursor","0");
       this.db.setArchitectMeta(this.key+"turns","0");
@@ -2297,6 +2317,129 @@ export class SettlementLoop {
     await new Promise(resolve => setTimeout(resolve, 1_500));
     console.info("Architect bridge relocated");
     return true;
+  }
+
+  // ---- gigabuilds: master-planned projects far from the home settlement --------------------------------------
+
+  private gigaHost(bot: Bot, valid: () => boolean, walker?: SurvivalActions): GigaHost {
+    return {
+      bot, alive: valid,
+      travel: (x, z) => walker ? this.gigaTravel(bot, walker, x, z) : Promise.resolve("failed"),
+      queue: (state, chunks) => this.queueGiga(state, chunks),
+      llm: this.gigaLlm(),
+      note: summary => this.director.note("build", summary),
+      say: text => this.say(bot, text),
+      now: () => Date.now()
+    };
+  }
+
+  private async gigaStep(bot: Bot, valid: () => boolean, walker: SurvivalActions, works: number) {
+    const outcome = await this.giga!.step(this.gigaHost(bot, valid, walker), works);
+    // An active project owns the bot: with nothing to do it waits instead of improvising ordinary houses on the site.
+    return outcome ?? (this.giga!.active() ? "giga-waiting" : undefined);
+  }
+
+  /** The studio adapter: free key for everything routine, one flagship call for the founding concept only. */
+  private gigaLlm(): AtelierLLM | undefined {
+    const planner = this.planner;
+    if (!planner.studio || !planner.studioReady) return undefined;
+    const parse = (text: string): unknown => {
+      try { return JSON.parse(text); } catch { /* fall through to the outermost braces */ }
+      const from = text.indexOf("{"), to = text.lastIndexOf("}");
+      if (from < 0 || to <= from) return undefined;
+      try { return JSON.parse(text.slice(from, to + 1)); } catch { return undefined; }
+    };
+    return {
+      ready: () => planner.studioReady!(),
+      json: async ({ system, user, maxOutputTokens }) => {
+        try {
+          const response = await planner.studio!({ systemPrompt: system, userMessage: user, responseFormat: "json",
+            maxOutputTokens: Math.min(maxOutputTokens, 8_192), timeoutMs: 90_000 });
+          return parse(response.text);
+        } catch { return undefined; }
+      },
+      founding: planner.milestone ? async ({ system, user, districts }) => {
+        try {
+          const response = await planner.milestone!({ kind: "macro-civilization-planning", newDistricts: districts, founding: true },
+            { systemPrompt: system, userMessage: user, responseFormat: "json", maxOutputTokens: 4_096, timeoutMs: 120_000 });
+          return response ? parse(response.text) : undefined;
+        } catch { return undefined; }
+      } : undefined,
+      visionReady: () => Boolean(planner.visionReady?.()),
+      see: async (png, system, user) => {
+        if (!planner.see) return undefined;
+        try {
+          const response = await planner.see({ systemPrompt: system, userMessage: user, maxOutputTokens: 1_024, timeoutMs: 60_000,
+            images: [{ mimeType: "image/png", data: png }] });
+          return response ? parse(response.text) : undefined;
+        } catch { return undefined; }
+      }
+    };
+  }
+
+  /**
+   * One hop toward a point: a server-checked relocation to a safe stance up to 110 blocks away, or a walk when the
+   * relocation is cooling down or refused.
+   */
+  private async gigaTravel(bot: Bot, walker: SurvivalActions, x: number, z: number): Promise<"arrived" | "moved" | "failed"> {
+    const [px, py, pz] = coords(bot.entity.position);
+    const dx = x - px, dz = z - pz, distance = Math.hypot(dx, dz);
+    if (distance <= 8) return "arrived";
+    const reader = botReader(bot);
+    const ux = dx / distance, uz = dz / distance;
+    let stance: Position | undefined;
+    if (distance > 40) {
+      search: for (const back of [0, 14, 28]) {
+        const reach = Math.min(110, distance - 6) - back;
+        if (reach < 20) break;
+        for (const lateral of [0, 14, -14, 30, -30]) {
+          stance = findStance(reader, Math.round(px + ux * reach - uz * lateral), Math.round(pz + uz * reach + ux * lateral), py);
+          if (stance) break search;
+        }
+      }
+      if (stance && await this.relocate(bot, stance)) return "moved";
+    }
+    const target: Position = stance ?? [Math.round(px + ux * Math.min(distance, 24)), py, Math.round(pz + uz * Math.min(distance, 24))];
+    try {
+      await walker.travelToward(target);
+      return "moved";
+    } catch (error) {
+      if (!(error instanceof Unreachable || error instanceof ClaimUnavailable)) console.warn("Architect gigabuild walk failed");
+      return "failed";
+    }
+  }
+
+  /** A package is a normal multi-phase landmark job whose blocks live in the site chunks, like a demolition. */
+  private queueGiga(state: LandmarkState, chunks: string[]) {
+    state.name ||= "Großprojekt";
+    const first = decodeSite(chunks[0] ?? "", state.origin);
+    if (!first.length) throw new Error("Empty gigabuild package");
+    const job = landmarkJob(state, this.mode, state.name, first);
+    this.db.transaction(() => {
+      this.db.setArchitectMeta(this.key + "landmark", JSON.stringify(state));
+      chunks.forEach((chunk, n) => this.db.setArchitectMeta(`${this.key}landmarkSite${n}`, chunk));
+      this.store(job);
+    });
+  }
+
+  private gigaBlocks(state: LandmarkState) {
+    return Array.from({ length: state.siteChunks }, (_, n) => {
+      const chunk = this.db.getArchitectMeta(`${this.key}landmarkSite${n}`);
+      if (!chunk) throw new Error("Missing gigabuild phase");
+      return decodeSite(chunk, state.origin);
+    }).flat();
+  }
+
+  /** A finished package never touches the town's cell table: it belongs to the project, not to a parcel. */
+  private finishGiga(bot: Bot, state: LandmarkState, total: number, complete: boolean, missing: number) {
+    this.db.transaction(() => {
+      for (let n = 0; n < state.siteChunks; n++) this.db.setArchitectMeta(`${this.key}landmarkSite${n}`, "");
+      this.db.setSettlementWork(this.key);
+      this.db.setArchitectMeta(this.key + "landmark", "");
+      this.giga?.onPackage(this.gigaHost(bot, () => true), state, complete, Math.max(0, total - missing));
+    });
+    console.info(`Architect gigabuild package ${complete ? "complete" : "partial"} ${total - missing}/${total}`);
+    return complete ? "giga-package-done" : "giga-package-partial";
   }
 
   /** Moves the bot to the nearest free standing spot 4–10 blocks away that the bridge authorises. */

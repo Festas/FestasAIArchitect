@@ -18,6 +18,10 @@ import type { Position } from "@festas/shared";
 import { BotDatabase } from "./database.js";
 import { SurvivalQueue, reserved } from "./survival.js";
 import { SurvivalActions, Unreachable } from "./survival-actions.js";
+import { Heightfield } from "@festas/masterplan";
+import { GigaBuilder, type GigaHost } from "./giga/orchestrator.js";
+import { parseMeta } from "./giga/types.js";
+import { tally } from "./giga/packages.js";
 
 const bounds = { world: "world", min: [-50, 50, -50] as Position, max: [50, 100, 50] as Position };
 const job = {
@@ -110,9 +114,9 @@ test("guarded Paper construction bypasses material gathering and reconciles a lo
   assert.deepEqual(actions, []);
 });
 
-function establishedTown(db:BotDatabase, extent=50, delaySnapshot?:() => void) {
+function establishedTown(db:BotDatabase, extent=50, delaySnapshot?:() => void, extra:Partial<ConstructorParameters<typeof SettlementLoop>[2]> = {}) {
   const {bot} = setup();
-  const area = {world:"world",min:[-extent,50,-extent],max:[extent,100,extent]};
+  const area = {world:"world",min:[-extent,extra.minY ?? 50,-extent],max:[extent,extra.maxY ?? 100,extent]};
   const scope = createHash("sha256").update(JSON.stringify(area)).digest("hex").slice(0,32);
   const key = `town:${scope}:`;
   const site = { biomes:[{name:"minecraft:plains",columns:400}],elevation:{min:64,median:64,max:64},
@@ -169,7 +173,7 @@ function establishedTown(db:BotDatabase, extent=50, delaySnapshot?:() => void) {
   const restart = () => new SettlementLoop(db,reader,{
     world:"world",zone:{minX:-extent,maxX:extent,minZ:-extent,maxZ:extent},minY:50,maxY:100,
     maxRadiusCells:2,intervalMs:0,plannerIntervalMs:1200000,resourceMode:"HYBRID_DEPOT",bridgeReach:47,
-    bridgeBuild:true,redisHost:"",redisPort:0,redisUsername:"",redisPassword:""
+    bridgeBuild:true,redisHost:"",redisPort:0,redisUsername:"",redisPassword:"",...extra
   },":memory:","model",{ready:() => false,async call(){throw new Error("free provider on cooldown");}});
   return { key,town,director,regionId,reader,live,bot,restart,step:() => restart().step(bot,() => true),batches:()=>batches };
 }
@@ -1432,4 +1436,51 @@ test("a bot standing beside its own sign steps aside instead of stalling on an u
   assert.equal(await loop.step(bot, () => true), "bridge-stepped-aside");
   assert.deepEqual(ops, ["frontier", "relocate"]);
   assert.equal(await loop.step(bot, () => true), "bridge-unavailable", "relocation is rate limited");
+});
+
+test("a gigabuild package goes through the physical pipeline, resumes after every restart and never touches the town", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const {key,bot,live,reader,step,batches} = establishedTown(db,900,undefined,{giga:true,minY:0,maxY:200});
+  const snapshot = reader.snapshot.bind(reader);
+  reader.snapshot = (async (op,min,max,schema,action) => {
+    if (op !== "relocate") return snapshot(op,min,max,schema,action);
+    // The server teleports the bot to the authorised stance; the fake world has to move it by hand.
+    const here = bot.entity.position;
+    bot.entity.position = here.offset(min[0] + 0.5 - here.x,min[1] - here.y,min[2] + 0.5 - here.z);
+    return schema.parse({schemaVersion:1,snapshotId:crypto.randomUUID(),claimRevision:"a",bounds:{world:"world",min,max},
+      capturedAt:new Date().toISOString(),
+      columns:[{x:min[0],z:min[2],biome:"minecraft:plains",surfaceY:min[1],waterY:null,slope:0,claim:"allowed"}]});
+  }) as typeof reader.snapshot;
+  const townCells = JSON.stringify(db.listArchitectCells());
+  const giga = new GigaBuilder(db,key);
+  const host:GigaHost = { bot,alive:() => true,now:() => Date.now(),travel:async () => "arrived",
+    queue:() => { throw new Error("seed host must not queue"); },note:() => undefined,say:() => undefined };
+  assert.equal(await giga.step(host,12),"giga-founded");
+  const id = giga.active()!.id;
+  const row = db.getGiga(id)!;
+  const meta = parseMeta(row.meta);
+  const ground = new Heightfield(-270,-270,541,541);
+  for (let x=-270;x<=270;x++) for (let z=-270;z<=270;z++) ground.set(x,z,64,undefined,"minecraft:plains");
+  Object.assign(meta,{center:[0,0],y:64,stage:"concept",seed:31337});
+  meta.atelier.waits = 12;
+  db.putGiga({...row,meta:JSON.stringify(meta),terrain:ground.serialize()});
+
+  const outcomes:string[] = [];
+  for (let n=0;n<120 && !outcomes.includes("giga-package-done") && !outcomes.includes("giga-package-partial");n++) {
+    outcomes.push(await step());
+    t.mock.timers.tick(6_000);
+  }
+  const tail = outcomes.slice(-6).join();
+  assert.ok(outcomes.includes("giga-concept") && outcomes.includes("giga-revised-final"),tail);
+  assert.ok(outcomes.includes("giga-package-done"),tail);
+  const after = parseMeta(db.getGiga(id)!.meta);
+  assert.equal(tally(after.tiles!).done,1,"the first tile is closed");
+  assert.ok(batches() >= 1 && live.size > 300,`${live.size} blocks placed`);
+  assert.equal(db.settlementWork(key),undefined,"the package leaves no job behind");
+  assert.ok(!db.getArchitectMeta(key+"landmark"));
+  assert.ok(!db.getArchitectMeta(key+"landmarkSite0"));
+  assert.equal(JSON.stringify(db.listArchitectCells()),townCells,"the town's cell table is untouched");
+  assert.throws(() => db.world.mask(key,id),/Missing construct mask/,"no parcel record for a gigabuild");
 });

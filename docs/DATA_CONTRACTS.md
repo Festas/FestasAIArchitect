@@ -293,6 +293,40 @@ Vor dem Senden einer physischen Aktion wird `intent` dauerhaft gespeichert. Dana
 
 Die Präsenz liest ausschließlich lokal aus SQLite: `getActiveExecutorJob` liefert nur genau einen schema-validen Executor-Job im Zustand `executing`, solange ein nicht abgelaufener Lease existiert. Das ändert weder SQLite v3 noch aktiviert es einen Executor oder liest zusätzliche Redis-Keys. Der Präsenz-Pathfinder sucht höchstens acht Blöcke nach sicherem trockenem Boden und folgt einem aktiven Job nur innerhalb seiner Bounds und bis höchstens 64 Blöcke Entfernung; Abbauen, Platzieren und Türenöffnen bleiben deaktiviert. Ohne sicheren/erreichbaren Weg wird gestoppt. Eine feste Statusmeldung wird höchstens alle fünf Minuten gesendet. Ein ausstehender Serverwechsel darf nach erfolgreichem Senden des Route-Befehls durch ein Mineflayer-`respawn`-Event oder eine exakte Systemmeldung bestätigt werden; Spielerchat ist kein Routing-Signal.
 
+## Gigabuild-Zustand (`giga_projects`, additiv in SQLite v3)
+
+Quelle: `packages/bot-client/src/database.ts`, `giga/types.ts`. Die Tabelle wird mit `CREATE TABLE IF NOT EXISTS` angelegt, die
+`user_version` bleibt 3. Es gibt keinen neuen Redis-Key und keine neue Bridge-Operation: Pakete sind normale
+Landmark-Aufträge (`kind: giga`).
+
+```sql
+CREATE TABLE giga_projects (
+  id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+  status TEXT NOT NULL,            -- scouting | planning | building | complete | abandoned
+  name TEXT NOT NULL,
+  meta TEXT NOT NULL,              -- GigaMeta (JSON, klein, wird oft geschrieben)
+  plan TEXT NOT NULL DEFAULT '',   -- MasterPlan (JSON, gepackt), nur bei neuer Fassung geschrieben
+  terrain TEXT NOT NULL DEFAULT '',-- Heightfield (zlib, base64)
+  raster TEXT NOT NULL DEFAULT '', -- PlanRaster nach der Geländeanpassung (zlib, base64)
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX giga_projects_scope ON giga_projects (scope, status);
+```
+
+`GigaMeta` (`v:1`) hält Stufe (`scout, concept, revise, verify, fit, build, done`), Heimat, Zentrum, Seed, Archetyp, Baukasten,
+Erkundungsfortschritt (`scout.waypoints/next/rejected/tries`), Atelier (`round, rounds[], bestScore, step, llmCalls, paid,
+waitUntil, waits, knobs, thoughts`), Kachelzustand (`tiles.state`: je Zeichen `.` offen, `d` fertig, `p` teilweise, `s`
+nichts zu bauen), die laufende Kachel (`current`) und bei Fernwegen `leg`. `parseMeta` lehnt unbekannte Fassungen ab; ein
+beschädigter Zustand beendet das Projekt als `abandoned`, nie die Schleife.
+
+Weitere Schlüssel in `architect_meta`: `<scope>gigaLessons` (`GigaLessons`, höchstens 60 000 Zeichen), `<scope>gigaNext`
+(frühester Beginn des nächsten Projekts) und für das laufende Paket `<scope>landmark` plus `<scope>landmarkSite{n}`
+(je 3 800 Blöcke, höchstens 60 Chunks; größere Kacheln werden geteilt). Ein Paket schreibt weder die Zellentabelle noch
+das Weltarchiv der Stadt.
+
+`ConstructFootprint` (Weltarchiv-Karte für den Atlas) kennt die optionalen Felder `title` und `story`; der Atlas zeigt sie
+als Beschriftung und Beschreibung. Neue Atlas-Arten: `giga` („Großprojekt“, Fläche) und `fernweg` (Linie).
+
 ## Redis: Keys, Lebensdauer und Transport
 
 | Key/Channel | Typ / Zugriff | Zweck |

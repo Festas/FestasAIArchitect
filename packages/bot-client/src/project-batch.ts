@@ -19,6 +19,10 @@ export const NATURAL_TERRAIN = new Set([
   "firefly_bush", "leaf_litter", "short_dry_grass", "tall_dry_grass", "wildflowers", "glow_lichen", "vine",
   "sandstone", "red_sandstone", "mud", "sugar_cane", "pumpkin", "melon", "brown_mushroom", "red_mushroom", "cactus",
   "azalea", "flowering_azalea", "azalea_leaves", "flowering_azalea_leaves", "mangrove_roots",
+  // Mountain flanks and badlands that terraforming has to cut through.
+  "terracotta", "orange_terracotta", "white_terracotta", "red_terracotta", "yellow_terracotta", "brown_terracotta", "light_gray_terracotta",
+  "calcite", "dripstone_block", "basalt", "smooth_basalt", "packed_ice", "blue_ice",
+  ...["coal", "iron", "copper", "gold", "redstone", "lapis", "diamond", "emerald"].flatMap(ore => [`${ore}_ore`, `deepslate_${ore}_ore`]),
   ...["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak"]
     .flatMap(wood => [`${wood}_log`, `${wood}_leaves`])
 ]);

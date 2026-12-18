@@ -34,6 +34,8 @@ export interface ArchitectConfig {
   frontier?: boolean;
   bridgeBuild?: boolean;
   bridgeReach?: number;
+  /** Master plans and gigabuilds far from the home settlement (needs frontier and bridgeBuild). */
+  giga?: boolean;
   /** Allow policy-approved flagship milestones within both daily breakers. */
   modelPool?: boolean;
   redisHost: string;
@@ -118,6 +120,7 @@ export function loadArchitectConfig(env: NodeJS.ProcessEnv): ArchitectConfig | u
     zone: { minX: limits.minX, maxX: limits.maxX, minZ: limits.minZ, maxZ: limits.maxZ },
     frontier: env.ARCHITECT_FRONTIER === "true" && !env.AI_SETTLEMENT_BOUNDS,
     bridgeBuild: env.ARCHITECT_BRIDGE_BUILD === "true",
+    giga: env.ARCHITECT_GIGA === "true" && env.ARCHITECT_FRONTIER === "true" && env.ARCHITECT_BRIDGE_BUILD === "true" && !env.AI_SETTLEMENT_BOUNDS,
     modelPool: env.ARCHITECT_MODEL_POOL === "true",
     bridgeReach: Math.min(95, Math.max(1, Number.parseInt(env.ARCHITECT_BRIDGE_REACH ?? "5", 10) || 5)),
     intervalMs,

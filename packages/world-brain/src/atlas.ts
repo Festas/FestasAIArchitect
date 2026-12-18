@@ -27,7 +27,8 @@ const KINDS: Record<string, { label: string; color: string; route?: boolean }> =
   aircraft: { label: "Flugzeug", color: "#7bc8e8" }, spaceship: { label: "Raumschiff", color: "#7bc8e8" },
   mountain: { label: "Berg", color: "#8a8a6a" }, grader: { label: "Terrasse", color: "#8a8a6a" },
   riverbank: { label: "Ufer", color: "#5f9ea0" }, ruin: { label: "Ruine", color: "#808080" },
-  schematic: { label: "Importierter Bau", color: "#d9a066" }
+  schematic: { label: "Importierter Bau", color: "#d9a066" },
+  giga: { label: "Großprojekt", color: "#e3a21a" }, fernweg: { label: "Fernweg", color: "#c9a45a", route: true }
 };
 
 const EVENTS: Partial<Record<ChronicleEntry["event"], string>> = {
@@ -81,7 +82,7 @@ function constructs(input: AtlasInput) {
   const markers: AtlasMarker[] = [];
   for (const item of input.constructs) {
     const { footprint: f } = item, look = style(item.kind);
-    const label = plain(`${look.label} ${item.id.slice(0, 6)}`, 80);
+    const label = plain(item.title ?? `${look.label} ${item.id.slice(0, 6)}`, 80);
     const rows: Array<[string, string]> = [
       ["Art", look.label], ["Status", STATUS[item.disposition] ?? item.disposition],
       ["Bewertung", `${item.score.toFixed(1)} von 10`], ["Gebaut", day(item.builtAt)],
@@ -92,10 +93,10 @@ function constructs(input: AtlasInput) {
     const color = ruin ? "#808080" : item.disposition === "partial" ? "#d9534f" : look.color;
     if (look.route && f.centre.length >= 2) {
       markers.push({ type: "line", id: slug("c", item.id), label, points: f.centre.map(([x, y, z]) => [x, y+1, z] as [number, number, number]),
-        color, width: item.kind === "bridge" ? 5 : 4, detail: detail(label, rows) });
+        color, width: item.kind === "bridge" ? 5 : 4, detail: detail(label, rows, item.story) });
     } else {
       markers.push({ type: "area", id: slug("c", item.id), label, points: outline(item), minY: f.y0, maxY: f.y1+1, color,
-        opacity: item.disposition === "active" ? 0.35 : 0.22, extrude: true, detail: detail(label, rows) });
+        opacity: item.disposition === "active" ? 0.35 : 0.22, extrude: true, detail: detail(label, rows, item.story) });
     }
   }
   return markers.slice(0, 500);

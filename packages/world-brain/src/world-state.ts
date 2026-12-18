@@ -385,7 +385,7 @@ export class PersistentWorldGraph {
 }
 
 export type WorldGoal =
-  | "survey" | "infrastructure" | "seed-build" | "critique" | "renewal" | "lore";
+  | "survey" | "infrastructure" | "seed-build" | "critique" | "renewal" | "lore" | "gigabuild";
 
 export interface GoalCandidate {
   goal: WorldGoal;
@@ -412,13 +412,13 @@ export interface WorldBrainDecision {
 }
 
 const WorldBrainDecisionSchema = z.object({
-  goal: z.enum(["survey", "infrastructure", "seed-build", "critique", "renewal", "lore"]),
+  goal: z.enum(["survey", "infrastructure", "seed-build", "critique", "renewal", "lore", "gigabuild"]),
   chosenAt: z.number().int().nonnegative(),
   productiveMode: z.enum(["llm", "cpu"]),
   score: z.number().finite().min(0).max(1)
 }).strict();
 
-const CPU_GOALS = new Set<WorldGoal>(["survey", "infrastructure", "seed-build", "critique", "renewal"]);
+const CPU_GOALS = new Set<WorldGoal>(["survey", "infrastructure", "seed-build", "critique", "renewal", "gigabuild"]);
 
 export class AutonomousWorldOrchestrator {
   constructor(private readonly store: WorldBrainStore, private readonly now: () => number = Date.now) {}

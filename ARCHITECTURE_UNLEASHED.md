@@ -380,6 +380,18 @@ ausgeliefert. Die Bildkritik arbeitet mit einer festen Rubrik und einer Fehlerli
 (`tradeCorridor`, Dijkstra). Begründung, Gegenprüfung und Roadmap:
 [`docs/ECOSYSTEM_EVALUATION.md`](docs/ECOSYSTEM_EVALUATION.md).
 
+## Gigabuilds: Meisterplan statt Kachelwerk
+
+Die Stadtgenerierung in Zellen (`layoutTown`, 20 × 20, achsparallele Straßen, Drehungen nur in 90°-Schritten) kann weder
+abwechslungsreiche noch sehr große Anlagen erzeugen. Deshalb gibt es daneben einen zweiten Weg, der erst plant und dann
+baut: `packages/masterplan` (Vektorplan, Geländemodell, Geländeanpassung, deterministischer Kachel-Kompilierer, 8 Layouts,
+47 Gebäuderollen × 15 Baukästen, Gewebe aus Straßen, Mauern, Feldern, Brücken und Hainen, 19 Wahrzeichenarten) und
+`packages/bot-client/src/giga/` (Platzsuche, Vermessung, Atelier mit bis zu 6 Revisionsrunden, Bauen in 40 × 40-Paketen,
+Fernwege, Lernen). Der Lauf nutzt dieselbe geschützte Bridge, denselben Landmark-Pfad und dieselben zwei Schlüssel
+wie alles andere (Routine frei, ein bezahlter Aufruf höchstens für das Gründungskonzept). Der Weltdirektor kennt dafür ein
+Ziel `gigabuild`. Aufbau, Zustandsmaschine, Grenzen: [`docs/GIGABUILD.md`](docs/GIGABUILD.md); Tabelle und Schlüssel:
+[`docs/DATA_CONTRACTS.md`](docs/DATA_CONTRACTS.md).
+
 ## IPC, Ausführung und Abnahme
 
 `RedisBridgeClient` schreibt JSON im Feld `payload` nach `festas:ai:rpc:requests`.

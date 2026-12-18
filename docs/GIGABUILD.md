@@ -1,0 +1,162 @@
+# Gigabuilds: Meisterplan statt Kachelwerk
+
+Stand: Paket `packages/masterplan` und Bot-Seite `packages/bot-client/src/giga/`. Der Schalter ist standardmäßig aus
+(`ARCHITECT_GIGA`, siehe unten). „Getestet“ heißt: automatischer Test in diesem Repository. Was nur auf dem echten
+Server prüfbar ist, steht unter „Ehrliche Grenzen“.
+
+## Warum der Bot immer dasselbe gebaut hat
+
+Die Ursachen sind im Code nachweisbar, nicht vermutet:
+
+| Ursache | Fundstelle (vor diesem Umbau) |
+| --- | --- |
+| Die Stadt ist ein Raster aus Zellen von 20 × 20 Blöcken, Straßen laufen achsparallel. | `city-planner/src/town.ts`, `layoutTown` |
+| Häuser kennen nur die Drehungen 0°, 90°, 180°, 270°; die Generatoren haben wenige feste Grundrisse. | `city-planner/src/generators/*` |
+| Es gibt höchstens einen Bauauftrag gleichzeitig, jede Zelle wird einzeln gewürfelt. | `settlement-loop.ts` |
+| Es gibt keinen Gesamtplan: Plätze, Wege und Gebäude entstehen nacheinander ohne Bezug. | – |
+
+Das ist für eine Siedlung in Stückchen in Ordnung, aber es kann weder ein Tempelbezirk von über 500 × 500 Blöcken noch
+eine Burgstadt mit Feldern ringsum entstehen. Ergebnis war genau das, was beobachtet wurde: gleiche Kacheln.
+
+## Überblick
+
+```text
+ Platz suchen ─► vermessen ─► Konzepte ─► Revisionsrunden ─► Sichtprüfung ─► Anpassung ─► Bauen ─► Fernweg
+ (Frontier)      (3D-Höhen)   (LLM/Regeln)  (bis 6, Kritiker)  (Bild, frei)   (Terraforming)  (40×40)    (zum Nachbarn)
+```
+
+Alles läuft als **neue Art von Landmark-Auftrag** (`kind: giga`) über dieselbe geschützte Bridge wie bisher. Es gibt
+keinen neuen Port, keinen neuen Befehl und keine Kommandos auf dem Server.
+
+### 1. Platz suchen und vermessen (`giga/orchestrator.ts`, `giga/read.ts`)
+
+* Gegründet wird erst nach mindestens sechs gewöhnlichen Bauten der Heimatsiedlung und einer Abkühlzeit von 3 Stunden
+  (`GIGA_DEFAULTS`: `minWorks 6`, `cooldownMs`, Abstand 380–900 Blöcke, Scanradius 270).
+* Der Bot wählt Kandidaten, die mindestens 420 Blöcke von Heimat, verworfenen Orten und früheren Projekten entfernt
+  sind, und läuft ein Sechseckgitter von Aussichtspunkten ab (relokalisiert bis 110 Blöcke weit über die Bridge, sonst zu
+  Fuß). An jedem Punkt liest er Höhen, Wasseroberfläche, Biom und Felsigkeit (`scanColumn`, `scanArea`) in ein
+  `Heightfield` (Boden, Wasser, Biom je Säule).
+* Schon der erste Blick kann den Platz verwerfen (zu viel Wasser, zu steil, zu wenig sichtbar). Danach bewertet
+  `scoreSite` Ebenheit, Wasserzugang, Aussicht und Baugrund; erst dann beginnt der Entwurf.
+
+### 2. Atelier: Konzept, Kritik, Revision (`giga/atelier.ts`, `masterplan/{review,revise}.ts`)
+
+1. **Konzept.** Mit dem freien Schlüssel (Studio-Pfad) schlägt das Modell mehrere Ideen vor: Archetyp, Baukasten, Name,
+   Geschichte, Radius, Regler. Für die Gründung eines neuen Großprojekts darf **einmal** der bezahlte Flaggschiff-Pfad
+   (`milestone('macro-civilization-planning', {founding:true, newDistricts≥3})`) genutzt werden; er unterliegt beiden
+   Tagesgrenzen und fällt bei Sperre nicht auf den bezahlten Schlüssel zurück. Ohne Modell (Kontingent erschöpft, kein
+   gültiges JSON) entwirft ein regelbasierter Entwurfsgeber dieselben Kandidaten, passend zu Gelände und
+   bisherigen Projekten (kein Archetyp/Baukasten doppelt hintereinander, `Experience.signatures`).
+2. **Kritik.** `reviewPlan` ist deterministisch und kostet keine Tokens. Sie prüft unter anderem: Gitterlook
+   (`orthogonal`: Anteil der Straßenlänge und der Gebäude auf den 0°/90°-Achsen), Straßenhierarchie, Türen zur Straße
+   (`isolated`, `back_door`), Sackgassen, Überlappungen, Bauen auf Wasser oder Steilhang, Erdarbeiten je Säule, Straßen über
+   Wasser, Zentrum und Dichtegefälle, Leere, Eintönigkeit und Wiederholung (`monotone`, `repetition`). Ergebnis ist eine
+   Note von 0 bis 10 mit Fehlercodes samt Handlungsanweisung.
+3. **Revision.** Bis zu 6 Runden: Das Modell (oder die Regelrevision `revise.ts`) bekommt die Fehlerliste und ändert
+   Regler, Archetyp oder Seed. Eine Änderung wird nur übernommen, wenn die Note nicht schlechter wird (höchstens
+   −0,05), sonst bleibt der alte Plan. Die Revision endet, wenn der Entwurf mindestens Note 8 hat (`GOOD_ENOUGH`), das
+   Modell zufrieden ist, keine Verbesserung mehr gefunden wird, Note 9 erreicht ist oder die sechste Runde vorbei ist.
+   Jede Runde steht als Satz im Chronicle („Runde 3: 7,4/10 …“).
+4. **Sichtprüfung.** Der Plan wird als Draufsicht gerendert (`planview.ts`, keine Engine nötig) und, wenn das Bildmodell
+   verfügbar ist, einmal bewertet. Bei Note ≤ 5 wird mit den genannten Mängeln nachgebessert, sofern die Regelnote nicht
+   sinkt. Die Bildprüfung läuft über den freien Schlüssel (`see` → `primary`), nie über den bezahlten.
+5. **Anpassung ans Gelände (`fit.ts`).** Der Plan wird auf den Höhen platziert; Straßen bekommen Längsneigung und
+   Brücken über Wasser, Gebäude und Plätze werden terrassiert, Böschungen und Wälle laufen verrundet aus. Das Ergebnis
+   ist ein `FitReport {earthworks, gradedColumns, moved, dropped, notes}`. Elemente, die nicht passen, werden verschoben
+   oder gestrichen, nicht hineingequetscht.
+
+### 3. Bauen in Paketen (`giga/packages.ts`, `masterplan/compile.ts`)
+
+* Der Plan wird in **Kacheln von 40 × 40** zerlegt (`makeTiles`). Der Bot beginnt in der Mitte (Burg, Tempel) und arbeitet
+  nach außen; leere Kacheln werden übersprungen.
+* Pro Kachel entsteht ein Paket: `buildPackage` kompiliert **nur diese Kachel** deterministisch (Terraforming → Gewebe aus
+  Straßen/Mauern/Feldern → Struktur → Detail), vergleicht mit der gelesenen Welt und schreibt nur Unterschiede. Ein
+  Neustart erzeugt dieselben Blöcke; schon platzierte Blöcke werden nicht erneut gesetzt (getestet: idempotent).
+* Pakete sind gewöhnliche Mehrphasen-Landmarks (`landmarkSite{n}`-Chunks in `architect_meta`, höchstens 60 Chunks,
+  sonst wird die Kachel geteilt). Die Bridge überschreibt nur Luft, Pflanzen und natürliches Gelände (`writable`,
+  `NATURAL_TERRAIN`); Gebautes bleibt unberührt.
+* Gigabuild-Blöcke berühren **nie** die Zellentabelle der Stadt (`director.built`, `record`, `store`). Ein Abbruch oder
+  Neustart verliert höchstens die laufende Kachel; sie wird als „teilweise“ (`p`) vermerkt und später nicht endlos
+  wiederholt.
+* Während eines aktiven Projekts baut der Bot keine „Improvisationshäuser“ auf der Baustelle, sondern wartet
+  (`giga-waiting`) und läuft auf der kurzen Taktung (5 s statt 90 s).
+
+### 4. Fernwege (`giga/route.ts`)
+
+Ist ein Projekt fertig, entsteht ein Weg zurück zum Ausgangspunkt: ein A\*-Pfad über das vermessene Gelände. Steigung
+(quadratisch), Wasser und dichter Wald verteuern ihn, zu steile Schritte sind gesperrt, und eine Brücke über offenes
+Wasser darf höchstens `maxSpan` Blöcke lang sein (die Brückenplatte bleibt eben). Der Weg wird in Etappen gebaut; seine
+Oberfläche folgt dem Baukasten. Er erscheint als Linie in der BlueMap („Fernweg“).
+
+### 5. Lernen (`GigaLessons`)
+
+Nach jedem Projekt schreibt der Bot eine Lektion: Archetyp/Baukasten, Note, Zahl der Runden, offene Mängel, unvollständige
+Kacheln. `GigaLessons` sammelt Verlauf (letzte 24), häufigste Fehlercodes, kurze Erkenntnisse (letzte 12) und die besten
+Regler je Archetyp. Der nächste Entwurf meidet die zuletzt gebauten Kombinationen und startet mit den besten Reglern.
+Das Gedächtnis liegt in `architect_meta`, nicht im Modell: Es wirkt auch ohne LLM.
+
+## Das Paket `packages/masterplan`
+
+| Baustein | Inhalt |
+| --- | --- |
+| `plan.ts`, `ctx`, `raster` | Vektorplan (`MasterPlan.elements`: Straße, Mauer, Platz, Feld, Hain, Park, Gebäude, Monument, Terrasse) und `PlanRaster`; Ebenen: terraform < fabric < structure < detail |
+| `terrain.ts`, `terraform.ts` | `Heightfield`, Säulenplanung mit Böschungen und Gründung; Wasser, Eis, Gestein und Erze zählen als natürlich |
+| `archetypes/` | 8 Layouts: `citadel_city` (Burg in der Mitte, Ringstraßen, Mauer, Felder), `temple_complex` (Prozessionsachse, Höfe), `organic_village`, `terraced_hill_town`, `harbor_town`, `fortress_stronghold`, `monastery_gardens`, `ruined_realm`. Dazu `Namer` (Namen je Baukasten) |
+| `buildings/` | 47 Rollen × 15 Baukästen (`timber_town`, `gothic_stone`, `nordic`, `sunlit_sandstone`, `terracotta_mesa`, `sakura_shrine`, `jungle_ruin`, `deep_dwarven`, `harbor_brick`, `steam_copper`, `pale_elven`, `dark_fortress`, `bamboo_grove`, `prismarine_deep`, `royal_marble`); `designBuilding` zieht ein Genom (Maße, Dachform, Gliederung, Zierrat), `compileBuilding` baut es in **jedem Winkel** (nicht nur 90°) |
+| `fabric/` | Straßen (Allee, Gasse, Ring, Prozessionsweg, Damm …), Mauern und Türme, Plätze, Felder, Haine, Parks, Brücken, Docks, 10 Baumarten, Bodenbelag |
+| `monuments/` | Wahrzeichen (siehe unten) |
+| `site.ts` | `scoreSite`, `rankArchetypes`, `pickSites` |
+| `review.ts`, `revise.ts`, `fit.ts`, `planview.ts` | Kritiker, Revision, Geländeanpassung, Vorschau (PNG) |
+
+Alles ist deterministisch aus Seed und Gelände; Rechenzeit ungefähr 0,6–1,7 s pro Gesamtplan.
+
+### Wahrzeichen
+
+Alle 19 Arten haben einen eigenen Baumeister (`designMonument` / `compileMonument`, deterministisch, in jedem Winkel,
+Größe 16–160): `ziggurat`, `step_pyramid`, `temple_hall` (Säulenhalle, Hypostyl, ostasiatisch), `pagoda` (5–9 Stockwerke),
+`keep`, `castle` (Ringmauer, Türme, Graben, Vorburg mit Brunnen, Kaserne, Stall, Schmiede), `gatehouse`, `cathedral`
+(Kreuzform, Strebepfeiler, Rosette, Westtürme mit Spitzen), `amphitheater`, `obelisk_avenue`, `colonnade`, `round_tower`,
+`lighthouse`, `henge`, `torii_avenue`, `mausoleum`, `observatory`, `colossus` (vier Posen), `fountain_court`.
+`castle`, `keep`, `temple_hall` und `henge` kennen einen Regler `ruin` (0–1) für zerfallene, bemooste Fassungen.
+Jede Art wird getestet auf: gültige und erlaubte Blockzustände, nichts außerhalb des Grundrisses, **keine schwebenden
+Blöcke**, Determinismus und Kachel-Unabhängigkeit (zwei Fenster ergeben dieselben Blöcke).
+
+## Karte und Beobachtbarkeit
+
+Auf der BlueMap erscheinen Gigaprojekte als Fläche „Großprojekt“ (Titel, Geschichte, Archetyp, Fortschritt in Kacheln) und
+Fernwege als Linie (`ConstructFootprint.title/story` sind optionale Erweiterungen, siehe `docs/DATA_CONTRACTS.md`).
+Jede Idee, Revisionsrunde und Lektion steht zusätzlich im Chronicle (`director.note`).
+
+## Betrieb
+
+| Schalter | Wirkung |
+| --- | --- |
+| `ARCHITECT_GIGA=true` | schaltet Gigabuilds ein; erfordert `ARCHITECT_FRONTIER=true`, `ARCHITECT_BRIDGE_BUILD=true` und **kein** `AI_SETTLEMENT_BOUNDS` |
+| Server | `FestasAIBridge` muss die zusätzlichen Materialien kennen (`allowed-materials`, `replaceable-materials`); Prüfskript: `node scripts/bridge-allowlist.mjs <config.yml> [--print]` |
+
+Quota: Alles Routinemäßige (Konzepte, Revisionen, Namen, Bildprüfung) läuft über den freien Schlüssel mit dem bestehenden
+Pacer; der bezahlte Schlüssel wird höchstens einmal je Projekt für das Gründungskonzept gefragt und nur, wenn beide
+Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwürfen weiter (Null-Token-Pfad).
+
+## Tests
+
+* `packages/masterplan`: Fundament (Heightfield, Terraforming, Materialien), je Archetyp ein Plan auf Testgelände,
+  Gebäude- und Gewebe-Generatoren, Wahrzeichen.
+* `packages/bot-client/src/giga.test.ts`: Zustandsmaschine mit simulierter Welt (Gründung, Erkundung, Konzept, Revision,
+  Anpassung, erstes Paket, Fertigstellung, Lektion, Fernweg), A\*-Routen, Kacheln, Paket-Idempotenz, Atelier mit
+  kaputten Modellantworten.
+* `packages/bot-client/src/survival.test.ts`: ein Paket läuft durch die echte Schleife (Entwurf bis `giga-package-done`),
+  mit Neustart nach jedem Schritt, Platzwechsel des Bots und unveränderter Zellentabelle der Stadt.
+
+## Ehrliche Grenzen
+
+* **Reichweite und Tempo.** Die Bridge setzt 128 Blöcke je Tick und der Bot erreicht 47 Blöcke. Ein Gigaprojekt mit
+  Hunderttausenden Blöcken braucht Stunden bis Tage, in Paketen mit Pausen; sehr hohe Türme (über etwa 47 Blöcke über
+  dem Standort) werden in Etappen erreichbar gemacht oder bleiben teilweise.
+* **Nur offline geprüft:** der Ablauf ist mit simulierter Welt und Bridge getestet. Wie sich Pakete auf dem echten
+  Server (Chunk-Laden, Lag, Claims) verhalten, zeigt erst der Betrieb.
+* `mining_town` (Bergbaustadt) ist als Archetyp **nicht** umgesetzt; `ruined_realm` hat teils große Mauerlücken, die
+  Pilgerstadt des Tempelkomplexes ist dünn besiedelt.
+* Dächer in ungewöhnlichen Winkeln (z. B. 37°, 133°) sehen unruhiger aus als in 0°/45°/90°; Höfe können Nachbargrundstücke
+  berühren. Der Platz ist dicht bepflanzt.
+* Die Sichtprüfung ist nur so gut wie die Vorschau (Draufsicht/Isometrie); sie ersetzt keinen Spaziergang.
