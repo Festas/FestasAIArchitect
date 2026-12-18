@@ -5,7 +5,7 @@ import { QuotaDeferredError } from "@festas/world-brain";
 import { BotDatabase } from "./database.js";
 import { ProviderQuotaError } from "./llm-http.js";
 import { WorldDirector, assessBuild } from "./world-director.js";
-import { generateHouse, fallbackHouse, layoutTown } from "@festas/city-planner";
+import { fallbackGarden, generateGarden, generateHouse, fallbackHouse, layoutTown } from "@festas/city-planner";
 import { ArchitecturalCharterSchema, SettlementEraSchema } from "@festas/shared";
 
 test("the world director stores real completed positions, selects an old low-score replacement and learns from feedback", t => {
@@ -136,6 +136,25 @@ test("vision failures yield to newer work across restarts without mistaking quot
   t.mock.timers.tick(3_600_000);
   assert.equal(await resume().critique(ok),true);
   assert.equal(await resume().critique(ok),false);
+});
+
+test("a delayed visual verdict for an earlier mask cannot consume the repaired site's review", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const key = "town:repair:";
+  const director = new WorldDirector(db,key);
+  const {blocks} = generateGarden(fallbackGarden(1,"Ufer","plains"));
+  const item = { id:"garden",kind:"garden",region:"A",i:1,j:3,baseY:0,mask:blocks.slice(0,400),
+    complete:false,expected:blocks.length };
+  director.built(item);
+  const completed = await director.critique(async () => {
+    // A fresh inspection can have identical summary statistics to its predecessor.
+    director.built({ ...item, repair:true });
+    return {model:"free",text:'{"score":1,"note":"Veralteter Eindruck"}'};
+  });
+  assert.equal(completed,false);
+  assert.equal(await director.critique(async () => ({model:"free",text:'{"score":7,"note":"Neuer Eindruck"}'})),true);
+  assert.ok(!director.advice().some(s => s.includes("Veralteter Eindruck")));
 });
 
 test("a renewal campaign finishes neighbouring plots across a road before a distant block, rechecking scores", t => {

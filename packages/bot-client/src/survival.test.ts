@@ -2,14 +2,14 @@ import test from "node:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { ArchitecturalCharterSchema, LivingBuildRequestSchema, PhysicalProjectSchema, SettlementEraSchema, validateBuildApplyRequest } from "@festas/shared";
-import { fallbackHouse, layoutTown } from "@festas/city-planner";
+import { ArchitecturalCharterSchema, baseBlock, LivingBuildRequestSchema, PhysicalProjectSchema, SettlementEraSchema, validateBuildApplyRequest } from "@festas/shared";
+import { fallbackGarden, fallbackHouse, generateGarden, layoutTown } from "@festas/city-planner";
 import { quotaLimited } from "./architect-provider.js";
 import { SnapshotUnavailable, type CityArchitect } from "./architect-loop.js";
 import { ProviderQuotaError } from "./llm-http.js";
 import { designViewKey, SettlementLoop } from "./settlement-loop.js";
 import { PIPELINE, WorldDirector } from "./world-director.js";
-import { decodeSite, demolishState, houseState, landmarkBlocks, landmarkJob } from "./landmark.js";
+import { decodeSite, demolishState, houseState, landmarkBlocks, landmarkJob, parcelOrigin } from "./landmark.js";
 import { actionAllowed } from "./project-site.js";
 import assert from "node:assert/strict";
 import type { Bot } from "mineflayer";
@@ -246,6 +246,123 @@ test("only an unambiguous support rejection parks a target; slice-wide skip tota
   assert.equal(await step(),"bridge-reconciled");
   assert.equal(await step(),"bridge-isolated");
   assert.deepEqual(sent[2].sort(),sent[1].slice(1,3).sort(),"do not guess which of the remaining targets failed");
+});
+
+test("a loaded but distant submerged pier can be approached from its bank when the walk is blocked",async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const {key,reader,step,bot,live,batches} = establishedTown(db,140);
+  const bed = Array.from({length:20},(_,n) => n > 4 && n < 16 ? -10 : 0);
+  const bridge = landmarkJob({id:crypto.randomUUID(),kind:"forge",purpose:"bridge",name:"Fluss",lore:"",
+    origin:[100,64,0],i0:5,j0:0,cells:1,rotation:0,phase:0,phases:3,siteChunks:0,started:Date.now(),
+    recipe:{source:{id:"crossing",kind:"bridge",width:5,span:20,style:"arch",bed}}},"HYBRID_DEPOT","Aue");
+  for (let x=95;x<=105;x++) for (let z=-5;z<=5;z++) {
+    live.set(`${x},54,${z}`,"stone");
+    for (let y=55;y<64;y++) live.set(`${x},${y},${z}`,"water");
+    live.set(`${x},64,${z}`,"air");
+  }
+  assert.ok(bridge.blocks.some(b => live.get(String(b.position)) === "water"));
+  db.setSettlementWork(key,JSON.stringify(bridge));
+  const read = bot.blockAt;
+  bot.blockAt = point => {
+    const block = read(point);
+    if (block?.name === "water" || block?.name === "air") block.boundingBox = "empty";
+    return block;
+  };
+  Object.assign(bot,{registry:minecraftData("1.21.4"),pathfinder:{setGoal() {},
+    *getPathFromTo() { yield {result:{status:"noPath",path:[]}}; }}});
+  const snapshot = reader.snapshot;
+  reader.snapshot = async (op,min,max,schema) => {
+    if (op !== "relocate") return snapshot(op,min,max,schema);
+    const [x,y,z] = min;
+    assert.ok(Math.abs(z) > 5 && y === 65,"use the actual shore rather than teleporting into water");
+    bot.entity.position = bot.entity.position.offset(x-2,0,z);
+    return schema.parse({schemaVersion:1,snapshotId:crypto.randomUUID(),claimRevision:"a",
+      bounds:{world:"world",min,max},capturedAt:new Date().toISOString(),
+      columns:[{x,z,surfaceY:y,waterY:null,claim:"allowed",biome:"minecraft:river",slope:0}]});
+  };
+  assert.equal(await step(),"bridge-relocated");
+  assert.equal(batches(),0,"no distant write");
+  assert.equal(await step(),"bridge-written");
+  assert.equal(await step(),"bridge-confirmed");
+  assert.ok(bridge.blocks.every(b => live.get(String(b.position)) === baseBlock(b.state)));
+});
+
+test("a rotated partial garden is replanted from matching archive evidence only, then checked as a whole across restarts",async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const {key,regionId,step,live,bot,reader,batches} = establishedTown(db,100);
+  const recipe = {...fallbackGarden(1,"Ufer","plains"),style:"landscape" as const,width:41,depth:49,pond:true};
+  const id = crypto.randomUUID(), label = `garden-${id}`;
+  const [ox,oz] = parcelOrigin(2,-1,generateGarden(recipe,90));
+  const reference = landmarkBlocks({kind:"garden",recipe,rotation:90,origin:[ox,64,oz]});
+  bot.entity.position = bot.entity.position.offset(58,0,0);
+  const gaps = reference.filter(b => b.position[0] > 62 && b.position[0] < 77 &&
+    ["minecraft:blue_orchid","minecraft:fern"].includes(b.state)).slice(0,2);
+  assert.equal(gaps.length,2);
+  const mask = reference.filter(b => !gaps.includes(b));
+  for (const b of mask) live.set(String(b.position),baseBlock(b.state));
+  db.world.record({scope:key,id,regionId,kind:"garden",i:2,j:-1,baseY:64,version:"old",builtAt:1,
+    mask,disposition:"partial",score:4});
+  const entry = {kind:"garden",name:recipe.name,recipe,reviews:[]};
+  db.setArchitectMeta(key+"landmarks",JSON.stringify([entry]));
+  db.setArchitectMeta(key+"landmarkPartial","1");
+  for (let i=2;i<=4;i++) for (let j=-1;j<=1;j++) db.putArchitectCell({i,j,kind:"landmark",label,
+    state:"partial",attempts:1,jobId:id,updatedAt:1});
+  const corner = db.getArchitectCell(4,1)!;
+  db.putArchitectCell({...corner,label:`garden-${crypto.randomUUID()}`});
+  assert.equal(await step(),"world-audited","all nine parcels must still belong to the same garden");
+  assert.equal(db.settlementWork(key),undefined);
+  db.putArchitectCell(corner);
+  t.mock.timers.tick(86_400_001);
+  db.setArchitectMeta(key+"landmarks",JSON.stringify([entry,entry]));
+  assert.equal(await step(),"world-audited","two possible historical recipes must not authorize a replay");
+  assert.equal(db.settlementWork(key),undefined);
+  db.setArchitectMeta(key+"landmarks",JSON.stringify([entry]));
+  t.mock.timers.tick(86_400_001);
+  live.set(String(gaps[0].position),"glass");
+  assert.equal(await step(),"world-audited","do not clear later construction for a flower");
+  assert.equal(db.settlementWork(key),undefined);
+  live.delete(String(gaps[0].position));
+  t.mock.timers.tick(86_400_001);
+  assert.equal(await step(),"garden-replant-queued");
+  db.putArchitectCell({...corner,state:"built"});
+  assert.equal(await step(),"garden-replant-stale","a reassigned parcel cancels even a queued repair");
+  assert.equal(db.settlementWork(key),undefined);
+  assert.equal(batches(),0);
+  db.putArchitectCell(corner);
+  assert.equal(await step(),"garden-replant-queued");
+  const recovery = PhysicalProjectSchema.parse(JSON.parse(db.settlementWork(key)!));
+  assert.deepEqual(recovery.blocks,gaps);
+  assert.equal(recovery.landmark?.id,id);
+  const apply = reader.applyProjectBatch!;
+  reader.applyProjectBatch = async input => {
+    assert.ok(input.blocks.every(b => b.expectedMaterial === "minecraft:air"));
+    return apply(input);
+  };
+  assert.equal(await step(),"bridge-written");
+  assert.equal(await step(),"bridge-confirmed");
+  assert.equal(db.world.at(key,2,-1)?.disposition,"partial","a batch is not acceptance");
+  const read = bot.blockAt;
+  bot.blockAt = point => point.x === mask[0].position[0] ? null : read(point);
+  assert.equal(await step(),"garden-replant-partial","even a distant unreadable column prevents completion");
+  assert.equal(db.world.at(key,2,-1)?.disposition,"partial");
+  assert.equal(db.world.mask(key,id).length,mask.length);
+  bot.blockAt = read;
+  assert.equal(await step(),"garden-replanted");
+  assert.equal(batches(),1,"reread the complete garden without repeating the writes");
+  const result = db.world.at(key,2,-1);
+  assert.equal(result?.id,id);
+  assert.equal(result?.disposition,"active");
+  assert.equal(result?.builtAt,1);
+  assert.equal(result?.version,PIPELINE);
+  assert.equal(db.getArchitectMeta(key+"landmarkPartial"),"0");
+  assert.equal(db.getArchitectMeta(key+"landmarkCount"),"1");
+  assert.equal(db.world.mask(key,id).length,reference.length);
+  assert.equal(db.listArchitectCells().filter(c => c.label===label && c.state==="built").length,9);
+  assert.equal(JSON.parse(db.getArchitectMeta(key+"landmarks")!).length,1);
+  assert.equal(db.settlementWork(key),undefined);
 });
 
 test("a commissioned field builds offline across restarts and resumes finishing at the first unconfirmed detail",async t => {

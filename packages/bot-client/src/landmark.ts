@@ -3,11 +3,12 @@ import type { Bot } from "mineflayer";
 import { z } from "zod";
 import {
   compileDesign, DesignScriptSchema, encodeGround, generateCastle, generateCathedral, generateGarden, generateHouse, generateStreet,
-  HouseRecipeSchema, STREET_CELL,
+  GARDEN_PLANTS, GardenRecipeSchema, HouseRecipeSchema, STREET_CELL,
   type CastlePlan, type CastleRecipe, type DesignScript, type CathedralRecipe, type GardenRecipe, type HouseRecipe, type StreetRecipe
 } from "@festas/city-planner";
 import { baseBlock, blockStateSchema, positionSchema, type PhysicalProject, type Position } from "@festas/shared";
 import { weather } from "@festas/voxel-forge";
+import type { ConstructHeader } from "@festas/world-brain";
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
 import type { ArchitectCellRow } from "./database.js";
 import { NATURAL_TERRAIN, sameBlock } from "./project-batch.js";
@@ -375,6 +376,46 @@ export function surveyStreet(bot: Bot, ox: number, oz: number, allowed: (x: numb
 export type GrandKind = "castle" | "cathedral" | "garden" | "design";
 export type GrandRecipe = CastleRecipe | CathedralRecipe | GardenRecipe | DesignScript;
 
+export interface GrandEntry {
+  name: string; kind?: GrandKind; recipe: GrandRecipe;
+  id?: string; rotation?: LandmarkState["rotation"];
+}
+
+/** Older history had no IDs or rotations. Require one unique fit to the actual archived fabric. */
+export function replayGarden(site: ConstructHeader, mask: PhysicalProject["blocks"], history: GrandEntry[]) {
+  if (site.kind !== "garden" || site.disposition !== "partial" || !mask.length || !z.uuid().safeParse(site.id).success) return;
+  const observed = new Map(mask.map(b => [String(b.position), baseBlock(b.state)]));
+  let match: { state: LandmarkState; targets: PhysicalProject["blocks"] } | undefined;
+  for (const entry of history) {
+    if (entry.kind !== "garden" || entry.id !== undefined && entry.id !== site.id) continue;
+    const parsed = GardenRecipeSchema.safeParse(entry.recipe);
+    if (!parsed.success || parsed.data.name !== entry.name) continue;
+    for (const rotation of [0,90,180,270] as const) {
+      if (entry.rotation !== undefined && rotation !== entry.rotation) continue;
+      const plan = generateGarden(parsed.data,rotation);
+      const [ox,oz] = parcelOrigin(site.i,site.j,plan);
+      const state: LandmarkState = {
+        id:site.id,kind:"garden",recipe:plan.recipe,rotation,name:plan.recipe.name,lore:plan.recipe.lore,
+        i0:site.i,j0:site.j,origin:[ox,site.baseY,oz],cells:LANDMARK_CELLS,started:site.builtAt,
+        siteChunks:0,phase:plan.phases.length-1,phases:plan.phases.length
+      };
+      const targets = landmarkBlocks(state,plan);
+      let found = 0;
+      const fits = targets.every(b => {
+        const actual = observed.get(String(b.position)), name = baseBlock(b.state);
+        // Organic soil equivalents satisfy a site but are not recorded as the architect's exact blocks.
+        if (!actual) return name === "grass_block" || name === "dirt" || GARDEN_PLANTS.has(name);
+        found++;
+        return actual === name;
+      });
+      if (!fits || found !== mask.length) continue;
+      if (match) return;
+      match = { state, targets };
+    }
+  }
+  return match;
+}
+
 export function landmarkState(recipe: GrandRecipe, rotation: CastlePlan["rotation"], i0: number, j0: number,
   origin: Position, siteChunks: number, now = Date.now(), kind: GrandKind = "castle"): LandmarkState {
   const plan = designOf({ kind, recipe, rotation });
@@ -428,9 +469,10 @@ export function landmarkSign(state: LandmarkState) {
 }
 
 /** Design blocks of the finished castle in world coordinates. */
-export function landmarkBlocks(state: Pick<LandmarkState, "kind" | "recipe" | "rotation" | "origin" | "purpose">) {
+export function landmarkBlocks(state: Pick<LandmarkState, "kind" | "recipe" | "rotation" | "origin" | "purpose">,
+  plan = designOf(state)) {
   const [ox, oy, oz] = state.origin;
-  return designOf(state).blocks
+  return plan.blocks
     .map(b => ({ position: [ox + b.position[0], oy + b.position[1], oz + b.position[2]] as Position, state: b.state }));
 }
 

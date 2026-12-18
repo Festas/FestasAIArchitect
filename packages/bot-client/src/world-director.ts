@@ -5,7 +5,7 @@ import { renderIso } from "@festas/verifier";
 import { inspectVoxelPlan, SEED_ARCHETYPES, SKILL_LANGUAGE, SkillProgramSchema } from "@festas/voxel-forge";
 import {
   ArchitectChronicle, AutonomousWorldOrchestrator, CivilizationSchema, MetaLearningMemory, PersistentWorldGraph, ProceduralSkillRegistry,
-  QuotaDeferredError, type ChronicleEntry, type ConstructHeader, type WorldBrainStore
+  QuotaDeferredError, type ChronicleEntry, type ConstructHeader, type ConstructRecord, type WorldBrainStore
 } from "@festas/world-brain";
 import type { TownPlan } from "@festas/city-planner";
 import { z } from "zod";
@@ -14,7 +14,7 @@ import type { BotDatabase } from "./database.js";
 import { parseVerdict, type StudioDeps } from "./design-studio.js";
 import { failureCategory, ProviderQuotaError } from "./llm-http.js";
 
-export const PIPELINE = "unleashed-2";
+export const PIPELINE = "unleashed-2.1";
 type Blocks = PhysicalProject["blocks"];
 type FreeCall = (r: Omit<LLMTextRequest,"model">) => Promise<{ text:string }>;
 const largeKinds = new Set(["mountain","forest","mine","tunnel","cavern","ship","spaceship","airship","aircraft"]);
@@ -41,10 +41,10 @@ interface DecisionInput {
 interface Completion {
   id:string; kind:string; region:string; i:number; j:number; baseY:number;
   mask:Blocks; complete:boolean; expected:number; reference?:Blocks; skillId?:string; studio?:boolean;
-  legacyBuiltAt?:number;
+  legacyBuiltAt?:number; repair?:boolean;
 }
 interface PendingReview {
-  id:string; kind:string; summary:string; rejected?:number;
+  id:string; revision?:string; kind:string; summary:string; rejected?:number;
   failures?:number; retryAt?:number; truncated?:boolean;
 }
 
@@ -255,27 +255,33 @@ connect their infrastructure and record the consequences for future architecture
       (audit.issues.join(",") || "connected");
     const legacy = item.legacyBuiltAt !== undefined;
     this.db.transaction(() => {
-      const inserted = this.db.world.record({ scope:this.key,id,i:item.i,j:item.j,kind:item.kind,baseY:item.baseY,
+      const record:ConstructRecord = { scope:this.key,id,i:item.i,j:item.j,kind:item.kind,baseY:item.baseY,
         mask:item.mask,regionId:this.get("region") || item.region,version:legacy ? "legacy-recipe" : PIPELINE,
         builtAt:item.legacyBuiltAt ?? now,score,
-        disposition:!item.complete ? "partial" : item.kind === "ruin" ? "ruin" : "active" });
-      if (!inserted) return;
+        disposition:!item.complete ? "partial" : item.kind === "ruin" ? "ruin" : "active" };
+      if (item.repair) this.db.world.repair(record,now);
+      else if (!this.db.world.record(record)) return;
       if (legacy) this.db.world.review(this.key,id,score,now,PIPELINE,"cpu");
       this.learning.record({ id,score,recordedAt:now,category:!item.complete ? "failure" : audit.failedRoutes ? "path" : "palette",summary });
       if (legacy) this.note("critique",`Legacy site: ${summary}`);
       else {
-        this.note("build",summary);
+        this.note(item.repair ? "renewal" : "build",summary);
         if (item.complete && this.skills.list().some(s => s.id === skill)) this.skills.score(skill,score);
       }
       if (!item.studio && item.mask.length && item.mask.length <= 200_000) {
         const pending = this.pendingReviews();
-        this.set("visionQueue",JSON.stringify([...pending.filter(r => r.id !== id),{ id,kind:item.kind,summary }].slice(-32)));
+        const review = { id,revision:randomUUID(),kind:item.kind,summary };
+        this.set("visionQueue",JSON.stringify([...pending.filter(r => r.id !== id),review].slice(-32)));
       }
     });
   }
 
   private pendingReviews(): PendingReview[] {
     return JSON.parse(this.get("visionQueue") || "[]");
+  }
+
+  private currentReview(item:PendingReview) {
+    return this.pendingReviews().some(r => r.id === item.id && r.revision === item.revision);
   }
 
   private finishReview(id:string, retry?:PendingReview) {
@@ -303,6 +309,7 @@ Only JSON {"score":1..10,"strengths":["one strength <=80 chars"],"improve":["one
         images:[{mimeType:"image/png",data:image}],maxOutputTokens:next.truncated ? 1_536 : 768,timeoutMs:45_000 });
     } catch (error) {
       if (error instanceof ProviderQuotaError || error instanceof QuotaDeferredError) throw error;
+      if (!this.currentReview(next)) throw error;
       const failures = (next.failures ?? 0)+1;
       const retryAt = Date.now()+Math.min(3_600_000,120_000*2**Math.min(failures-1,5));
       const cause = failureCategory(error) ?? "error";
@@ -310,7 +317,7 @@ Only JSON {"score":1..10,"strengths":["one strength <=80 chars"],"improve":["one
       this.note("critique",`Deferred vision: ${next.kind} (${cause}).`);
       throw error;
     }
-    if (!result) return false;
+    if (!result || !this.currentReview(next)) return false;
     const verdict = parseVerdict(result.text);
     if (verdict) {
       this.db.transaction(() => {

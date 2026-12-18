@@ -94,6 +94,18 @@ test("fields root crops on farmland; expert homes and churches include usable in
   assert.ok(weather(house, 44, 0.6).blocks.length < house.blocks.length);
 });
 
+test("CPU inspection rejects invalid flower beds and incomplete tall foliage, but permits surveyed ground outside the mask", () => {
+  const bed = new VoxelBuilder("bank","park")
+    .set([0,0,0],"minecraft:gravel").set([0,1,0],"minecraft:blue_orchid")
+    .set([1,0,0],"minecraft:moss_block").set([1,1,0],"minecraft:large_fern[half=lower]")
+    .set([2,1,0],"minecraft:fern");
+  assert.equal(inspectVoxelPlan(bed.finish()).malformedStates,2);
+  bed.set([0,0,0],"minecraft:coarse_dirt").set([1,2,0],"minecraft:large_fern[half=upper]");
+  assert.ok(inspectVoxelPlan(bed.finish()).passed);
+  bed.carve([2,0,0]);
+  assert.equal(inspectVoxelPlan(bed.finish()).malformedStates,1,"an explicit air target is not unmodelled terrain");
+});
+
 test("suspended bridge lands on the surveyed bed at each pier and its deck is walkable", () => {
   const bridge = generateSeed({ id: "span", kind: "bridge", span: 21, width: 5, style: "suspension",
     bed: Array.from({ length: 21 }, (_, n) => -5 - n) });

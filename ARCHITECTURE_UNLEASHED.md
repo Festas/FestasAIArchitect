@@ -184,8 +184,13 @@ Vor Replay werden Hash und Schema erneut geprüft. Die Registry umfasst bis zu 6
    `observed` nimmt nur bestätigte nichtleere Blöcke samt verfügbarem Clientzustand in
    die Ist-Maske auf. Ein unbekannter Rest ist kein fertiger Bau.
 2. `inspectVoxelPlan` validiert Zustände, Soll-/Ist-Orientierung, Türpaare, Zaunanschlüsse,
-   Ackerboden, getrennte Komponenten, Erdung und extreme Schlankheit. Nur die größte
-   Komponente eines Flugkörpers darf frei schweben. Lichtausbreitung von Leuchtblöcken
+   Ackerboden, Pflanzsubstrate, Pflanzenhälften, getrennte Komponenten, Erdung und
+   extreme Schlankheit. Fehlende Umgebung in der Maske ist kein Luftblock:
+   `nearbyBatch` prüft den Boden live oder anhand eines früheren Ziels im Paket.
+   Der Gartengenerator versetzt Farne und Orchideen von steinigem Ufer auf den nächsten
+   freien, geeigneten Boden gleicher Höhe und setzt Zuckerrohr am Wasser auf Sand statt
+   Kies. Arten und Pflanzendichte bleiben erhalten. Nur die größte Komponente eines
+   Flugkörpers darf frei schweben. Lichtausbreitung von Leuchtblöcken
    approximiert dunkle Standplätze. A* arbeitet mit Füßen auf XYZ, Kollisionskörpern,
    Kopffreiheit, Stufen und Leitern. Es prüft ausgewählte Wege, nicht jeden möglichen
    Spielerverlauf. `assessBuild` kombiniert Bautreue, Beleuchtung und Palette mit Abzügen
@@ -210,6 +215,12 @@ Vor Replay werden Hash und Schema erneut geprüft. Die Registry umfasst bis zu 6
    vorgefundenen passenden Blöcke mit ihrem Zustand. Die ursprüngliche Startzeit
    bleibt erhalten (`version=legacy-recipe`); CPU-Note und Prüfzeit sind neu.
    Die Bildkritik folgt separat. Das zählt nicht als neuer Generatorerfolg.
+   Ab `unleashed-2.1` haben geladene Teilbauten bei der Nachprüfung Vorrang.
+   Für Gärten rekonstruiert `replayGarden` aus der Historie genau eine zur Ist-Maske
+   passende Rezeptur und Drehung. Alle neun Parzellen müssen noch dieselbe Garten-ID
+   tragen. Nur fehlende Einzelpflanzen auf freiem, geeignetem Boden kommen in einen
+   Nachpflanzauftrag. Erst die vollständige Live-Abnahme aktualisiert den Garten
+   unter derselben ID auf `active`, ohne Bauzeit oder Region zu überschreiben.
 5. `weak` liefert alte schwache Ein-Parzellen-Häuser und Studioentwürfe sowie fällige
    Abrisswiederholungen. `renewalDistrict` reiht zusammenhängende Grundstücke derselben
    Region inklusive Nachbarn über eine Straße hinweg. Vor jedem Rückbau prüft der
@@ -287,7 +298,8 @@ kein Snapshot der Umgebung. `architect_cells` gehört zum einen aktiven Weltkont
 | `world-learning-v1`, `architect-chronicle-v1` | Jeweils letzte 64 Einträge: `{id,category,summary,score,recordedAt}` bzw. `{id,at,event,summary,model?,tokenCount?}` |
 | `world-brain-last-decision-v1` | `{goal,chosenAt,productiveMode:cpu/llm,score}` |
 | `<scope>townPlan`, `region`, `tradeRoad`, `orders`, `rules`, `renewalDistrict` | Stadt, aktive Region, Straßenauftrag, Kommissionen, Lernregeln und Abrisskampagne; alle Schlüssel mit Scope |
-| `<scope>visionQueue`, `legacyCursor` | Ausstehende Urteile `[{id,kind,summary,rejected?,failures?,retryAt?,truncated?}]` und umlaufender Index für geladene Altparzellen |
+| `<scope>visionQueue`, `legacyCursor` | Ausstehende Urteile `[{id,revision?,kind,summary,rejected?,failures?,retryAt?,truncated?}]` und umlaufender Index für geladene Altparzellen. Eine neue Maskenrevision entwertet noch laufende alte Bildprüfungen. |
+| `<scope>landmarks` | Letzte zwölf Großwerke `[{id?,rotation?,name,kind?,recipe,reviews}]`; ältere Einträge ohne ID und Drehung benötigen eindeutigen Maskenabgleich. |
 | `<scope>landmark`, `landmarkSiteN`, `bridgePending`, `details`, `renew:i,j` | Rezept und Phase, kompaktes Gelände oder Palettenphase, `{project,positions,deadline,before}`, v3-Auftrag, Vorgänger-ID |
 
 `SAVEPOINT settlement_job` gruppiert zusammengehörige Fortschrittsänderungen. Ein
@@ -367,7 +379,7 @@ verteiltes Exactly-once. Statusprojektion: `festas:ai:public_status`, 180 s.
 | Vertrag | Pflichtfelder und Semantik |
 | --- | --- |
 | v1 | `schemaVersion,requestId,deadline,operation,bounds:{world,min,max}`. `terrain`, `volume`, `claims`, Punkt- und Frontierprüfungen; `assist`, `inscribe`, `relocate`, `say`, `whisper` sind eigene Operationen, keine Modellwerkzeuge. |
-| v2 `build.apply` | `requestId,jobId,deadline,world,origin,rotation,planHash,blocks:[{position,state,expectedMaterial?}]`. Relative Ziele, Rotation um Y. `expectedMaterial` ist eine bloße Material-ID für Abriss und Gerüstabbau. `chain` des Clients wird zu `iron_chain` für Paper, auch in der Bedingung. `build.undo` verwendet das vorhandene Jobjournal. |
+| v2 `build.apply` | `requestId,jobId,deadline,world,origin,rotation,planHash,blocks:[{position,state,expectedMaterial?}]`. Relative Ziele, Rotation um Y. `expectedMaterial` ist eine Material-ID für Abriss, Gerüstabbau und Nachpflanzung. `chain` des Clients wird zu `iron_chain` für Paper, auch in der Bedingung. `build.undo` verwendet das vorhandene Jobjournal. |
 | v3 `build.apply` | `requestId,jobId,deadline,world,details:[{kind,position,...}]`. 1–32 absolute Ziele, keine Blockliste. `biome` in 4³-Zellen, `resident` (Kuh, Schaf oder Dorfbewohner), `chronicle` (`WRITTEN_BOOK` auf neuem Pult), `channel` (drei Wasser-/Lavazellen mit Steinziegelboden und -wänden sowie Glasdecke). |
 | v2 `BuildResult` für beide Writes | `requestId,jobId,status,appliedBlocks,skippedBlocks,snapshotRevision,error`, bei Fehler `worldState=unchanged/partial/unknown`. Bei v3 zählen die Felder Details in Listenreihenfolge. |
 
@@ -376,8 +388,11 @@ Dach/Hülle/Gewölbe/Takelage → Ausstattung → Gerüstabbau → Ist-Prüfung 
 Forge teilt Phasen bei 3.800 Zielen. `nearbyBatch` gruppiert über Schichten, maximal
 512 Ziele pro Bauphase, sonst 96, bis 512 X/Z-Spalten und 65.536 Rücklesepositionen.
 Wand und Stütze kommen vor abhängigen Blöcken. Bei einer eindeutigen Stützablehnung
-wartet nur der betroffene Block drei Minuten. Der Client plant mit 47 Blöcken
-Reichweite, Paper prüft 48. Nach Schreibbestätigung, Rücklesebestätigung,
+wartet nur der betroffene Block drei Minuten. Die Standplatzsuche prüft dieselben
+ersetzbaren Materialien wie der Batch, auch unter Wasser. Für tiefe Pfeiler kommen
+beide Ufer als Standplätze infrage. Scheitert der Fußweg, kann Paper den Bot zu
+einem geprüften Standplatz versetzen (bis 192 Blöcke). Geschrieben wird weiterhin
+erst in Reichweite (Client 47, Paper 48). Nach Schreibbestätigung, Rücklesebestätigung,
 Teilabgleich oder Einzelrückstellung folgen je 2 s, auf andere aktive Schritte 5 s,
 auf Leerlauf regulär bis 90 s. Das sind Wartezeiten, keine gemessene Rate.
 

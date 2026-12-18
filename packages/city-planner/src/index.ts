@@ -26,7 +26,7 @@ export type { HouseRecipe, HousePlan, HouseContext } from "./house.js";
 export { INTERIOR_MATERIALS } from "./interior.js";
 export {
   GardenRecipeSchema, generateGarden, normalizeGarden, synthesizeGarden, fallbackGarden, plantTree, GARDEN_PRINCIPLES, GARDEN_MATERIALS,
-  GARDEN_WATER_MATERIALS
+  GARDEN_WATER_MATERIALS, GARDEN_PLANTS, GARDEN_SOILS
 } from "./garden.js";
 export type { GardenRecipe, GardenPlan, GardenOptions, GardenContext, TreeKind } from "./garden.js";
 export {

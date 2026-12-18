@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
+import { GARDEN_PLANTS, GARDEN_SOILS } from "@festas/city-planner";
 import { baseBlock, VolumeSnapshotSchema, type BuildApplyRequest, type PhysicalProject, type Position } from "@festas/shared";
 import type { CityArchitect } from "./architect-loop.js";
 
@@ -46,19 +47,24 @@ export function sameBlock(actual: string, target: string, strictClear = false) {
 const DECOR = /^(?:soul_)?lantern$|(?:banner|torch|_sign|ladder|_door|_carpet|rail|wheat|carrots|potatoes)$/;
 const WALL_SUPPORT:Record<string,Position> = { north:[0,0,1],south:[0,0,-1],east:[-1,0,0],west:[1,0,0] };
 
+/** Stance search must consider the same terrain and water replacements as the actual batch. */
+export function writableTarget(bot:Bot, {position:[x,y,z],state}:Blocks[number],
+  condition?:ReadonlyMap<string,string>, marine = false) {
+  const p = bot.entity.position;
+  const name = bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z))?.name;
+  if (name === undefined || sameBlock(name,state,Boolean(condition))) return false;
+  if (condition) {
+    const expected = condition.get(`${x},${y},${z}`);
+    return expected !== undefined && (expected === name || AIRY.has(name));
+  }
+  return AIRY.has(name) || NATURAL_TERRAIN.has(name) || marine && name === "water" && WET_CONSTRUCTION.has(baseBlock(state));
+}
+
 export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot.entity.position, reach = 5,
-  max = 16, skip: ReadonlySet<string> = new Set(), removalMask?: ReadonlyMap<string, string>, marine = false): Blocks {
+  max = 16, skip: ReadonlySet<string> = new Set(), condition?: ReadonlyMap<string, string>, marine = false): Blocks {
   const distance = ([x,y,z]: Position) => Math.hypot(x+.5-feet.x, y+.5-feet.y, z+.5-feet.z);
-  const writable = ({position: [x,y,z], state}: Blocks[number]) => {
-    const name = bot.blockAt(feet.offset(x-feet.x,y-feet.y,z-feet.z))?.name;
-    if (name === undefined || sameBlock(name, state, Boolean(removalMask))) return false;
-    if (removalMask) {
-      const expected = removalMask.get(`${x},${y},${z}`);
-      return expected !== undefined && (expected === name || AIRY.has(name));
-    }
-    return AIRY.has(name) || NATURAL_TERRAIN.has(name) || marine && name === "water" && WET_CONSTRUCTION.has(baseBlock(state));
-  };
-  const open = blocks.filter(b => distance(b.position) <= reach && !skip.has(String(b.position)) && writable(b));
+  const open = blocks.filter(b => distance(b.position) <= reach && !skip.has(String(b.position)) &&
+    writableTarget(bot,b,condition,marine));
   const air = open.sort((a,b) => Number(b.state === "minecraft:air")-Number(a.state === "minecraft:air") ||
       Number(DECOR.test(baseBlock(a.state)))-Number(DECOR.test(baseBlock(b.state))) ||
       (a.state === "minecraft:air" ? -1 : 1) * (a.position[1] - b.position[1]) || distance(a.position) - distance(b.position));
@@ -73,8 +79,10 @@ export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot
   ];
   // Paper places like a hand: each block needs a held neighbour that exists or comes earlier in the batch.
   const targets = new Map<string,string>();
-  const at = (x:number,y:number,z:number) =>
-    targets.get(`${x},${y},${z}`) ?? bot.blockAt(feet.offset(x-feet.x,y-feet.y,z-feet.z))?.name;
+  const at = (x:number,y:number,z:number) => {
+    const state = targets.get(`${x},${y},${z}`);
+    return state ? baseBlock(state) : bot.blockAt(feet.offset(x-feet.x,y-feet.y,z-feet.z))?.name;
+  };
   const attached = ({position: [x,y,z], state}: Blocks[number]) => {
     if (state === "minecraft:air") return true;
     const name = baseBlock(state);
@@ -82,6 +90,16 @@ export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot
       const material = at(x+dx,y+dy,z+dz);
       return material !== undefined && !UNHELD.has(material);
     };
+    if (GARDEN_PLANTS.has(name)) {
+      if (state.includes("half=upper")) {
+        const target = targets.get(`${x},${y-1},${z}`);
+        if (target) return baseBlock(target) === name && target.includes("half=lower");
+        const root = bot.blockAt(feet.offset(x-feet.x,y-1-feet.y,z-feet.z));
+        return root?.name === name && root.getProperties().half === "lower";
+      }
+      const below = at(x,y-1,z);
+      return below !== undefined && GARDEN_SOILS.has(below);
+    }
     if (DECOR.test(name)) {
       if (name === "ladder" || name.includes("wall_")) {
         const facing = /facing=(north|south|east|west)/.exec(state)?.[1];
@@ -95,11 +113,11 @@ export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot
   };
   const seed = air.filter(b => sides.some(side => side(b)) && attached(b));
   if (!seed.length) return [];
-  const first = seed[removalMask ? 0 : offset % seed.length];
+  const first = seed[condition ? 0 : offset % seed.length];
   let clearSides = sides.filter(side => side(first));
   const pool = air.filter(b => b !== first && clearSides.some(side => side(b)));
   const batch = [first];
-  targets.set(String(first.position),baseBlock(first.state));
+  targets.set(String(first.position),first.state);
   let [minX,minY,minZ] = first.position;
   let [maxX,maxY,maxZ] = first.position;
   for (let grown = true; grown && batch.length < max;) {
@@ -114,7 +132,7 @@ export function nearbyBatch(bot: Bot, blocks: Blocks, offset: number, feet = bot
       const columns = (x1 - x0 + 1) * (z1 - z0 + 1);
       if (columns > MAX_CLAIM_COLUMNS || columns * (y1 - y0 + 1) > PROJECT_BATCH_MAX_VOLUME) continue;
       batch.push(block);
-      targets.set(String(block.position),baseBlock(block.state));
+      targets.set(String(block.position),block.state);
       clearSides = clearSides.filter(side => side(block));
       minX = x0; maxX = x1; minY = y0; maxY = y1; minZ = z0; maxZ = z1;
       grown = true;
@@ -129,7 +147,7 @@ const FACES: Position[] = [[0,-1,0],[0,1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
 export function projectBatchRequest(world: string, projectId: string, blocks: Blocks,
   expected?: readonly (string | undefined)[]): BuildApplyRequest {
   const origin = blocks[0].position;
-  if (expected && (expected.length !== blocks.length || expected.some(name => !name))) throw new Error("Missing removal evidence");
+  if (expected && (expected.length !== blocks.length || expected.some(name => !name))) throw new Error("Missing expected material");
   const local = blocks.map(({position: [x,y,z], state},i) => ({
     position: [x-origin[0],y-origin[1],z-origin[2]] as Position, state:paperState(state),
     ...(expected ? { expectedMaterial:paperState(expected[i]!) } : {})

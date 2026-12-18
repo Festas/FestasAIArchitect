@@ -135,6 +135,17 @@ test("marks beds and tall plants but does not suppress the upper stair half", as
   assert.equal(pack.blueprint.billOfMaterials["minecraft:sunflower"], 1);
 });
 
+test("a schematic flower follows its soil rather than attaching to arbitrary ground", async () => {
+  const model = async (bed:string) => (await importSchematic(schem([1,2,1], [
+    [pos(0,0,0),`minecraft:${bed}`], [pos(0,1,0),"minecraft:blue_orchid"]
+  ]), "bank")).model;
+  const planner = new BuildOrderPlanner();
+  const ground = [pos(0,-1,0)];
+  const gravel = await model("gravel");
+  assert.throws(() => planner.plan(gravel,ground),/support.*blue_orchid/);
+  assert.deepEqual(planner.plan(await model("moss_block"),ground).steps[1].support,[0,0,0]);
+});
+
 test("does not place door uppers or accept a wall torch supported on the wrong side", async () => {
   const model = (await importSchematic(schem([2, 2, 1], [
     [pos(0, 0, 0), door], [pos(0, 1, 0), door.replace("lower", "upper")],
