@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Bot } from "mineflayer";
+import { z } from "zod";
 import {
-  compileDesign, encodeGround, generateCastle, generateCathedral, generateGarden, generateHouse, generateStreet, STREET_CELL,
+  compileDesign, DesignScriptSchema, encodeGround, generateCastle, generateCathedral, generateGarden, generateHouse, generateStreet,
+  HouseRecipeSchema, STREET_CELL,
   type CastlePlan, type CastleRecipe, type DesignScript, type CathedralRecipe, type GardenRecipe, type HouseRecipe, type StreetRecipe
 } from "@festas/city-planner";
 import { baseBlock, blockStateSchema, positionSchema, type PhysicalProject, type Position } from "@festas/shared";
@@ -52,6 +54,16 @@ export interface LandmarkState {
 }
 
 export interface DemolishRecipe { stances: Position[] }
+
+/** Read only the replay fields from pre-archive phase records; never trust their old phase or completion data. */
+const legacyPlot = z.object({
+  id:z.uuid(), cells:z.literal(1), i0:z.int(), j0:z.int(), origin:positionSchema, rotation:z.literal([0,90,180,270]),
+  purpose:z.string().min(1).max(128).optional(), started:z.int().nonnegative()
+});
+export const LegacyPlotSchema = z.discriminatedUnion("kind",[
+  legacyPlot.extend({kind:z.literal("house"),recipe:HouseRecipeSchema}),
+  legacyPlot.extend({kind:z.literal("design"),recipe:DesignScriptSchema.extend({footprint:z.literal("plot")})})
+]);
 
 /** 3x3 parcels next to (but not on) the settlement, closest to its centre first. */
 export function landmarkSites(cells: ArchitectCellRow[], bad: ReadonlySet<string>): [number, number][] {

@@ -57,6 +57,30 @@ test("paid escalation requires an explicit reason and enforces daily request and
   assert.equal(requestLimited.calls.paid, 2);
 });
 
+test("an overlong flagship result trips the persisted breaker even with remaining requests and tokens", async () => {
+  let now = Date.UTC(2026,0,1,15);
+  const store = new Map<string,string>();
+  let calls = 0;
+  const resume = () => new GeminiQuotaRouter({
+    freeProvider:{ async generateText() { return {text:"routine",inputTokens:10,outputTokens:5}; } },
+    paidProvider:{ async generateText() {
+      calls++;
+      return {text:"unexpectedly long",inputTokens:500,outputTokens:10_000};
+    } },
+    store:{ get:key => store.get(key),set:(key,value) => store.set(key,value) },
+    freeModel:"flash",paidModel:"pro",freeLimits:{rpm:10,tpm:250_000,rpd:1_000},
+    paidLimits:{maxRequestsPerUtcDay:2,maxTokensPerUtcDay:48_000},now:() => now
+  });
+  const input = {...request,model:"pro",responseFormat:"json" as const};
+  await assert.rejects(resume().escalate(synthesis,input));
+  assert.equal(JSON.parse(store.get("gemini-router-v1")!).paid.tokens,10_500);
+  await assert.rejects(resume().escalate(synthesis,input),QuotaDeferredError);
+  assert.equal(calls,1);
+  assert.equal((await resume().generateText(request)).text,"routine");
+  now = Date.UTC(2026,0,2);
+  assert.equal(resume().canEscalate(synthesis,input),true);
+});
+
 test("a grand audit accepts fractional verdicts only at a real three-point disagreement", async () => {
   const { router, calls } = fixture({ paidTokens: 5_000 });
   const audit = {kind:"landmark-multimodal-audit",grand:true,completion:96,previewScore:8.5,builtScore:5.5} as const;

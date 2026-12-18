@@ -116,8 +116,8 @@ function validateRemoteStatus(home) {
   db.exec(`CREATE TABLE architect_meta (key TEXT, value TEXT);
     CREATE TABLE llm_usage_ledger (utc_day TEXT, model TEXT, state TEXT, actual_tokens INTEGER,
       reserved_tokens INTEGER, actual_microusd INTEGER, reserved_microusd INTEGER);
-    CREATE TABLE world_constructs (disposition TEXT);
-    INSERT INTO world_constructs VALUES ('active'), ('partial');
+    CREATE TABLE world_constructs (disposition TEXT, version TEXT, visual REAL);
+    INSERT INTO world_constructs VALUES ('active','legacy-recipe',6.5), ('partial','unleashed-2',NULL);
     CREATE TABLE world_surveys (i INTEGER);
     INSERT INTO world_surveys VALUES (918281);
     CREATE TABLE world_renewals (id TEXT);
@@ -147,6 +147,10 @@ bot-1 | Error: getaddrinfo ENOTFOUND fixture.invalid
 bot-1 | Error: Failed to acquire authorization code from device token (expired_token) - FIXTURE-DESCRIPTION
 bot-1 | Error: Xbox Live authentication failed to obtain a XSTS token. XErr: 2148916233 {"Identity":"FIXTURE-IDENTITY"}
 bot-1 | Minecraft connection ended; reconnecting
+bot-1 | Architect llm vision failed (max-tokens)
+bot-1 | Architect llm vision failed (http-403)
+bot-1 | Architect llm vision failed (network) FIXTURE-PAYLOAD
+bot-1 | Architect llm studio failed (http-server)
 bot-1 | failed with private payload FIXTURE-PAYLOAD
 LOGS
     ;;
@@ -168,6 +172,12 @@ esac
   assert.match(stdout, /^architect_quarry_steps=3$/m);
   assert.match(stdout, /^architect_workbench_saved=1$/m);
   assert.match(stdout, /^architect_constructs_partial=1$/m);
+  assert.match(stdout, /^architect_legacy_audited=1$/m);
+  assert.match(stdout, /^architect_visual_reviews=1$/m);
+  assert.match(stdout, /^architect_llm_vision_failed_max-tokens=1$/m);
+  assert.match(stdout, /^architect_llm_vision_failed_http-403=1$/m);
+  assert.match(stdout, /^architect_llm_studio_failed_http-server=1$/m);
+  assert.doesNotMatch(stdout, /architect_llm_vision_failed_network/);
   assert.match(stdout, /^architect_survey_tiles=1$/m);
   assert.match(stdout, /^architect_renewal_retries=1$/m);
   assert.match(stdout, /^architect_orders=1$/m);

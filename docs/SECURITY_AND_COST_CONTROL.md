@@ -102,6 +102,10 @@ im Prompt. Das erzwingt keinen Cache-Treffer beim Anbieter.
 `llm_usage_ledger`. Für **alle** Rollen zusammen gelten `MAX_DAILY_LLM_TOKENS`
 (Produktion 2.000.000) und `MAX_DAILY_LLM_BUDGET_USD` (2,00 USD) pro UTC-Tag.
 Free-Tarif `free-tier-v1`: genau **0 µUSD**, tatsächliche Tokens zählen dennoch.
+Kurze Free-Studioaufträge ohne Bild oder Grounding (bis 6.000 UTF-8-Bytes,
+1.500 Ausgabetokens und 15 s) verwenden das kleine Planungsfenster: 7.200 statt
+34.000 reservierte Eingabetokens, jeweils zuzüglich der angeforderten Ausgabe.
+Das Gateway erzwingt auch bei der Antwort dieselbe kleinere Grenze.
 Die positive Preistabelle für andere Tarife und ihre Version bleiben erforderlich.
 Preisgrenzen, tatsächlich unbilled Projekt, Modellfreigabe und Spending Caps
 beim Anbieter prüfen; ein Key-Name allein beweist keine Kostenfreiheit.
@@ -112,7 +116,9 @@ geben die Ledger-Reservierung frei. Ohne belastbare Usage bleibt der Betrag
 `unknown` und zählt wie `reserved`. Eine Tagesreserve kann daher vor dem sichtbaren
 Tokenverbrauch ausgeschöpft sein. Die zusätzlichen bezahlten Routerzähler buchen
 konservativ den **reservierten** Umfang und erstatten ihn nicht nachträglich.
-Erkannte Überschreitungen sperren weitere Aufrufe. Beim ersten Start werden
+Ein zurückgelieferter ungültiger Tokenzähler oder eine Überschreitung der bezahlten
+Ausgabe- oder Gesamtgrenze sperrt den bezahlten Pfad bis zum nächsten UTC-Tag.
+Belegter Mehrverbrauch wird zusätzlich im Router erfasst. Beim ersten Start werden
 potenziell bezahlte positive Altreservierungen des UTC-Tags einmal übernommen
 (`prior_requests`, `prior_tokens`). Neustarts setzen die Sperre nicht zurück.
 

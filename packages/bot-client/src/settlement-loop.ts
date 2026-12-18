@@ -36,7 +36,7 @@ import { WorldDirector, assessBuild, PIPELINE } from "./world-director.js";
 import type { WorldGoal } from "@festas/world-brain";
 import {
   decodeSite, demolishState, designOf, encodeSite, houseState, streetState, surveyStreet, inspectLandmark, LANDMARK_CELLS, landmarkBlocks, landmarkJob, landmarkSign, landmarkSites, landmarkState, parcelOrigin,
-  designState, rotationToward, surveyParcel, weatheredFabric, type Apron, type GrandKind, type GrandRecipe, type LandmarkState
+  designState, LegacyPlotSchema, rotationToward, surveyParcel, weatheredFabric, type Apron, type GrandKind, type GrandRecipe, type LandmarkState
 } from "./landmark.js";
 
 /** Cells that carry streets, plazas, parks or a running demolition rather than a building. */
@@ -556,6 +556,7 @@ export class SettlementLoop {
           }));
       const audit = this.bridgeBuild && this.db.world.dueNearby(this.key,Date.now(),PIPELINE,
         Math.round(p.x/CELL_SIZE),Math.round(p.z/CELL_SIZE)).find(c => this.loaded(bot,c.i,c.j));
+      if (inTown && plan && !rebuild && !weak && !audit) this.auditLegacy(bot,plan);
       const target = free && this.bridgeBuild && this.planner.critiqueReady?.() && this.planner.critique ? this.state.reviewTarget() : undefined;
       const grand = this.bridgeBuild && this.landmarkDue();
       const scout = inTown && plan && works > 0 && Date.now() >= Number(this.db.getArchitectMeta(this.key+"scoutAfter") ?? 0);
@@ -2016,26 +2017,43 @@ export class SettlementLoop {
     return "town-reviewed";
   }
 
-  /** Legacy buildings are eligible only when the exact recipe can be replayed. Never infer a footprint from nearby materials. */
+  /** Backfill one loaded parcel per planning turn without delaying construction for a model review. */
+  private auditLegacy(bot:Bot, plan:TownPlan) {
+    const plots = this.db.legacyPlots(this.key,...plan.plaza,plan.radius)
+      .filter(c => !INFRASTRUCTURE.has(c.kind) && this.inBounds(c.i,c.j) && this.loaded(bot,c.i,c.j));
+    if (!plots.length) return;
+    const {i,j,label,state,recipe} = plots[this.advance("legacyCursor") % plots.length];
+    let raw:unknown;
+    try { raw = JSON.parse(recipe); }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      console.warn("Architect failure (legacy-json)");
+      return;
+    }
+    const parsed = LegacyPlotSchema.safeParse(raw);
+    if (!parsed.success) {
+      console.warn("Architect failure (legacy-schema)");
+      return;
+    }
+    const old = parsed.data;
+    if (old.i0 !== i || old.j0 !== j || !matchesLabel(label,old.kind,old.id)) return;
+    const [ox,oz] = cellOrigin(i,j);
+    const reference = landmarkBlocks(old).filter(b => b.state !== "minecraft:air");
+    if (reference.some(({position:p}) => !within(this.bounds,p) || p[0]<ox || p[0]>=ox+CELL_SIZE ||
+        p[2]<oz || p[2]>=oz+CELL_SIZE)) return;
+    const {unknown,missing} = inspectLandmark(bot,reference);
+    if (unknown) return;
+    const mask = this.observed(bot,reference);
+    if (!mask.length) return;
+    this.director.built({ id:old.id,kind:old.kind,region:this.bounds.world,i,j,baseY:old.origin[1],legacyBuiltAt:old.started,
+      reference,mask,expected:reference.length,complete:state === "built" && !missing.length });
+  }
+
   private planDemolition(bot: Bot, i: number, j: number, charter: ArchitecturalCharter) {
     const [ox, oz] = cellOrigin(i, j);
     const previous = this.db.getArchitectCell(i, j);
     if (!previous || INFRASTRUCTURE.has(previous.kind) || !this.loaded(bot,i,j)) return "town-reviewed";
-    let record = this.db.world.at(this.key,i,j);
-    if (!record) {
-      const raw = this.db.getArchitectMeta(`${this.key}house:${i},${j}`);
-      if (!raw) return "town-reviewed";
-      const legacy:LandmarkState = JSON.parse(raw);
-      if (legacy.cells !== 1 || legacy.i0 !== i || legacy.j0 !== j ||
-          legacy.kind !== "house" && legacy.kind !== "design" ||
-          !matchesLabel(previous.label,legacy.kind,legacy.id)) return "town-reviewed";
-      const mask = landmarkBlocks(legacy).filter(b => b.state !== "minecraft:air");
-      if (!mask.length || inspectLandmark(bot,mask).unknown) return "town-reviewed";
-      this.db.world.record({ scope:this.key,id:legacy.id,regionId:this.db.getArchitectMeta(this.key+"region") ?? charter.name,
-        kind:legacy.kind,i,j,baseY:legacy.origin[1],
-        version:"legacy-recipe",builtAt:legacy.started,score:4,disposition:"active",mask });
-      record = this.db.world.at(this.key,i,j);
-    }
+    const record = this.db.world.at(this.key,i,j);
     if (!record || !["house","design"].includes(record.kind) || !matchesLabel(previous.label,record.kind,record.id)) {
       return "town-reviewed";
     }

@@ -89,6 +89,7 @@ gh workflow run deploy-ai-bridge.yml --repo github.com/Festas/FestasMinecraftSer
 | Ist der Spieler wirklich da? | `route_confirmed=1` allein genügt nicht. `bot_in_survival=true` aus der aktuellen Paper-Abfrage und `dedicated_bot_is_operator=false` ergänzen den Nachweis. Bei fehlender Bestätigung erst Login, Routing, Welt und Neustart prüfen. |
 | Ist die Bridge bereit? | `survival_running=true`, `Enabling FestasAIBridge v0.3.0`, `bridge_enabled=true`, `bridge_loaded=living-details=true; displace-water=true; slice-ceiling=128`, `Architect build bridge is running`. Dateiinhalte sind kein Beleg für geladene Werte. |
 | Arbeitet der Bot? | `architect_skills` mindestens 23, `architect_goal`, `architect_survey_tiles`, `architect_orders`, `architect_visionQueue`, `architect_details`, `architect_constructs_*`, `architect_renewal_retries`, `architect_landmark_phase`. Archivzähler wachsen erst nach tatsächlichen Beobachtungen. |
+| Wer wurde beurteilt? | `architect_legacy_audited` zählt importierte Altbauten, `architect_visual_reviews` archivierte Werke mit visueller Note. `architect_studio_vision-judged` zählt angenommene Bildurteile der Warteschlange im aktuellen Logfenster, nicht alle Einträge des Archivs. |
 | Verändert sich die Welt? | Zwei Proben **desselben Starts** vergleichen: `bridge_perf` enthält `mspt_us` (÷1.000 = ms), `tps_100` (÷100 = TPS), `next_slice`, `placed` (v2 ohne Undo) und `peak_slice_us`. Zunahme mit `architect_bridge_confirmed_blocks` sowie Schreib- und Leseschritten abgleichen. Diese Zähler haben unterschiedliche Bezugszeiträume. |
 | Was kosten die Aufträge? | `gemini_keyfile_errors=0`, `llm_free` (gleitende RPM/TPM/RPD und Pausen), `llm_paid` (neue Reservierungen getrennt von übernommenen Altwerten), `llm_today_*`, `llm_limit`. `unknown` bleibt im Budget. Keine Rohprompts oder Rechnungsdaten veröffentlichen. |
 
@@ -142,7 +143,13 @@ Begonnene Terrassen und Nachpflanzungen bleiben gespeichert.
   Abschlussprüfung entscheidet zwischen `built` und `partial`. Standortdetails v3
   verwenden persistente Quittungen bzw. den echten Istzustand. Nach drei Versuchen
   ohne Fortschritt bleibt das Ergebnis ausdrücklich unvollständig.
-- **Abriss:** Das Archiv muss die genaue Ist-Maske oder ein passendes Alt-Rezept liefern.
+- **Bildkritik:** `architect_llm_vision_failed_*` und `architect_llm_studio_failed_*`
+  zeigen nur die Fehlerkategorie. Ein 429 pausiert den Free-Zugang. Technische
+  Einzelfehler stellen die Bildprüfung für 2 bis 60 Minuten zurück; andere Werke
+  können vorziehen. `architect_studio_vision-malformed` bezeichnet hingegen eine
+  erhaltene, aber ungültige Antwort. Keine dieser Situationen aktiviert das Flaggschiff.
+- **Abriss:** Das Archiv muss die genaue Ist-Maske liefern. Für Altbauten entsteht
+  sie aus einem eindeutig zugeordneten Rezept und einer vollständigen Live-Sichtung.
   Bei Restblöcken oder unbekannten Zielen bleibt die Fläche belegt. Ein exakter
   Wiederholungsplan wird für den nächsten Tag aufbewahrt. Keine Baustelle durch
   Löschen von SQLite-Einträgen freigeben. Erfolgreiche Ruinen bleiben bewusst stehen.

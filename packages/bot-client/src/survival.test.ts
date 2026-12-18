@@ -3,13 +3,13 @@ import { mkdirSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { ArchitecturalCharterSchema, LivingBuildRequestSchema, PhysicalProjectSchema, SettlementEraSchema, validateBuildApplyRequest } from "@festas/shared";
-import { layoutTown } from "@festas/city-planner";
+import { fallbackHouse, layoutTown } from "@festas/city-planner";
 import { quotaLimited } from "./architect-provider.js";
 import { SnapshotUnavailable, type CityArchitect } from "./architect-loop.js";
 import { ProviderQuotaError } from "./llm-http.js";
 import { designViewKey, SettlementLoop } from "./settlement-loop.js";
-import { WorldDirector } from "./world-director.js";
-import { decodeSite, demolishState, landmarkJob } from "./landmark.js";
+import { PIPELINE, WorldDirector } from "./world-director.js";
+import { decodeSite, demolishState, houseState, landmarkBlocks, landmarkJob } from "./landmark.js";
 import { actionAllowed } from "./project-site.js";
 import assert from "node:assert/strict";
 import type { Bot } from "mineflayer";
@@ -281,6 +281,58 @@ test("a partially weathered lot resumes its exact palette after the commission h
   assert.equal(db.world.renewal(key,id),undefined);
   assert.equal(db.getArchitectCell(1,-1)?.state,"built");
   assert.ok(!db.getArchitectMeta(key+"townRedevelop"));
+});
+
+test("a legacy recipe is audited from live blocks before renewal, never from a stale label or unloaded parcel", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({ apis:["Date"],now:Date.UTC(2026,0,10) });
+  const {key,regionId,step,live,bot,batches} = establishedTown(db);
+  const old = houseState(fallbackHouse(7,"residence","plains"),"residence",90,1,-1,[10,64,-30],0,Date.now()-172_800_000);
+  const cell = {i:1,j:-1,kind:"residence",state:"built" as const,attempts:1,updatedAt:old.started,jobId:null};
+  db.setArchitectMeta(key+"landmarkCount","1");
+  db.setArchitectMeta(key+"house:1,-1",JSON.stringify(old));
+  db.putArchitectCell({...cell,label:`house-${crypto.randomUUID()}`});
+  const blocks = landmarkBlocks(old).filter(b => b.state !== "minecraft:air");
+  for (const b of blocks) live.set(String(b.position),b.state.slice(10).split("[")[0]);
+  const gap = blocks.find(b => b.position[1] > 66)!;
+  const log = blocks.find(b => b.state.includes("_log[") && b !== gap)!;
+  const read = bot.blockAt;
+  let unloaded = false;
+  bot.blockAt = p => {
+    const pos = `${p.x},${p.y},${p.z}`;
+    if (unloaded && pos === String(gap.position)) return null;
+    const block = read(p);
+    if (block && pos === String(log.position)) block.getProperties = () => ({axis:"x"});
+    return block;
+  };
+  const scout = async () => {
+    db.setArchitectMeta(key+"scoutAfter","0");
+    assert.equal(await step(),"world-surveyed");
+  };
+  await scout();
+  assert.equal(db.world.at(key,1,-1),undefined);
+  db.putArchitectCell({...cell,label:`house-${old.id.slice(0,8)}`});
+  unloaded = true;
+  await scout();
+  assert.equal(db.world.at(key,1,-1),undefined);
+  unloaded = false;
+  live.delete(String(gap.position));
+  await scout();
+  const legacy = db.world.at(key,1,-1)!;
+  assert.equal(legacy.regionId,regionId);
+  assert.equal(legacy.builtAt,old.started);
+  assert.equal(legacy.version,"legacy-recipe");
+  assert.equal(legacy.disposition,"partial");
+  assert.equal(db.world.dueNearby(key,Date.now(),PIPELINE,1,-1).length,0);
+  const mask = db.world.mask(key,old.id);
+  assert.equal(mask.length,blocks.length-1);
+  assert.match(mask.find(b => String(b.position) === String(log.position))!.state,/\[axis=x\]$/);
+  assert.deepEqual(JSON.parse(db.getArchitectMeta(key+"visionQueue")!).map((r:{id:string}) => r.id),[old.id]);
+  assert.equal(batches(),0);
+  assert.equal(await step(),"demolition-queued");
+  const targets = PhysicalProjectSchema.parse(JSON.parse(db.settlementWork(key)!)).blocks;
+  assert.deepEqual(new Set(targets.map(b => String(b.position))),new Set(mask.map(b => String(b.position))));
 });
 
 test("a temporarily skipped redevelopment releases the town for scouting and retries the same lot after a day", async t => {

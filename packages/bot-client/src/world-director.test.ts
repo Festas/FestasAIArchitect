@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SKILL_EXAMPLES } from "@festas/voxel-forge";
+import { QuotaDeferredError } from "@festas/world-brain";
 import { BotDatabase } from "./database.js";
+import { ProviderQuotaError } from "./llm-http.js";
 import { WorldDirector, assessBuild } from "./world-director.js";
 import { generateHouse, fallbackHouse, layoutTown } from "@festas/city-planner";
 import { ArchitecturalCharterSchema, SettlementEraSchema } from "@festas/shared";
@@ -96,6 +98,44 @@ test("invalid vision verdicts rotate and cannot hide another job or override str
   await director.critique(bad);
   await director.critique(bad);
   assert.equal(await director.critique(bad),false);
+});
+
+test("vision failures yield to newer work across restarts without mistaking quota pauses for bad verdicts", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({ apis:["Date"], now:Date.UTC(2026,0,10) });
+  const key = "town:vision:";
+  const resume = () => new WorldDirector(db,key);
+  const {blocks} = generateHouse(fallbackHouse(4,"civic","plains"));
+  const add = (i:number) => resume().built({id:`site${i}`,i,j:0,baseY:0,kind:"house",region:"A",
+    mask:blocks.slice(0,60),complete:false,expected:blocks.length});
+  add(1);
+  const initial = db.getArchitectMeta(key+"visionQueue");
+  for (const pause of [new ProviderQuotaError("short",120_000),new QuotaDeferredError("free",Date.now()+60_000)]) {
+    await assert.rejects(resume().critique(async () => { throw pause; }),error => error === pause);
+    assert.equal(db.getArchitectMeta(key+"visionQueue"),initial);
+  }
+  let allowance = 0;
+  await assert.rejects(resume().critique(async request => {
+    allowance = request.maxOutputTokens;
+    add(2); // Construction completes while the request is in flight.
+    throw new Error("truncated",{cause:"max-tokens"});
+  }),/truncated/);
+  const ok = async () => ({model:"free",text:'{"score":8,"note":"Guter Kontrast"}'});
+  assert.equal(await resume().critique(ok),true);
+  const queue = JSON.parse(db.getArchitectMeta(key+"visionQueue")!);
+  assert.deepEqual(queue.map((r:{id:string}) => r.id),["site1"]);
+  assert.equal(queue[0].rejected,undefined);
+  assert.equal(await resume().critique(ok),false,"a single delayed review must not monopolize the studio");
+  t.mock.timers.tick(3_600_000);
+  await assert.rejects(resume().critique(async request => {
+    assert.ok(request.maxOutputTokens > allowance && request.maxOutputTokens <= 2_048);
+    throw new Error("offline",{cause:"network"});
+  }),/offline/);
+  assert.equal(await resume().critique(ok),false);
+  t.mock.timers.tick(3_600_000);
+  assert.equal(await resume().critique(ok),true);
+  assert.equal(await resume().critique(ok),false);
 });
 
 test("a renewal campaign finishes neighbouring plots across a road before a distant block, rechecking scores", t => {
