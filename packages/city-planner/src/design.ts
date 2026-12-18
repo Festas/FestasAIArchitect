@@ -1,7 +1,7 @@
 import type { LLMTextRequest } from "@festas/shared";
 import { compileDesign, FOOTPRINTS, type DesignPlan } from "./design-compile.js";
 import {
-  DESIGN_MATERIALS, DESIGN_PALETTE_CHOICES, DesignScriptSchema, DOORS, FEATURES, KINDS, ROOF_TYPES, ROOMS, WALL_STYLES, WINDOWS,
+  DESIGN_MATERIALS, DESIGN_PALETTE_CHOICES, DesignScriptSchema, DOORS, FEATURES, FeatureSchema, KINDS, MotifSchema, VolumeSchema, ROOF_TYPES, ROOMS, WALL_STYLES, WINDOWS,
   type DesignFeature, type DesignScript, type DesignVolume
 } from "./design-schema.js";
 import { hash } from "./voxel-kit.js";
@@ -90,7 +90,59 @@ Vary from the neighbours, repeat what critics liked (lessons) and use the practi
 function parseScript(text: string): DesignScript {
   const start = text.indexOf("{"), end = text.lastIndexOf("}");
   if (start < 0 || end <= start || end - start > 40_000) throw new Error("Design script missing");
-  return DesignScriptSchema.parse(JSON.parse(text.slice(start, end + 1)));
+  const raw: unknown = JSON.parse(text.slice(start, end + 1));
+  const strict = DesignScriptSchema.safeParse(raw);
+  if (strict.success) return strict.data;
+  return DesignScriptSchema.parse(salvageScript(raw));
+}
+
+/**
+ * Keeps a long model draft usable when a few details are invalid: drops bad list entries and optional
+ * fields, replaces bad palette slots with the first catalogue choice. The result is still schema-parsed.
+ */
+export function salvageScript(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const keys = Object.keys(DesignScriptSchema.shape);
+  const out: Record<string, unknown> = Object.fromEntries(Object.entries(raw).filter(([k]) => keys.includes(k)));
+  // Entries keep their valid fields; failing optional fields are removed before the entry is judged.
+  const repair = (value: unknown, schema: typeof VolumeSchema | typeof FeatureSchema | typeof MotifSchema) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    const shape = schema.shape as Record<string, { safeParse(v: unknown): { success: boolean }; isOptional(): boolean }>;
+    return Object.fromEntries(Object.entries(value).filter(([k, v]) => k in shape && (!shape[k].isOptional() || shape[k].safeParse(v).success)));
+  };
+  const keep = (key: string, schema: typeof VolumeSchema | typeof FeatureSchema | typeof MotifSchema | { safeParse(v: unknown): { success: boolean } }) => {
+    if (!Array.isArray(out[key])) return;
+    out[key] = (out[key] as unknown[]).map(v => "shape" in schema ? repair(v, schema) : v).filter(v => schema.safeParse(v).success);
+  };
+  keep("volumes", VolumeSchema);
+  keep("features", FeatureSchema);
+  keep("motifs", MotifSchema);
+  keep("interior", DesignScriptSchema.shape.interior.unwrap().element);
+  if (Array.isArray(out.volumes)) {
+    const ids = new Set((out.volumes as { id?: string }[]).map(v => v.id));
+    if (Array.isArray(out.interior)) out.interior = (out.interior as { volume: string }[]).filter(r => ids.has(r.volume));
+  }
+  for (const key of ["volumes", "features", "motifs", "interior"] as const) {
+    const max = { volumes: 10, features: 24, motifs: 6, interior: 40 }[key];
+    if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).slice(0, max);
+  }
+  for (const key of ["site", "purpose", "grounds", "features", "motifs", "interior"] as const) {
+    if (key in out && !DesignScriptSchema.shape[key].safeParse(out[key]).success) delete out[key];
+  }
+  if (typeof out.seed !== "number" || !DesignScriptSchema.shape.seed.safeParse(out.seed).success) out.seed = 1;
+  out.schemaVersion = 1;
+  const palette = out.palette && typeof out.palette === "object" ? { ...out.palette as Record<string, unknown> } : {};
+  const paletteShape = DesignScriptSchema.shape.palette.shape;
+  for (const slot of Object.keys(palette)) {
+    if (!(slot in paletteShape)) delete palette[slot];
+  }
+  for (const [slot, schema] of Object.entries(paletteShape)) {
+    if (schema.safeParse(palette[slot]).success) continue;
+    if (slot in DESIGN_PALETTE_CHOICES) palette[slot] = DESIGN_PALETTE_CHOICES[slot as keyof typeof DESIGN_PALETTE_CHOICES][0];
+    else delete palette[slot];
+  }
+  out.palette = palette;
+  return out;
 }
 const clip = (s: string, n: number) => String(s).slice(0, n);
 const userData = (context: DesignContext) => JSON.stringify({
