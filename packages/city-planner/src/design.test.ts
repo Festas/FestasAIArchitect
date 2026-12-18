@@ -149,5 +149,19 @@ test("synthesize and revise parse the first JSON object and validate it", async 
   }
   assert.match(requests[1].userMessage, /roof too plain/);
   await assert.rejects(synthesizeDesign(CONTEXT, "model", async () => ({ text: "no json here" })));
-  await assert.rejects(synthesizeDesign(CONTEXT, "model", async () => ({ text: JSON.stringify({ ...HALL, command: "x" }) })));
+  await assert.rejects(synthesizeDesign(CONTEXT, "model", async () => ({ text: JSON.stringify({ volumes: [] }) })));
+});
+
+test("long drafts with a few invalid details are salvaged instead of thrown away", async () => {
+  const [first, ...rest] = HALL.volumes;
+  const broken = { ...HALL, command: "/op x", seed: -4, palette: { ...HALL.palette, wall: "bedrock", glow: "x" },
+    volumes: [{ ...first, roof: { type: "pagoda" } }, ...rest, { id: "Bad id", x: 0, z: 0, w: 1, d: 1, floors: 9 }],
+    features: [...(HALL.features ?? []), { type: "teleporter" }] };
+  const script = await synthesizeDesign(CONTEXT, "model", async () => ({ text: JSON.stringify(broken) }));
+  assert.equal("command" in script, false);
+  assert.equal(script.volumes.length, HALL.volumes.length);
+  assert.equal(script.volumes[0].roof, undefined, "only the invalid field of a volume is dropped");
+  assert.equal(script.features?.length, HALL.features?.length);
+  assert.equal(script.palette.wall, DESIGN_PALETTE_CHOICES.wall[0]);
+  assert.ok(compileDesign(script, 0).blocks.length > 150);
 });

@@ -4,7 +4,8 @@ import {
 } from "@festas/city-planner";
 import type { LLMTextRequest, Position } from "@festas/shared";
 import { renderIso } from "@festas/verifier";
-import { z } from "zod";
+import { z, ZodError } from "zod";
+import { failureCategory } from "./llm-http.js";
 
 /**
  * The bot's own design studio. Independently of the generators it drafts a building in the design language,
@@ -14,6 +15,7 @@ import { z } from "zod";
  * motifs go into a design library that teaches the next drafts.
  */
 export const STUDIO_MAX_ITERATIONS = 4;
+export const STUDIO_MAX_FAILURES = 6;
 export const STUDIO_GOOD_ENOUGH = 8;
 export const STUDIO_MIN_BUILD = 6;
 /** A chapter waits for its studio design at most this long, then the generators tell it instead. */
@@ -53,6 +55,8 @@ export interface StudioState {
   best?: { script: DesignScript; score: number };
   verdicts: StudioVerdict[];
   started: number;
+  /** Provider/parse failures; they do not use up iterations, but end a commission that never produced a draft. */
+  failures?: number;
 }
 
 export interface LibraryEntry {
@@ -217,10 +221,18 @@ export class DesignStudio {
         script = state.status === "concept" || !state.script
           ? await synthesizeDesign(context, "studio", request => this.deps.studio(request))
           : await reviseDesign(state.script, this.critiqueText(state), context, "studio", request => this.deps.studio(request));
-      } catch {
-        this.log("draft-failed");
-        state.iteration++;
-        if (state.iteration >= STUDIO_MAX_ITERATIONS) state.status = "ready";
+      } catch (error) {
+        const category = error instanceof ZodError || error instanceof SyntaxError ? "schema" : failureCategory(error) ?? "error";
+        this.log(`draft-failed-${category}`);
+        state.failures = (state.failures ?? 0) + 1;
+        if (state.failures >= STUDIO_MAX_FAILURES) {
+          if (state.best) state.status = "ready";
+          else {
+            this.save(undefined);
+            this.log("abandoned");
+            return "abandoned";
+          }
+        }
         this.save(state);
         return "draft-failed";
       }

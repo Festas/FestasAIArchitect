@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fallbackDesign } from "@festas/city-planner";
-import { DesignStudio, parseVerdict, STUDIO_MAX_ITERATIONS, type StudioBrief, type StudioDeps } from "./design-studio.js";
+import { DesignStudio, parseVerdict, STUDIO_MAX_FAILURES, STUDIO_MAX_ITERATIONS, type StudioBrief, type StudioDeps } from "./design-studio.js";
 
 const brief: StudioBrief = { key: "Gilde#0", footprint: "plot", purpose: "civic", name: "Gildehalle", brief: "Eine Gildehalle am Markt." };
 
-function harness(scores: number[], options: { studioReady?: () => boolean; visionReady?: () => boolean } = {}) {
+function harness(scores: number[], options: { studioReady?: () => boolean; visionReady?: () => boolean; failDrafts?: number } = {}) {
   const meta = new Map<string, string>();
   const calls: string[] = [];
+  const logs: string[] = [];
   let seen = 0;
   const deps: StudioDeps = {
     get: key => meta.get(key), set: (key, value) => { if (value) meta.set(key, value); else meta.delete(key); }, key: "t:",
     studioReady: options.studioReady ?? (() => true),
     async studio(request) {
       calls.push(/previous|revise/i.test(request.systemPrompt) ? "revise" : "draft");
+      if (calls.length <= (options.failDrafts ?? 0)) throw new Error("x", { cause: "timeout" });
       return { text: JSON.stringify(fallbackDesign(calls.length, "plot", "civic", `Entwurf ${calls.length}`)) };
     },
     visionReady: options.visionReady ?? (() => true),
@@ -25,9 +27,9 @@ function harness(scores: number[], options: { studioReady?: () => boolean; visio
     },
     context: () => ({ brief: brief.brief, footprint: "plot", settlement: "A", identity: "x", climate: "plains", era: "EARLY_VILLAGE",
       neighbours: [], practices: [] }),
-    log: () => undefined
+    log: message => { logs.push(message); }
   };
-  return { studio: new DesignStudio(deps), calls, meta };
+  return { studio: new DesignStudio(deps), calls, meta, logs };
 }
 
 test("the studio drafts, looks at its rendering, revises until convinced and hands the best design over once", async () => {
@@ -73,4 +75,19 @@ test("critic verdicts are bounded and sanitised", () => {
   const v = parseVerdict('{"score":"7","strengths":["<b>gut</b>"],"improve":["/op x mehr Tiefe"],"note":"https://x schön"}');
   assert.equal(v?.score, 7);
   assert.ok(!/[<>]/.test(v!.strengths[0]));
+});
+
+test("provider failures do not use up iterations; a commission without any draft is abandoned", async () => {
+  const flaky = harness([9], { failDrafts: 2 });
+  assert.equal(await flaky.studio.tick(() => brief), "draft-failed");
+  assert.equal(await flaky.studio.tick(() => brief), "draft-failed");
+  assert.equal(await flaky.studio.tick(() => brief), "drafted");
+  assert.equal(await flaky.studio.tick(() => brief), "ready");
+  assert.equal(flaky.studio.take("plot")?.score, 9);
+  assert.ok(flaky.logs.includes("Architect studio draft-failed-timeout"));
+  const dead = harness([], { failDrafts: 99 });
+  let outcome = "";
+  for (let n = 0; n < STUDIO_MAX_FAILURES; n++) outcome = await dead.studio.tick(() => brief);
+  assert.equal(outcome, "abandoned");
+  assert.equal(dead.studio.state(), undefined);
 });
