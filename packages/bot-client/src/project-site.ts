@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { GeneratedPlan, Selection, SiteSurvey } from "@festas/city-planner";
+import { analyzeSpatialContext, type SpatialSummary } from "@festas/world-brain";
 import {
   PhysicalProjectSchema, TerrainSnapshotSchema, VolumeSnapshotSchema,
   type ArchitecturalCharter, type PhysicalProject, type Position, type SnapshotBounds
@@ -28,7 +29,7 @@ export async function actionAllowed(reader: Pick<CityArchitect, "snapshot">, bou
 }
 
 export async function inspectSite(reader: Pick<CityArchitect, "snapshot">, bounds: SnapshotBounds, i: number, j: number,
-  local: SiteSurvey, rim = false): Promise<{ land: CellSurvey; survey: SiteSurvey }> {
+  local: SiteSurvey, rim = false): Promise<{ land: CellSurvey; survey: SiteSurvey; spatial: SpatialSummary }> {
   const [x, z] = cellOrigin(i, j);
   const min: Position = [x, Math.max( bounds.min[1], local.elevation.median - 60), z];
   const max: Position = [x + CELL_SIZE - 1, Math.min(bounds.max[1], min[1] + 149), z + CELL_SIZE - 1];
@@ -49,7 +50,7 @@ export async function inspectSite(reader: Pick<CityArchitect, "snapshot">, bound
   const heights = terrain.columns.map(c => c.surfaceY).sort((a,b) => a-b);
   const biomes = new Map<string, number>();
   for (const c of terrain.columns) biomes.set(c.biome, (biomes.get(c.biome) ?? 0) + 1);
-  return { land, survey: {
+  return { land, spatial: analyzeSpatialContext(terrain, volume), survey: {
     biomes: [...biomes].map(([name, columns]) => ({ name, columns })).sort((a,b) => b.columns-a.columns),
     waterPercent: Math.round(100 * terrain.columns.filter(c => c.waterY !== null).length / heights.length),
     elevation: { min: heights[0], median: heights[Math.floor(heights.length / 2)], max: heights.at(-1)! },

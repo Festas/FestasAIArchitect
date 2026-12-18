@@ -2,9 +2,9 @@
   "name": "@festas/ai-architect",
   "version": "1.0.0",
   "scripts": {
-    "build": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/verifier && npm run build --workspace=@festas/city-planner && npm run build --workspace=@festas/bot-client",
-    "check": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/verifier && npm run build --workspace=@festas/city-planner && npm run check --workspace=@festas/shared && npm run check --workspace=@festas/bot-client && npm run check --workspace=@festas/city-planner && npm run check --workspace=@festas/verifier",
-    "test": "npm run build && node --test packages/bot-client/dist/*.test.js packages/shared/dist/*.test.js packages/city-planner/dist/*.test.js packages/verifier/dist/*.test.js",
+    "build": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/verifier && npm run build --workspace=@festas/city-planner && npm run build --workspace=@festas/voxel-forge && npm run build --workspace=@festas/world-brain && npm run build --workspace=@festas/bot-client",
+    "check": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/verifier && npm run build --workspace=@festas/city-planner && npm run build --workspace=@festas/voxel-forge && npm run build --workspace=@festas/world-brain && npm run check --workspace=@festas/shared && npm run check --workspace=@festas/verifier && npm run check --workspace=@festas/voxel-forge && npm run check --workspace=@festas/city-planner && npm run check --workspace=@festas/world-brain && npm run check --workspace=@festas/bot-client",
+    "test": "npm run build && node --test packages/bot-client/dist/*.test.js packages/shared/dist/*.test.js packages/city-planner/dist/*.test.js packages/verifier/dist/*.test.js packages/voxel-forge/dist/*.test.js packages/world-brain/dist/*.test.js",
     "pilot:preflight": "node scripts/chat-pilot-preflight.mjs",
     "blueprints:compile": "npm run build --workspace=@festas/shared && npm run build --workspace=@festas/verifier && npm run build --workspace=@festas/city-planner && node packages/city-planner/dist/compile-blueprints.js"
   },

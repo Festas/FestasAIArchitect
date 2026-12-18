@@ -371,7 +371,7 @@ function addIssue(issues: Issue[], code: string, message: string, position: Posi
 
 type HeapEntry = { position: Position; cost: number; estimate: number };
 
-class MinHeap {
+export class MinHeap {
   private readonly entries: HeapEntry[] = [];
 
   push(entry: HeapEntry): void {

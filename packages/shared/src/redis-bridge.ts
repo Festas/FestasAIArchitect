@@ -7,6 +7,7 @@ import {
 import {
   BuildRequestSchema,
   BuildResultSchema,
+  LivingBuildRequestSchema,
   validateBuildApplyRequest,
   type BuildRequest,
   type BuildResult
@@ -112,6 +113,9 @@ export class RedisBridgeClient {
   }
 
   async applyBuild(input: unknown, maxVolume?: number): Promise<BuildResult> {
+    if (input && typeof input === "object" && "schemaVersion" in input && input.schemaVersion === 3) {
+      return this.requestBuild(LivingBuildRequestSchema.parse(input));
+    }
     const request = validateBuildApplyRequest(input, maxVolume);
     return this.requestBuild(request);
   }

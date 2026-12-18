@@ -1,4 +1,5 @@
 import type { LLMProvider } from "@festas/shared";
+import { QuotaDeferredError } from "@festas/world-brain";
 import { BotDatabase, estimateMicrousd } from "./database.js";
 import {
   isDirectlyAddressed,
@@ -141,8 +142,10 @@ export class ChatService {
       }
       reply(answer);
       this.options.db.recordInteraction(playerUuid, playerName, "bot", answer, new Date(now));
-    } catch {
-      this.options.db.markUsageUnknown(reservation.id);
+    } catch (error) {
+      if (!(error instanceof QuotaDeferredError && this.options.db.settleUsage(reservation.id, 0, 0))) {
+        this.options.db.markUsageUnknown(reservation.id);
+      }
       reply(UNAVAILABLE_REPLY);
     }
   }

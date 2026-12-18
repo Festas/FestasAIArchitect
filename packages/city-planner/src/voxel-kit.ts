@@ -125,7 +125,7 @@ export function finalize(g: Grid, rotation: 0 | 90 | 180 | 270, width: number, d
     return result;
   };
   const dims = turns % 2 ? { width: full.D, depth: full.W } : { width: full.W, depth: full.D };
-  return { rot, at, blocks, phases, ...dims, height: Math.max(...blocks.map(b => b.position[1])) + 1 };
+  return { rot, at, blocks, phases, ...dims, height: blocks.length ? blocks[blocks.length - 1].position[1] + 1 : 0 };
 }
 
 /** Smooth seeded value noise in [0,1); `scale` is the feature size in blocks. */
@@ -172,10 +172,10 @@ export function supportedPhases(fin: ReturnType<typeof finalize>, order: readonl
 }
 
 /** Drop cells that are not face-connected to the ground (y=0), e.g. leaf fragments cut off by clipping. */
-export function pruneFloating(g: Grid) {
+export function pruneFloating(g: Grid, supported: (c: VoxelCell) => boolean = c => c.y === 0) {
   const reached = new Set<string>();
   const queue: VoxelCell[] = [];
-  for (const [key, c] of g.cells) if (c.y === 0) { reached.add(key); queue.push(c); }
+  for (const [key, c] of g.cells) if (supported(c)) { reached.add(key); queue.push(c); }
   while (queue.length) {
     const c = queue.pop()!;
     for (const [dx, dy, dz] of FACES) {

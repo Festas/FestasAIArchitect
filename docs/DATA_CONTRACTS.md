@@ -1,6 +1,21 @@
-# Datenverträge v1 (Read-Bridge/Blueprints/Planner), Bridge Build-RPC v2, Claim-Adapter v2, Executor v1, Verifier v2 und SQLite v3
+# Datenverträge v1 (Read-Bridge/Blueprints/Planner), Bridge Build-RPC v2/v3, Claim-Adapter v2, Executor v1, Verifier v2 und SQLite v3
 
-Die Redis-RPC-, Terrain-, Volumen- und Claim-Nachrichten bleiben Wire-Verträge v1; der additive Schreib-RPC verwendet Vertrag v2. Alle werden von `packages/shared` validiert. Der interne Paper-Servicevertrag zur Claim-Prüfung ist unabhängig davon auf v2 erhöht: jeder Provider nennt genau ein Schutzsystem, muss Vertrag v2 implementieren, die tatsächlich installierte Plugin-Version explizit unterstützen und Claims für die konfigurierte Bot-UUID read-only prüfen. `unknown` hat Vorrang, sobald irgendeine erkannte Prüfung fehlt oder unbestimmt ist; andernfalls ist der Status `protected`, wenn mindestens ein System ablehnt, `allowed` nur bei vollständiger Zustimmung. Ein registrierter Adapter belegt nicht die Abdeckung eines anderen Systems. `claimRevision` bindet die sortierte Menge erkannter Schutzsysteme, installierte Versionen, Adapterrevisionen und den Hash der Bot-UUID. Fehlende/mehrdeutige/deaktivierte/inkompatible Provider oder eine Revisionänderung während des Snapshots verhindern eine Freigabe. Nur wenn kein unterstütztes Schutz-Plugin installiert ist und `claimProtection.required` false ist, gilt der Bounds-only-Fall. Das lokale Chat-Gedächtnis und Kosten-Ledger aus Meilenstein 1 sind SQLite v2; der isolierte Executor ergänzt SQLite v3. UTF-8/JSON, UTC-Zeitstempel in RFC 3339, IDs als UUID, Minecraft-Blockzustände als Namespaced-IDs inklusive sortierter Properties. Koordinaten sind ganzzahlige Weltkoordinaten, Grenzen inklusiv; Rotation ist im Uhrzeigersinn um Y und nur 0/90/180/270 Grad. Keine privaten Daten oder Credentials in Redis-Keys. Validatoren müssen unbekannte Felder und unbekannte Schema-Versionen ablehnen. Bei Änderungen neue Version einführen; Nachrichten niemals allein aufgrund eines LLM-Ergebnisses akzeptieren.
+`packages/shared` validiert die produktiven Redis-Nachrichten: Snapshots und Punktoperationen v1,
+Voxeländerungen und Undo v2, Ortsdetails v3. Beide Build-Versionen antworten in v2. Der
+[Siedlungsloop](../ARCHITECTURE_UNLEASHED.md) verwendet SQLite v3 mit additiven Welttabellen.
+UTF-8/JSON, RPC-Zeitstempel in RFC 3339, Request- und Job-IDs als UUID, Blockzustände als
+Namespaced-IDs mit sortierten Properties. Ganzzahlige XYZ-Positionen, Grenzen inklusiv,
+Rotation im Uhrzeigersinn um Y. Keine privaten Daten oder Credentials in Redis-Keys.
+Unbekannte Felder und Versionen ablehnen. Keine Nachricht allein aufgrund eines Modellurteils akzeptieren.
+
+Der Paper-Servicevertrag zur Claim-Prüfung ist unabhängig davon v2. Jeder Provider nennt ein
+Schutzsystem, unterstützt die installierte Version explizit und prüft die konfigurierte Bot-UUID
+lesend. Bei fehlender oder unbestimmter Prüfung gilt `unknown` vor `protected`; andernfalls
+genügt eine Ablehnung für `protected`. `allowed` verlangt vollständige Zustimmung.
+`claimRevision` bindet die sortierten Schutzsysteme, Versionen, Adapterrevisionen und den
+Hash der Bot-UUID. Fehlende, mehrdeutige, deaktivierte oder inkompatible Provider und ein
+Revisionswechsel verhindern Freigabe. Nur ohne unterstütztes Schutz-Plugin und mit
+`claimProtection.required=false` reicht die Bounds-Prüfung.
 
 ## Gestaltungskritik v1
 
@@ -13,13 +28,65 @@ Sie enthält keine Befehle, Koordinaten oder Freitextfelder und ersetzt keine We
 
 `BuildApplyRequestSchema` und `BuildUndoRequestSchema` in `packages/shared/src/build-bridge.ts` sind strikt und unabhängig von den unveränderten Read-RPCs v1. `build.apply` enthält `schemaVersion: 2`, `requestId`, `deadline`, `operation`, `jobId`, den 64-stelligen Hex-`planHash`, `world`, absoluten `origin`, `rotation` (`0|90|180|270`) und `blocks` mit lokalen ganzzahligen Positionen sowie Minecraft-`BlockData`-Strings. Die Bridge rotiert Koordinaten und richtungsabhängige Blockdaten deterministisch. Doppelte Zielpositionen, unbekannte Felder und ungültige States werden abgelehnt. `build.undo` enthält nur Request-/Job-ID und Deadline; der Job-Hash und die Vorher-Zustände stammen ausschließlich aus dem plugin-eigenen Journal. Die aktuelle Implementierung akzeptiert inline `blocks`; die alternative Bibliotheksreferenz auf gehashte Sponge `.schem` v2/v3 wird nicht akzeptiert, solange kein isolierter, gehärteter Decoder/Bibliotheksspeicher installiert ist.
 
-Ziele dürfen nur Luft, einen identischen Block oder in `build.replaceable-materials` konfiguriertes natürliches Terrain (z. B. Gras, Erde, Sand, Pflanzen) ersetzen; Container und Block-Entities nie. Mit `build.allow-clearing: true` ist zusätzlich `minecraft:air` als Ziel erlaubt, aber ausschließlich über ersetzbarem Terrain. Mit `build.replace-own-builds: true` (Standard `false`) darf die Bridge zusätzlich Blöcke überschreiben bzw. (nur mit `allow-clearing`) abreißen, die sie selbst per `build.apply` gesetzt hat: Das Eigentums-Ledger (`ownership/<welt>.bin` im Plugin-Datenordner, beim ersten Start einmalig aus nicht rückgängig gemachten Build-Journalen befüllt) muss die Position führen, der aktuelle Block muss in `build.allowed-materials` stehen und darf weder Block-Entity noch Container sein. Jede Änderung außerhalb von `build.apply` (Abbau, Platzieren, Explosion, Feuer, Flüssigkeit, Kolben, Entities) entzieht der Position sofort das Eigentum. Fremde Spielerbauten bleiben tabu; Claims, Bounds, Reichweite, Spieler-Präsenz, TPS und Allowlist gelten unverändert. Vorher-Zustände landen im Undo-Journal. Jedes Ziel muss höchstens `build.reach` Blöcke (Standard 6, max. 96) vom online befindlichen Bot entfernt sein; im WorldBorder-Modus sind nur Luft und konfiguriertes ersetzbares Terrain überschreibbar. Die Punktoperation `relocate` teleportiert den online befindlichen Bot an eine claim-geprüfte, sichere Standposition in der Bauzone (≤ 192 Blöcke horizontal).
+Ein identischer Zustand zählt als übersprungen. Die Bridge darf in Luft, über natürlichem
+`build.replaceable-materials`-Terrain und mit `build.replace-own-builds=true` über eigenen,
+zugelassenen Blöcken bauen. Für eigene Blöcke muss `ownership/<welt>.bin` die Position führen;
+dieses Ledger wird beim ersten Start aus nicht rückgängig gemachten Journalen initialisiert.
+Änderungen durch Spieler, Feuer, Explosionen, Kolben, Entities oder Flüssigkeiten entziehen
+die Eigentumsmarkierung. Bestehende Block-Entities werden nicht ersetzt. Entfernen setzt
+`build.allow-clearing=true` voraus. Für Wasser gilt die separate Verdrängungsregel unten.
+Auch im WorldBorder-Modus gelten Claims, aktuelle Spielerpositionen und `build.reach`
+(Standard 6, maximal 96, Survival 48). Die Punktoperation `relocate` versetzt den Bot
+auf einen geprüften Standplatz innerhalb von 192 horizontalen Blöcken.
 
-Erfolg liefert `status: "completed"`, `appliedBlocks`, `skippedBlocks` und die konstante `snapshotRevision` der Claim-Prüfungen. Fehler liefern die bis dahin beobachteten gesetzten/übersprungenen Counts, falls verfügbar die Revision sowie `worldState: "unchanged"|"partial"|"unknown"` und einen festen Fehlercode; bei `partial`/`unknown` muss das Journal geprüft und gegebenenfalls undo ausgeführt werden. Das Client-Schema begrenzt die Liste auf 65.536 Blöcke; das Paper-Plugin erzwingt zusätzlich das konfigurierte inklusive Volumenlimit (Default 64×64×64 = 262.144), die separat konfigurierbare `architect.zone` (Default identisch zu `settlementBounds`), die konfigurierte Block-Allowlist und höchstens 64 gesetzte Blöcke je Tick per Default. `build.enabled` ist im Beispiel `false`; die Aktivierung ist ein expliziter Betreiberentscheid. Jeder Auftrag wird vollständig vorgeprüft, bevor der erste Block gesetzt wird. Pro Setz-/Undo-Batch werden erneut `allowed` Claims, Bounds, geladene Chunks, Spielerabwesenheit im Zielvolumen, TPS-Schwelle und der aktuelle Soll-/Vorzustand geprüft. Unter `minimum-tps` wird pausiert. Es wird nur in Luft oder einen identischen Zustand gesetzt; keine Container, nichtleere Inventare, fremde BlockEntity-/Tile-Daten, TNT, Command-/Spawner-/Structure-/Jigsaw-Blöcke, Lava/Wasser oder nicht allowlistete Materialien. Schildertext wird nicht entgegengenommen; erlaubte Schilder/Banner/Lichter werden nur mit Standarddaten gesetzt. Spieler werden nicht teleportiert, sondern ein Zielvolumen mit Spieler stoppt den Batch.
+Erfolg liefert `status: "completed"`, `appliedBlocks`, `skippedBlocks` und `snapshotRevision`.
+Bei Fehlern kommen die bis dahin beobachteten Zähler, die Revision (falls verfügbar),
+`worldState: "unchanged"|"partial"|"unknown"` und ein fester Fehlercode zurück.
+Bei `partial`/`unknown` Istzustand und Journal abgleichen. Pro Auftrag höchstens 65.536
+Ziele im konfigurierten Volumen (Standard 262.144). `build.enabled` ist im Beispiel aus.
+Survival arbeitet adaptiv mit höchstens 128 Blöcken je Tick. Nach der Vorprüfung werden
+je Teil Claims, Bounds, geladene Chunks, Spielerabwesenheit im Zielvolumen, TPS und
+Ausgangszustand erneut geprüft. Unter `minimum-tps` pausiert der Lauf. Für Anbauteile
+zählt die Stütze unmittelbar vor dem Setzen, auch wenn sie im selben Paket früher kam.
+V2 übernimmt keine Schildertexte, Inventardaten, Befehle oder Flüssigkeiten als Ziel.
 
 Vor jeder Weltänderung wird der Vorher-/Nachher-Zustand des gesamten Batches asynchron in `undo-<jobId>.jsonl` geschrieben und fsync-abgesichert. Manifest, Pausezustand und Audit-Log liegen im Plugin-Ordner; das Audit-Log rotiert begrenzt. Ein unvollständiges Journal wird nie automatisch wiederholt; nach Neustart muss Ist-/Soll-/Vorzustand geprüft und explizit `/architect undo <jobId>` (oder `build.undo`) benutzt werden. `/architect pause|resume|status|undo <jobId>` erfordert `festas.architect.admin`; Pause bleibt persistent und Fehler beim Schreiben lassen den Pfad pausiert. Redis nutzt den bestehenden privaten `festas:ai:rpc:requests`-Stream und `festas:ai:rpc:reply:<requestId>` mit höchstens zehn Minuten TTL; zusätzliche Ports/Namespaces gibt es nicht. Antwort- und Requestgrößen, Timeout, Batches, TPS und Jobrate sind hart begrenzt.
 
-Der Hash ist ein Bindungsfeld, keine Signatur: dieser Bridge-Vertrag allein beweist nicht, dass `planHash` den Payload oder eine Approval kryptografisch bindet. Redis-Publisher-Zugriff ist daher eine Vertrauensgrenze und muss auf den deterministischen Verifier/Freigabedienst beschränkt bleiben; Chat, LLM und Planner erhalten keinerlei Schreib-Tools oder Redis-Schreibberechtigung. Der reale Redis-/Paper-/Claim-/Crash-/Pause-/Undo-Integrationstest ist vor Produktivaktivierung zwingend. Bestehende Read-RPCs und deren v1-Verhalten bleiben unverändert.
+`projectBatchRequest` hasht die JSON-Daten `{projectId,world,origin,blocks}` mit SHA-256.
+Vor dem Hashen und Senden übersetzt `paperState` das Clientmaterial `minecraft:chain`
+zu `minecraft:iron_chain`, auch in `expectedMaterial`. Der Hash ist keine Signatur.
+Nur der deterministische Ausführungspfad darf Schreibaufträge veröffentlichen;
+Chat und Modell erhalten keine Redis-Tools.
+
+### Erweiterungen ab FestasAIBridge 0.3
+
+`volume` liefert auch reine Luftvolumen. Die Claim-Probe verwendet dann `minY`; eine `terrain`-Abfrage
+braucht weiterhin einen Boden. Die Reihenfolge der Indizes ist X, Z, Y (Y läuft am schnellsten).
+Für den produktiven Siedlungsloop sind `terrain` und `volume` separate, maximal fünf Sekunden alte Aufnahmen
+mit identischen Bounds und Claim-Revisionen, keine atomare gemeinsame Aufnahme.
+
+Beim v2-Block ist `expectedMaterial` optional (`minecraft:<name>` ohne Properties). Rückbau und
+Gerüstentfernung senden die beobachtete Material-ID mit. Paper akzeptiert nur diesen Ausgangszustand
+oder das bereits erreichte Ziel. Ältere Bridges lehnen das Zusatzfeld ab. `build.displace-water` erlaubt
+massive Rümpfe und Pfeiler im Wasser (Steinziegel, polierter Andesit, Fichten- und Schwarzeichenbretter,
+Fichtenstamm, Bruch- und Sandstein). Wasser ist kein allgemeines Baumaterial.
+
+`LivingBuildRequestSchema` ist ein **separater** `build.apply`-Auftrag v3 mit `requestId`, `jobId`,
+`deadline`, `world` und 1–32 `details` an absoluten `position`-Tripeln statt `blocks` und Rotation:
+
+| `kind` | Zulässige Daten |
+| --- | --- |
+| `biome` | `biome`: meadow, cherry_grove, flower_forest oder lush_caves; Prüfung der ganzen 4³-Zelle |
+| `resident` | `species`: sheep, cow oder villager auf freiem Platz |
+| `chronicle` | `title` bis 32 Zeichen und 1–8 Klartextseiten `pages` bis je 240 Zeichen für ein neues Lesepult |
+| `channel` | `fluid`: water oder lava in einer vollständig mit Steinziegeln und Glas eingefassten Dreierkammer |
+
+`build.living-details` ist standardmäßig aus. Die Bridge prüft den eigenen Unterbau, die Live-Bedingungen
+und die konstante Claim-Revision erneut je Detail. Die Antwort bleibt `BuildResultSchema` v2; die beiden
+Zähler bezeichnen hier ausgeführte bzw. bereits vorhandene **Details** in Listenreihenfolge. Kein v2-Undo:
+Biom und Kanal sind zustandsbasiert, Buch und Bewohner erhalten persistente Quittungen am Startpunkt im
+Chunk. Wiederholung desselben Auftrags darf keinen neuen Bewohner erzeugen, auch wenn der erste weggelaufen ist.
+Das ist keine atomare Transaktion mit externem Chunk-Speicher. Kein Payload akzeptiert NBT oder Kommandos.
 
 ## Frontier v1
 
@@ -39,14 +106,22 @@ Epochen. Die Gründung bindet das Schema an beobachtete Rohstoffe und `minecraft
 `settlement_state`, `districts`, `city_chronicle` und `blueprint_metrics` verwenden einen Scope aus
 Welt und Grenzen. `settlement_work` hält je Scope einen `PhysicalProjectSchema`-Auftrag mit bis zu
 4096 absoluten Positionen. Auftrag, aktives Projekt und Zellenstatus werden gemeinsam geschrieben.
-Die einzelnen `build.apply`-Pakete des Siedlungsloops bestehen aus einer Y-Schicht und begrenzen
-ihre Bounding-Box auf 512 Blöcke, auch wenn die Zielpositionen weit auseinanderliegen.
+Die einzelnen `build.apply`-Pakete des Siedlungsloops umfassen mehrere Schichten mit bis zu 512 Zielen
+in Bauphasen bzw. 96 sonst, höchstens 512 X/Z-Spalten und 65.536 Positionen im Rücklesevolumen.
 Blöcke dürfen volle Blockzustände tragen (`minecraft:oak_stairs[facing=north,half=bottom,shape=straight]`);
-Vergleiche mit der Welt nutzen nur den Basisnamen. Das optionale Feld `landmark` (`id`, `name`, `phase`, `phases`)
-markiert eine Phase eines Experten-Bauwerks (Burg `landmark-<id>` oder Haus `house-<id>`); den Gesamtplan (`kind`, Rezept, Rotation,
-Ursprung, Plattform) hält `architect_meta` unter `<scope>landmark`. Es läuft immer nur ein solches Bauwerk gleichzeitig.
-Nach der letzten Phase prüft der Bot die geplanten Burgblöcke live. Fehlende Blöcke bekommen
-höchstens einen Reparaturauftrag; bleiben Blöcke fehlend oder unbestätigt, gilt die Burg als Teilbau.
+die schnelle Rücklesung vergleicht Basisnamen und Bodenvarianten, die Abnahme vergleicht
+auch beobachtbare Orientierungen. `landmark` (`id`, `name`, `phase`, `phases`) bezeichnet
+eine Phase. `architect_meta` hält den Gesamtplan unter `<scope>landmark` und kodierte
+Geländephasen unter `<scope>landmarkSiteN`. Es läuft nur ein Auftrag pro Scope.
+Nach der letzten Phase prüft der Bot das ganze Werk live. Fehlende Blöcke bekommen
+höchstens einen Reparaturauftrag; bleiben Ziele fehlend oder unbestätigt, gilt das Werk als Teilbau.
+Forge-Aufträge speichern Rezept, vermessene Profile und temporäre Stützen als `landmark.kind=forge`.
+`world_constructs` speichert komprimierte Positions- und Materialmasken, `world_surveys` vermessene
+Geländekacheln. Beim Rückbau müssen sämtliche Phasen zusammen vollständig bestätigt sein; bei Lücken
+bleibt die Ursprungsmaske erhalten. `world_renewals` enthält die exakten Wiederholungsphasen
+einschließlich der geplanten Restmaterialien einer Ruine. Der v3-Auftrag unter `<scope>details`
+behält die Job-ID und setzt mit neuer Request-ID beim ersten unbestätigten Detail fort.
+Weitere Tabellen und Schlüssel: [Unleashed](../ARCHITECTURE_UNLEASHED.md).
 Der Katalog enthält `.schem` und JSON-Manifest mit gemeinsamer SHA-256-Kennung.
 
 `action_claim` ist ein lesender Bridge-v1-Aufruf mit identischem `min` und `max`. Die eine
@@ -54,6 +129,9 @@ Terrain-Spalte bewertet exakt diese Höhe, auch bei Luft. Nur eine frische, pass
 `allowed` erlaubt die physische Aktion. Fehlende Baufreigabe oder Pause sperren den Aufruf.
 
 ## Isolierter Planner v1
+
+Die nachfolgenden Planner-, Blueprint-, Verifier- und Test-Executor-Verträge betreffen
+die isolierten Werkzeuge, nicht den produktiven `SettlementLoop` oder seine Zeitvorgaben.
 
 `CityPlanner.tick` erhält betreiberseitig registrierte Templates mit Originalbytes und erlaubten Rotationen, benannte Anker und Paletten, vollständige aktuelle Terrain-/Volumen-Snapshots sowie eine Budget-Gateway- und eine persistente Store-Schnittstelle. Das Modell liefert ausschließlich ein striktes JSON-Objekt `{schemaVersion:1,templateId,anchorId,rotation,paletteId}`; unbekannte Felder, doppelte Schlüssel, unbekannte IDs und nicht registrierte Rotationen werden abgelehnt. Die semantische Karte enthält maximal 8×8 aggregierte Zellen ohne absolute Koordinaten, Weltname oder einzelne Claims. Vorschlagstext und Chroniktext werden nicht übertragen; nur exakt erkannte Kategorien (`park`, `house`, `road`, `garden`) und die Anzahl letzter Chronikeinträge. Sämtliche Vorschläge bleiben unverbindlich.
 
@@ -88,7 +166,7 @@ Terrain- und Volumen-Snapshots müssen dieselbe `snapshotId`, `claimRevision`, B
 
 `importLicensedSchematic` erwartet vertrauenswürdig konfigurierte Host- und Block-Allowlisten, Lizenz, Autor, HTTPS-Quelle und SHA-256; es begrenzt Größe und Zeit, lehnt Redirects und nichtöffentliche Adressen ab und bindet die Verbindung an die geprüfte Adresse. Keine Query, Credentials oder Fragmente sind erlaubt. Die statische Blockprüfung ersetzt nicht die dynamischen Paper-Prüfungen. Der rohe `importSchematic`-Decoder ist keine Lizenzprüfung und darf nicht als lizenzgeprüfte Katalogaufnahme verwendet werden.
 
-`generateStyleBrief` liefert über das Text-Budget-Gateway ausschließlich v1-Enums für Name, Palette, Proportion, Dachform und Details. Die Ausgabe ist unverbindlich und enthält keine Koordinaten oder Aktionen. Web-Recherche/Grounding ist nicht implementiert: Das bestehende Gateway reserviert keine zusätzlichen Recherchekosten. Der aktuelle Verifier fordert Außentüren; türlose Vorlagen werden deshalb weiterhin abgelehnt und erhalten keine Freigabe.
+`generateStyleBrief` liefert über das Text-Budget-Gateway ausschließlich v1-Enums für Name, Palette, Proportion, Dachform und Details. Die Ausgabe ist unverbindlich und enthält keine Koordinaten oder Aktionen. Grounding gibt es separat im produktiven Studio, nicht in diesem Werkzeug. Der aktuelle Verifier fordert Außentüren; türlose Vorlagen werden deshalb weiterhin abgelehnt und erhalten keine Freigabe.
 
 ## Isolierte Executor-Testaufträge v1 (Meilenstein 3)
 
@@ -132,21 +210,27 @@ Die Präsenz liest ausschließlich lokal aus SQLite: `getActiveExecutorJob` lief
 
 | Key/Channel | Typ / Zugriff | Zweck |
 |---|---|---|
-| `festas:ai:rpc:requests` | Stream, Bot/Planner schreiben, Bridge liest Consumer Group `bridge` | begrenzte RPC-Anfragen |
-| `festas:ai:rpc:reply:<requestId>` | String, Bridge schreibt, Anfrager liest; TTL 60 s | eine Antwort je Anfrage |
+| `festas:ai:rpc:requests` | Stream, Bot schreibt, Bridge liest Consumer Group `bridge` | begrenzte RPC-Anfragen |
+| `festas:ai:rpc:reply:<requestId>` | String, Bridge schreibt, Anfrager liest; TTL v1 60 s, `build.*` 600 s | eine Antwort je Anfrage |
 | `festas:ai:snapshot:<snapshotId>` | String, Bridge schreibt, interne Leser; TTL 60 s | Terrain- oder Volumen-Snapshot |
 | `festas:ai:lease:executor` | String, für spätere verteilte Koordination reserviert | Meilenstein 3 nutzt SQLite als alleinige Executor-Lease-Quelle; Redis-Lease wird hier nicht aktiviert |
 | `festas:ai:public_status` | String, Status-Publisher schreibt, Website-Adapter liest; TTL 180 s | ausschließlich öffentliche Projektion |
 
 Es gibt keinen öffentlichen Redis-Port und keine Redis-basierte, allein dauerhafte Bau-Queue: SQLite ist Source of Truth. Redis-Streams dienen nur RPC; Nachrichten enthalten JSON im Feld `payload`. XACK erst nach vollständiger Bearbeitung/Antwort; verwaiste Einträge mit XAUTOCLAIM zurückholen, begrenzt trimmen und IDs deduplizieren. Consumer dürfen bei fehlender Antwort/Timeout nicht von Erfolg ausgehen. RPC ist at-least-once, nicht exactly-once. Snapshot-/Antwort-TTL ist kein Sicherheitsbeweis; vor Ausführung Claim- und Blockzustand erneut prüfen.
 
-Die Paper-Bridge verwendet Consumer Group `bridge`, einen konfigurierten Consumer-Namen sowie einen kurzlebigen `festas:ai:rpc:lock:<requestId>`-Key (`SET NX PX 10000`) zur Deduplizierung laufender Wiederholungen. Antworten und Snapshots laufen jeweils mit TTL 60 Sekunden. Der Request-Stream wird erst ab 100 bestätigten Antworten und nur dann auf ungefähr 10.000 Einträge begrenzt, wenn keine Consumer-Group Pending-Entries meldet. Das Plugin verarbeitet Anfragen nur im festen Namespace `festas:ai`; die konfigurierbare Prefix-Angabe muss genau diesem Wert entsprechen.
+Die Paper-Bridge verwendet Consumer Group `bridge`, einen konfigurierten Consumer-Namen und
+`festas:ai:rpc:lock:<requestId>` (`SET NX PX`, v1 10.000 ms, `build.*` Build-Timeout plus
+30.000 ms). RPC-Antworten sind auf 4.096 Bytes begrenzt, Snapshot-Blobs und v1-Anfragen
+auf 1 MiB, Build-Anfragen auf 20 MiB. Der Stream wird nach 100 bestätigten Antworten
+nur gekürzt, wenn die Gruppe keine Pending-Entries meldet. Der Prefix muss `festas:ai` sein.
 
 RPC-Request: `{"schemaVersion":1,"requestId":"<uuid>","deadline":"<RFC3339>","operation":"terrain|volume|claims","bounds":{"world":"survival","min":[0,64,0],"max":[15,80,15]}}`. `operation` ist genau einer der drei Werte, nicht der dargestellte zusammengesetzte String. Response: `{"schemaVersion":1,"requestId":"<uuid>","status":"ok|error","snapshotKey":"festas:ai:snapshot:<uuid>","error":null}`. Bei `ok` ist `error` null und `snapshotKey` Pflicht; bei `error` ist `snapshotKey` null und `error` ein Objekt `{"code":"BOUNDS|CLAIMS_UNKNOWN|UNLOADED|LIMIT|TIMEOUT|INTERNAL","message":"<redacted>"}`. Auch hier sind `status` und `code` jeweils einzelne Enumwerte. Nur UUID-Keys und exakt zugehörige Antwort annehmen. Anfragen mit abgelaufener Deadline, anderer Welt, außerhalb der Whitelist, unzulässigen Volumen oder unbekanntem Claim-Status ablehnen. Defaults: maximal 16 Chunks bzw. 65.536 Blöcke/Anfrage, 1 MiB serialisierte Antwort, 5 s Deadline; bei Überschreitung explizit `LIMIT`, nicht abschneiden. Keine impliziten Chunk-Loads.
 
 ## JSON Schema
 
-Der folgende gemeinsame JSON-Schema-2020-12-Katalog ist normativ. Ein einzelner Payload wird gegen den passenden `$defs`-Eintrag validiert; weitere semantische Regeln stehen darunter. `schemaVersion` ist bei allen Wurzeln Pflicht; die Bridge-/Blueprint-/Executor-Verträge sind Version 1, die Verifier-Job-/Report-/Approval-Verträge Version 2.
+Der folgende JSON-Schema-2020-12-Katalog erfasst die ursprünglichen Lese-, Blueprint- und
+Executor-Verträge v1 sowie Verifier-Job, Report und Approval v2. `schemaVersion` ist Pflicht.
+Für Schreibnachrichten v2/v3 gelten die strikten Schemas in `packages/shared/src/build-bridge.ts`.
 
 ```json
 {
@@ -333,7 +417,12 @@ Jobs durchlaufen `draft -> validated -> executing -> completed` bzw. `paused`/`f
 
 ## Chat-Runtime-Credentials v1
 
-Der Bot akzeptiert den Gemini-Key entweder direkt über `GEMINI_API_KEY` oder als UTF-8-Datei über `GEMINI_API_KEY_FILE`; beide nicht-leeren Werte gleichzeitig sind ungültig. Die Datei muss regulär, lesbar, nicht leer und höchstens 4096 Bytes groß sein; ihr getrimmter Inhalt wird ausschließlich dem Provider-Adapter übergeben. Fehlende, leere oder ungültige Dateien stoppen den Start mit einer generischen Fehlermeldung ohne Dateiinhalte. Der Chat-Pilot verwendet ausschließlich `GEMINI_API_KEY_FILE`, dessen Wert auf den read-only Compose-Secret-Mount `/run/secrets/gemini_api_key` zeigt; das Secret selbst gehört nicht in eine Environment-Datei oder den Container-Environment-Wert. Dies ist eine additive Runtime-Konfiguration und ändert weder Bridge-/Redis-Verträge noch die Executor-Verträge; die aktuelle SQLite-Schemaversion ist 3.
+Gemini verwendet `GEMINI_API_KEY_FREE` für alle Routineaufträge und `GEMINI_API_KEY` nur für freigegebene
+Meilensteine. Alternativ die jeweiligen `*_FILE`-Varianten verwenden, niemals gleichzeitig. Der alte
+Alias `GEMINI_FREE_API_KEY_FILE` ist nur ohne `GEMINI_API_KEY_FREE_FILE` gültig. Dateien müssen regulär,
+lesbar, nicht leer und höchstens 4096 Bytes groß sein. Compose mountet zwei unterschiedliche Dateien
+unter `/run/secrets/gemini_api_key_free` und `/run/secrets/gemini_api_key`. Die Schlüssel gehören nicht
+in eine Environment-Datei oder den Container-Environment-Wert. SQLite bleibt auf Version 3.
 
 ## Website-Feed
 

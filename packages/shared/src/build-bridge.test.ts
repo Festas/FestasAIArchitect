@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   BuildApplyRequestSchema,
   BuildResultSchema,
+  LivingBuildRequestSchema,
   validateBuildApplyRequest
 } from "./build-bridge.js";
 import { InMemoryBuildBridgeAdapter, RedisBridgeClient } from "./redis-bridge.js";
@@ -89,6 +90,20 @@ test("Redis build RPC publishes under the existing private stream and returns it
   assert.deepEqual(await bridge.applyBuild(request), result);
   assert.ok(commands.some(([verb, key]) => verb === "XADD" && key === "festas:ai:rpc:requests"));
   assert.ok(commands.some(([verb, key]) => verb === "GET" && key === `festas:ai:rpc:reply:${request.requestId}`));
+  const position = request.origin;
+  const details = { schemaVersion:3,requestId:crypto.randomUUID(),jobId:request.jobId,deadline:request.deadline,
+    operation:"build.apply",world:"survival",details:[
+      { kind:"chronicle",position,title:"Valley",pages:["A market at the spring."] },
+      { kind:"biome",position,biome:"meadow" }
+    ] };
+  assert.deepEqual(await bridge.applyBuild(details),{...result,requestId:details.requestId});
+  for (const invalid of [
+    {kind:"chronicle",position,title:"Book",pages:["/give @p"]},
+    {kind:"resident",position,species:"creeper"},
+    {kind:"biome",position,biome:"meadow",command:"say test"},
+    {kind:"channel",position,fluid:"water",nbt:{}}
+  ]) assert.throws(() => LivingBuildRequestSchema.parse({...details,details:[invalid]}));
+  assert.throws(() => LivingBuildRequestSchema.parse({...details,blocks:request.blocks}));
 
   const undo = {
     schemaVersion: 2 as const,

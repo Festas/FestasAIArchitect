@@ -10,7 +10,10 @@ import { BotDatabase } from "./database.js";
 const config: BotConfig = {
   host: "localhost", port: 25565, username: "bot", auth: "offline", protocolVersion: "1.21.4",
   authCacheDir: ".", targetServer: "survival", joinServerCommand: "/server survival",
-  switchDelayMs: 1000, switchCooldownMs: 1000, sqlitePath: ":memory:", geminiApiKey: "test-key",
+  switchDelayMs: 1000, switchCooldownMs: 1000, sqlitePath: ":memory:", geminiApiKey: "test-paid-key",
+  geminiFreeApiKey: "test-free-key", geminiFreeModel: "gemini-2.5-flash", geminiPaidModel: "gemini-3.1-pro-preview",
+  geminiFreeLimits: { rpm: 10, tpm: 10_000, rpd: 100 },
+  geminiPaidLimits: { maxRequestsPerUtcDay: 0, maxTokensPerUtcDay: 0 },
   geminiModel: "gemini-2.5-flash", priceTableVersion: "v1",
   dailyBudgetMicrousd: 10000, dailyTokenBudget: 10000, inputUsdPerMillion: 1, outputUsdPerMillion: 2
 };
@@ -47,7 +50,7 @@ test("runtime migrates the retired Gemini Flash alias to budgeted minimal thinki
 
 test("runtime rejects unsupported Gemini models before connection", () => {
   let connected = false;
-  assert.throws(() => startBotClient({ ...config, geminiModel: "gemini-2.5-pro" }, {
+  assert.throws(() => startBotClient({ ...config, geminiFreeModel: "gemini-2.5-pro" }, {
     createBot: () => { connected = true; throw new Error("unexpected"); }
   }), /model/i);
   assert.equal(connected, false);

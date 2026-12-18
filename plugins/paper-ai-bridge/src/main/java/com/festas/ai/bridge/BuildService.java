@@ -19,8 +19,10 @@ import org.bukkit.util.BoundingBox;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -37,6 +39,11 @@ final class BuildService {
     private final ClaimProtectionService claims;
     private final BuildJournal journal;
     private final OwnershipLedger ownership;
+    private final Set<String> allowedMaterials;
+    private final Set<String> replaceable;
+    private long nanosPerBlock = 50_000;
+    private long peakSliceNanos;
+    private long placedBlocks;
     private final ExecutorService journalIo = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "festas-paper-build-journal");
         thread.setDaemon(true);
@@ -55,6 +62,8 @@ final class BuildService {
         this.plugin = plugin;
         this.config = config;
         this.claims = claims;
+        this.allowedMaterials = config.buildEnabled() ? BuildRules.normalizeAllowedMaterials(config.allowedBuildMaterials()) : Set.of();
+        this.replaceable = config.buildEnabled() ? BuildRules.normalizeReplaceableMaterials(config.replaceableBuildMaterials()) : Set.of();
         this.journal = new BuildJournal(plugin.getDataFolder().toPath());
         this.ownership = new OwnershipLedger(plugin.getDataFolder().toPath().resolve("ownership"),
                 OwnershipLedger.DEFAULT_MAX_POSITIONS, plugin.getLogger()::warning);
@@ -77,7 +86,9 @@ final class BuildService {
 
     JsonObject handle(JsonObject request) throws BuildException {
         String operation = string(request, "operation");
-        if ("build.apply".equals(operation)) return apply(request);
+        if ("build.apply".equals(operation)) {
+            return integer(request, "schemaVersion") == 3 ? finishSite(request) : apply(request);
+        }
         if ("build.undo".equals(operation)) return undo(request);
         throw new BuildException("INTERNAL", "Unsupported build operation");
     }
@@ -97,8 +108,14 @@ final class BuildService {
 
     String status() {
         BuildRun run = active.get();
+        double mspt = Bukkit.getAverageTickTime();
+        World world = Bukkit.getWorld(config.world());
         return "Architect build bridge is " + (paused ? "paused" : "running")
-                + (run == null ? "; no active job." : "; active job " + run.jobId() + ".");
+                + (run == null ? "; no active job." : "; active job " + run.jobId() + ".")
+                + " bot_in_survival=" + (world != null && LiveProtection.bot(world, config) != null)
+                + " bridge_perf=mspt_us:" + Math.round(mspt * 1_000) + " tps_100:" + Math.round(Bukkit.getTPS()[0] * 100)
+                + " next_slice:" + sliceSize(config.maxBuildBlocksPerTick(), nanosPerBlock, mspt)
+                + " placed:" + placedBlocks + " peak_slice_us:" + peakSliceNanos / 1_000;
     }
 
     CompletableFuture<Void> setPaused(boolean value) {
@@ -149,6 +166,30 @@ final class BuildService {
         } catch (IOException | RuntimeException exception) {
             plugin.getLogger().warning("Ownership ledger could not be persisted on shutdown.");
         }
+    }
+
+    private JsonObject finishSite(JsonObject request) throws BuildException {
+        if (!config.buildEnabled() || !config.livingDetails() || paused) {
+            throw new BuildException("PAUSED", "Living details disabled");
+        }
+        requireKeys(request, "schemaVersion", "requestId", "jobId", "deadline", "operation", "world", "details");
+        String world = string(request, "world");
+        JsonArray items = array(request, "details");
+        if (items.isEmpty() || items.size() > 32) throw new BuildException("LIMIT", "Invalid detail batch size");
+        List<LivingDetail> details = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (JsonElement item : items) {
+            if (!item.isJsonObject()) throw new BuildException("DENIED", "Invalid site detail");
+            LivingDetail detail = LivingDetail.parse(item.getAsJsonObject());
+            if (!seen.add(detail.kind() + ":" + detail.x() + ":" + detail.y() + ":" + detail.z())) {
+                throw new BuildException("DENIED", "Duplicate site detail");
+            }
+            details.add(detail);
+        }
+        BuildRun run = new BuildRun(uuid(request, "requestId"), uuid(request, "jobId"), null, deadline(request),
+                world, List.of(), false, 0);
+        run.details = List.copyOf(details);
+        return run(run);
     }
 
     private JsonObject apply(JsonObject request) throws BuildException {
@@ -291,18 +332,24 @@ final class BuildService {
         if (blocksJson.isEmpty() || blocksJson.size() > config.maxBlocksPerRequest()) {
             throw new BuildException("LIMIT", "Build block count exceeds its configured limit");
         }
-        Set<String> allowed = BuildRules.normalizeAllowedMaterials(config.allowedBuildMaterials());
         Set<String> seen = new HashSet<>();
         List<Target> targets = new ArrayList<>(blocksJson.size());
         List<int[]> positions = new ArrayList<>(blocksJson.size());
         for (JsonElement element : blocksJson) {
             if (!element.isJsonObject()) throw new BuildException("DENIED", "Build block entry is invalid");
             JsonObject block = element.getAsJsonObject();
-            requireKeys(block, "position", "state");
+            String expected = null;
+            if (block.has("expectedMaterial")) {
+                requireKeys(block, "position", "state", "expectedMaterial");
+                expected = string(block, "expectedMaterial");
+                if (expected.length() > 128 || !expected.matches("minecraft:[a-z0-9_]+")) {
+                    throw new BuildException("DENIED", "Invalid expected material");
+                }
+            } else requireKeys(block, "position", "state");
             int[] local = vector(array(block, "position"));
             String state = string(block, "state");
             boolean clearing = config.allowClearing() && state.equals("minecraft:air");
-            if (!clearing && !BuildRules.isAllowedState(state, allowed)) {
+            if (!clearing && !BuildRules.isAllowedState(state, allowedMaterials)) {
                 throw new BuildException("DENIED", "A requested block is not in the configured safe allowlist");
             }
             long[] rotated = BuildRules.rotate(local[0], local[2], rotation);
@@ -314,7 +361,7 @@ final class BuildService {
             }
             String key = x + "," + y + "," + z;
             if (!seen.add(key)) throw new BuildException("DENIED", "Build contains duplicate target positions");
-            targets.add(new Target(x, y, z, state, null));
+            targets.add(new Target(x, y, z, state, expected));
             positions.add(new int[]{x, y, z});
         }
         if (BuildRules.volume(positions) > config.maxBuildVolume()) {
@@ -342,8 +389,6 @@ final class BuildService {
             throw new BuildException("CLAIMS_UNKNOWN", "Claim revision changed during the build");
         }
         run.snapshotRevision(revision);
-        Set<String> replaceable = BuildRules.normalizeReplaceableMaterials(config.replaceableBuildMaterials());
-        Set<String> allowedMaterials = BuildRules.normalizeAllowedMaterials(config.allowedBuildMaterials());
         List<ClaimProtectionAdapter.Status> batchClaims = new ArrayList<>(batch.size());
         for (Target target : batch) {
             if (!config.containsBuildZone(world.getName(), target.x(), target.y(), target.z())
@@ -369,12 +414,20 @@ final class BuildService {
         for (Target target : batch) {
             Block block = world.getBlockAt(target.x(), target.y(), target.z());
             String current = block.getBlockData().getAsString();
+            // A removal is conditional even for natural material. Recheck here and after journal I/O.
+            if (!run.undo() && target.beforeState() != null && !current.equals(target.state())
+                    && !block.getType().getKey().toString().equals(target.beforeState())) {
+                throw new BuildException("CONFLICT", "Removal target changed");
+            }
             if (run.undo()) {
                 if (BuildRules.undoDecision(current, target.state(), target.beforeState())
                         == BuildRules.UndoDecision.CONFLICT) {
                     throw new BuildException("CONFLICT", "Current block does not match the journaled build state");
                 }
-                validateRestoredState(target.state(), replaceable);
+                if (!isJournalAir(target.state()) && !BuildRules.isReplaceable(target.state(), replaceable)
+                        && !BuildRules.displacesWater(target.state(), target.beforeState())) {
+                    validateDesiredState(run, target.state());
+                }
                 continue;
             } else if (!current.equals(target.state()) && !block.getType().isAir()) {
                 BlockState state = block.getState();
@@ -382,7 +435,8 @@ final class BuildService {
                         || state instanceof Container container && !container.getInventory().isEmpty();
                 boolean owned = config.replaceOwnBuilds() && !blockEntity
                         && ownership.isOwned(world.getName(), target.x(), target.y(), target.z());
-                boolean mayReplace = BuildRules.mayReplace(current, replaceable, owned, allowedMaterials);
+                boolean mayReplace = BuildRules.mayReplace(current, replaceable, owned, allowedMaterials)
+                        || (config.displaceWater() && BuildRules.displacesWater(current, target.state()));
                 if (config.worldBorderMode() && !mayReplace) {
                     throw new BuildException("CONFLICT", "World border builds require air or natural terrain");
                 }
@@ -399,12 +453,13 @@ final class BuildService {
             } else if (BuildRules.isAir(target.state())) {
                 continue;
             }
-            validateDesiredState(target.state());
+            validateDesiredState(run, target.state());
         }
         return bot;
     }
 
-    private void validateDesiredState(String state) throws BuildException {
+    private void validateDesiredState(BuildRun run, String state) throws BuildException {
+        if (run.validated.containsKey(state)) return;
         try {
             BlockData data = Bukkit.createBlockData(state);
             if (isJournalAir(state)) return;
@@ -413,7 +468,7 @@ final class BuildService {
             }
             String name = data.getMaterial().getKey().toString();
             if (state.contains("waterlogged=true")) throw new BuildException("DENIED", "Waterlogged blocks are forbidden");
-            if (!BuildRules.isAllowedState(state, BuildRules.normalizeAllowedMaterials(config.allowedBuildMaterials()))) {
+            if (!BuildRules.isAllowedState(state, allowedMaterials)) {
                 throw new BuildException("DENIED", "Build block state is outside the configured allowlist");
             }
             // Bukkit marks stairs, fences and similar decor as "interactable"; the admin allowlist is the
@@ -421,14 +476,22 @@ final class BuildService {
             if (BuildRules.isMechanical(name) && !isSafeSimpleTile(name)) {
                 throw new BuildException("DENIED", "Interactive block states are forbidden");
             }
+            run.validated.put(state, data);
         } catch (IllegalArgumentException exception) {
             throw new BuildException("DENIED", "Build block state is invalid");
         }
     }
 
-    private void validateRestoredState(String state, Set<String> replaceable) throws BuildException {
-        if (isJournalAir(state) || BuildRules.isReplaceable(state, replaceable)) return;
-        validateDesiredState(state);
+    static int sliceSize(int ceiling, long costNanos, double mspt) {
+        long target = mspt < 40.0 ? 2_000_000L : mspt < 46.0 ? 1_000_000L : 400_000L;
+        return (int) Math.max(1, Math.min(ceiling, target / Math.max(1L, costNanos)));
+    }
+
+    private void measureSlice(long start, int size) {
+        long elapsed = System.nanoTime() - start;
+        peakSliceNanos = Math.max(peakSliceNanos, elapsed);
+        long measured = Math.max(1L, elapsed / size);
+        nanosPerBlock = measured > nanosPerBlock ? measured : (7 * nanosPerBlock + measured) / 8;
     }
 
     /** Storage-free, redstone-free workstations used as interior furniture. */
@@ -507,7 +570,7 @@ final class BuildService {
         }
     }
 
-    private static String string(JsonObject object, String key) throws BuildException {
+    static String string(JsonObject object, String key) throws BuildException {
         if (!object.has(key) || !object.get(key).isJsonPrimitive() || !object.getAsJsonPrimitive(key).isString()) {
             throw new BuildException("DENIED", "Build request field is invalid");
         }
@@ -527,14 +590,14 @@ final class BuildService {
         }
     }
 
-    private static JsonArray array(JsonObject object, String key) throws BuildException {
+    static JsonArray array(JsonObject object, String key) throws BuildException {
         if (!object.has(key) || !object.get(key).isJsonArray()) {
             throw new BuildException("DENIED", "Build array field is invalid");
         }
         return object.getAsJsonArray(key);
     }
 
-    private static int[] vector(JsonArray values) throws BuildException {
+    static int[] vector(JsonArray values) throws BuildException {
         if (values.size() != 3) throw new BuildException("DENIED", "Build position must contain three integers");
         int[] result = new int[3];
         for (int index = 0; index < result.length; index += 1) {
@@ -566,7 +629,7 @@ final class BuildService {
         if (!expected.contains("schemaVersion")) return;
         if (!object.has("schemaVersion") || !object.get("schemaVersion").isJsonPrimitive()
                 || !object.getAsJsonPrimitive("schemaVersion").isNumber()
-                || object.get("schemaVersion").getAsDouble() != 2) {
+                || object.get("schemaVersion").getAsDouble() != (expected.contains("details") ? 3 : 2)) {
             throw new BuildException("DENIED", "Unsupported build schema version");
         }
     }
@@ -586,6 +649,7 @@ final class BuildService {
         private final Instant deadline;
         private final String worldName;
         private final List<Target> targets;
+        private List<LivingDetail> details;
         private final boolean undo;
         private final int rotation;
         private final int minX;
@@ -602,7 +666,9 @@ final class BuildService {
         private String revision;
         private boolean preflight = true;
         private boolean pendingJournal;
-        private boolean normalized;
+        private final Map<String, String> normalizedStates = new HashMap<>();
+        private final Map<String, BlockData> validated = new HashMap<>();
+        private int normalizedTo;
         private volatile boolean cancelled;
 
         private BuildRun(String requestId, String jobId, String planHash, Instant deadline,
@@ -650,33 +716,40 @@ final class BuildService {
                 fail(new BuildException("UNLOADED", "Build world is unavailable"));
                 return;
             }
-            if (!normalized) {
+            if (details != null) {
+                applyDetail(world);
+                return;
+            }
+            long start = System.nanoTime();
+            int end = Math.min(cursor + sliceSize(config.maxBuildBlocksPerTick(), nanosPerBlock,
+                    Bukkit.getAverageTickTime()), targets.size());
+            if (preflight && !undo && normalizedTo < end) {
                 try {
-                    if (!undo) {
-                        StructureRotation blockRotation = switch (rotation) {
-                            case 0 -> StructureRotation.NONE;
-                            case 90 -> StructureRotation.CLOCKWISE_90;
-                            case 180 -> StructureRotation.CLOCKWISE_180;
-                            case 270 -> StructureRotation.COUNTERCLOCKWISE_90;
-                            default -> throw new IllegalArgumentException("Invalid build rotation");
-                        };
-                        for (int index = 0; index < targets.size(); index += 1) {
-                            Target target = targets.get(index);
-                            BlockData data = Bukkit.createBlockData(target.state());
+                    StructureRotation blockRotation = switch (rotation) {
+                        case 0 -> StructureRotation.NONE;
+                        case 90 -> StructureRotation.CLOCKWISE_90;
+                        case 180 -> StructureRotation.CLOCKWISE_180;
+                        case 270 -> StructureRotation.COUNTERCLOCKWISE_90;
+                        default -> throw new IllegalArgumentException("Invalid build rotation");
+                    };
+                    while (normalizedTo < end) {
+                        Target target = targets.get(normalizedTo);
+                        String state = normalizedStates.computeIfAbsent(target.state(), raw -> {
+                            BlockData data = Bukkit.createBlockData(raw);
                             data.rotate(blockRotation);
-                            targets.set(index, new Target(target.x(), target.y(), target.z(), data.getAsString(), null));
-                        }
+                            return data.getAsString();
+                        });
+                        targets.set(normalizedTo++, new Target(target.x(), target.y(), target.z(), state, target.beforeState()));
                     }
-                    normalized = true;
                 } catch (IllegalArgumentException exception) {
                     fail(new BuildException("DENIED", "Build block state or rotation is invalid"));
                     return;
                 }
             }
             if (preflight) {
-                int end = Math.min(cursor + config.maxBuildBlocksPerTick(), targets.size());
                 try {
                     validateBatch(this, targets.subList(cursor, end), world);
+                    measureSlice(start, end - cursor);
                     cursor = end;
                     if (cursor >= targets.size()) {
                         cursor = 0;
@@ -692,13 +765,12 @@ final class BuildService {
                 return;
             }
             if (pendingJournal) return;
-            int end = Math.min(cursor + config.maxBuildBlocksPerTick(), targets.size());
             List<Target> batch = targets.subList(cursor, end);
             try {
                 validateBatch(this, batch, world);
                 List<Target> changed = changedTargets(batch, world);
                 if (changed.isEmpty()) {
-                    skipped += batch.size();
+                    measureSlice(start, batch.size());
                     cursor = end;
                     scheduleOrFinish();
                     return;
@@ -706,6 +778,7 @@ final class BuildService {
                 if (!undo) {
                     pendingJournal = true;
                     JsonArray before = journalBatch(changed, world);
+                    measureSlice(start, batch.size());
                     journalIo.execute(() -> {
                         try {
                             journal.appendBatch(jobId, planHash, before);
@@ -723,6 +796,28 @@ final class BuildService {
                 else fail(exception);
             } catch (RuntimeException exception) {
                 fail(new BuildException("INTERNAL", "Build batch validation failed"));
+            }
+        }
+
+        private void applyDetail(World world) {
+            try {
+                ClaimProtectionService.Snapshot snapshot = claims.snapshot();
+                if (snapshot.revision() == null || snapshot.revision().isBlank() || snapshot.revision().length() > 128 ||
+                        revision != null && !revision.equals(snapshot.revision())) {
+                    throw new BuildException("CLAIMS_UNKNOWN", "Claim revision changed during site finishing");
+                }
+                revision = snapshot.revision();
+                if (details.get(cursor).apply(world, config, snapshot, ownership)) applied++;
+                else skipped++;
+                if (++cursor < details.size()) schedule(1L);
+                else {
+                    result.complete(completed(requestId, jobId, applied, skipped, revision));
+                    active.compareAndSet(this, null);
+                }
+            } catch (BuildException exception) {
+                fail(exception);
+            } catch (RuntimeException exception) {
+                fail(new BuildException("INTERNAL", "Site finishing failed", "unknown"));
             }
         }
 
@@ -768,6 +863,7 @@ final class BuildService {
                 Bukkit.getScheduler().runTaskLater(plugin, () -> applyBatch(world, batch, changed, end), 20L);
                 return;
             }
+            long start = System.nanoTime();
             try {
                 Player bot = validateBatch(this, batch, world);
                 ClaimProtectionService.Snapshot live = claims.snapshot();
@@ -785,7 +881,8 @@ final class BuildService {
                     }
                 }
                 for (Target target : changed) {
-                    BlockData data = Bukkit.createBlockData(target.state());
+                    BlockData data = validated.get(target.state());
+                    if (data == null) data = Bukkit.createBlockData(target.state());
                     try {
                         Block block = world.getBlockAt(target.x(), target.y(), target.z());
                         if (!undo && !data.getMaterial().isAir() && (!block.canPlace(data)
@@ -806,8 +903,10 @@ final class BuildService {
                         return;
                     }
                     applied += 1;
+                    if (!undo) placedBlocks++;
                 }
                 ownership.requestSave(journalIo);
+                measureSlice(start, batch.size());
                 cursor = end;
                 pendingJournal = false;
                 scheduleOrFinish();
@@ -885,7 +984,7 @@ final class BuildService {
             this(code, message, 0, 0, null, "unchanged");
         }
 
-        private BuildException(String code, String message, String worldState) {
+        BuildException(String code, String message, String worldState) {
             this(code, message, 0, 0, null, worldState);
         }
 

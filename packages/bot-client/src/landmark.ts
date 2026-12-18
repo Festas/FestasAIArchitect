@@ -4,10 +4,12 @@ import {
   compileDesign, encodeGround, generateCastle, generateCathedral, generateGarden, generateHouse, generateStreet, STREET_CELL,
   type CastlePlan, type CastleRecipe, type DesignScript, type CathedralRecipe, type GardenRecipe, type HouseRecipe, type StreetRecipe
 } from "@festas/city-planner";
-import { baseBlock, type PhysicalProject, type Position } from "@festas/shared";
+import { baseBlock, blockStateSchema, positionSchema, type PhysicalProject, type Position } from "@festas/shared";
+import { weather } from "@festas/voxel-forge";
 import { CELL_SIZE, cellOrigin } from "./architect-city.js";
 import type { ArchitectCellRow } from "./database.js";
 import { NATURAL_TERRAIN, sameBlock } from "./project-batch.js";
+import { forgeDesign, type ForgeRecipe } from "./forge-site.js";
 
 /** A landmark occupies a 3x3 block of settlement cells. */
 export const LANDMARK_CELLS = 3;
@@ -30,9 +32,9 @@ export interface LandmarkState {
   name: string;
   lore: string;
   /** Absent on castles queued before houses used this pipeline. */
-  kind?: "castle" | "cathedral" | "garden" | "house" | "street" | "demolish" | "design";
+  kind?: "castle" | "cathedral" | "garden" | "house" | "street" | "demolish" | "design" | "forge";
   /** Demolition carries only its stances; its air blocks live in the site phases. */
-  recipe: CastleRecipe | CathedralRecipe | GardenRecipe | HouseRecipe | StreetRecipe | DemolishRecipe | DesignScript;
+  recipe: CastleRecipe | CathedralRecipe | GardenRecipe | HouseRecipe | StreetRecipe | DemolishRecipe | DesignScript | ForgeRecipe;
   /** Settlement purpose of a house (residence, workshop, civic ...). */
   purpose?: string;
   /** Size of the parcel in settlement cells (3 for castles, 1 for houses). */
@@ -45,6 +47,8 @@ export interface LandmarkState {
   phase: number;
   phases: number;
   started: number;
+  removing?: string;
+  ruin?: boolean;
 }
 
 export interface DemolishRecipe { stances: Position[] }
@@ -214,16 +218,41 @@ export function encodeSite(site: SiteBlock[], origin: Position): string[] {
   const code = Object.fromEntries(Object.entries(SITE_CODES).map(([k, v]) => [v, k]));
   const chunks: string[] = [];
   for (let i = 0; i < site.length; i += SITE_PHASE) {
-    chunks.push(site.slice(i, i + SITE_PHASE).map(({ position: [x, y, z], state }) =>
-      `${x - origin[0]}.${y - origin[1]}.${z - origin[2]}${code[state] ?? "a"}`).join(","));
+    const slice = site.slice(i,i+SITE_PHASE);
+    if (slice.some(b => !code[b.state])) {
+      // A ruin can retain many oriented materials. Never encode an unknown state as an air target.
+      const palette = [...new Set(slice.map(b => b.state))];
+      const indices = new Map(palette.map((state,index) => [state,index]));
+      const rows = slice.map(({position:[x,y,z],state}) => [x-origin[0],y-origin[1],z-origin[2],indices.get(state)]);
+      const encoded = JSON.stringify([palette,rows]);
+      if (encoded.length > 65_536) {
+        const mid = Math.floor(slice.length/2);
+        if (!mid) throw new Error("Site material exceeds storage limit");
+        chunks.push(...encodeSite(slice.slice(0,mid),origin),...encodeSite(slice.slice(mid),origin));
+      } else chunks.push(encoded);
+    } else {
+      chunks.push(slice.map(({ position: [x, y, z], state }) =>
+        `${x - origin[0]}.${y - origin[1]}.${z - origin[2]}${code[state]}`).join(","));
+    }
   }
   return chunks;
 }
 
 export function decodeSite(chunk: string, origin: Position): SiteBlock[] {
+  if (chunk.startsWith("[")) {
+    const [materials,rows]:[string[],number[][]] = JSON.parse(chunk);
+    const palette = materials.map(state => blockStateSchema.parse(state));
+    return rows.map(([x,y,z,n]) => {
+      if (!Number.isInteger(n) || !palette[n]) throw new Error("Invalid site palette index");
+      const position = positionSchema.parse([x+origin[0],y+origin[1],z+origin[2]]);
+      return {position,state:palette[n]};
+    });
+  }
   return chunk ? chunk.split(",").map(entry => {
     const [x, y, z] = entry.slice(0, -1).split(".").map(Number);
-    return { position: [origin[0] + x, origin[1] + y, origin[2] + z] as Position, state: SITE_CODES[entry.slice(-1)] ?? SITE_CODES.a };
+    const state = SITE_CODES[entry.slice(-1)];
+    if (!state || ![x,y,z].every(Number.isSafeInteger)) throw new Error("Invalid site phase");
+    return { position: [origin[0] + x, origin[1] + y, origin[2] + z] as Position, state };
   }) : [];
 }
 
@@ -235,6 +264,7 @@ export interface DesignPlan {
 }
 
 export function designOf(state: Pick<LandmarkState, "kind" | "recipe" | "rotation" | "purpose">): DesignPlan {
+  if (state.kind === "forge") return forgeDesign(state.recipe as ForgeRecipe);
   if (state.kind === "street") return generateStreet(state.recipe as StreetRecipe);
   if (state.kind === "demolish") {
     const stances = (state.recipe as DemolishRecipe).stances;
@@ -254,14 +284,34 @@ export function streetState(recipe: StreetRecipe, i: number, j: number, origin: 
     recipe, rotation: 0, i0: i, j0: j, origin, siteChunks, phase: 0, phases: siteChunks + plan.phases.length, started: now };
 }
 
+/** Weather only the load-bearing fabric. New growth must occupy a cell in the original mask. */
+export function weatheredFabric(mask:SiteBlock[], level:number, seed:number) {
+  const masonry = mask.filter(b => b.position[1] >= level &&
+    /(stone|bricks|planks|sandstone|_log|_wood|_pillar|_terracotta|_concrete|calcite|andesite|tuff)$/.test(baseBlock(b.state)));
+  if (!masonry.some(b => b.position[1] === level) || !masonry.some(b => b.position[1] > level+2)) return;
+  const height = Math.max(...masonry.map(b => b.position[1]))-level+1;
+  const remains = weather({
+    schemaVersion:1,id:"heritage",kind:"ruin",dimensions:{x:CELL_SIZE,y:height,z:CELL_SIZE},
+    blocks:masonry.map(({position:[x,y,z],state}) => ({position:[x,y-level,z],state}))
+  },seed,.5);
+  const footprint = new Set(mask.map(b => String(b.position)));
+  const retained = new Map<string,string>();
+  for (const {position:[x,y,z],state} of remains.blocks) {
+    const k = `${x},${level+y},${z}`;
+    if (footprint.has(k)) retained.set(k,state);
+  }
+  return retained.size >= 24 && retained.size < mask.length ? retained : undefined;
+}
+
 /** Tear down a building cell top-down through site phases; stances are given in world coordinates. */
 export function demolishState(blocks: Position[], level: number, stances: Position[], i: number, j: number, origin: Position,
-  name: string, now = Date.now()): { state: LandmarkState; site: string[] } {
+  name: string, now = Date.now(), retained?:ReadonlyMap<string,string>): { state: LandmarkState; site: string[] } {
   // Above the surrounding ground: air; at ground level: meadow again; below: dirt, so no pits remain.
-  const sorted = [...blocks].sort((a, b) => b[1] - a[1]);
-  const site = encodeSite(sorted.map(position => ({ position, state: position[1] > level ? "minecraft:air"
-    : position[1] === level ? "minecraft:grass_block[snowy=false]" : "minecraft:dirt" })), origin);
+  const sorted = [...blocks].sort((a, b) => Number(b[1]>level)-Number(a[1]>level) || (a[1]>level ? b[1]-a[1] : a[1]-b[1]));
+  const site = encodeSite(sorted.map(position => ({ position, state: retained?.get(String(position)) ??
+    (position[1] > level ? "minecraft:air" : position[1] === level ? "minecraft:grass_block[snowy=false]" : "minecraft:dirt") })), origin);
   return { site, state: { id: randomUUID(), kind: "demolish", cells: 1, purpose: "demolition", name, lore: "Abriss",
+    ...(retained ? {ruin:true} : {}),
     recipe: { stances: stances.map(([x, y, z]) => [x - origin[0], y - origin[1], z - origin[2]] as Position) },
     rotation: 0, i0: i, j0: j, origin, siteChunks: site.length, phase: 0, phases: site.length, started: now } };
 }
@@ -346,8 +396,8 @@ export function landmarkJob(state: LandmarkState, mode: PhysicalProject["mode"],
     : plan.phases[state.phase - state.siteChunks].blocks.map(b => ({ position: world(b.position), state: b.state }));
   const stances = plan.stances.length ? plan.stances : [plan.gate];
   return {
-    version: 1, id: randomUUID(), mode, schematic: `${state.kind ?? "castle"}-${state.id.slice(0, 8)}`,
-    purpose: state.kind === "house" || (state.kind === "design" && state.cells === 1) ? (state.purpose ?? "residence").slice(0, 128)
+    version: 1, id: randomUUID(), mode, schematic: `${state.kind ?? "castle"}-${state.id}`,
+    purpose: state.kind === "house" || state.kind === "forge" || (state.kind === "design" && state.cells === 1) ? (state.purpose ?? "residence").slice(0, 128)
       : state.kind === "street" ? (state.purpose === "plaza" || state.purpose === "park" ? state.purpose : "street")
       : state.kind === "demolish" ? "demolition" : "landmark",
     town: town.slice(0, 60), i: state.i0 + Math.floor((state.cells ?? LANDMARK_CELLS) / 2),
@@ -372,7 +422,7 @@ export function landmarkBlocks(state: Pick<LandmarkState, "kind" | "recipe" | "r
     .map(b => ({ position: [ox + b.position[0], oy + b.position[1], oz + b.position[2]] as Position, state: b.state }));
 }
 
-export function inspectLandmark(bot: Bot, design: PhysicalProject["blocks"]) {
+export function inspectLandmark(bot: Bot, design: PhysicalProject["blocks"], strictClear = false) {
   const p = bot.entity.position;
   const missing: PhysicalProject["blocks"] = [];
   let unknown = 0;
@@ -380,7 +430,7 @@ export function inspectLandmark(bot: Bot, design: PhysicalProject["blocks"]) {
     const [x,y,z] = block.position;
     const actual = bot.blockAt(p.offset(x-p.x,y-p.y,z-p.z));
     if (!actual) unknown++;
-    else if (!sameBlock(actual.name, block.state)) missing.push(block);
+    else if (!sameBlock(actual.name, block.state,strictClear)) missing.push(block);
   }
   return { missing, unknown };
 }

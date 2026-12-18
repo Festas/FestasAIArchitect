@@ -15,8 +15,12 @@ export interface BotConfig {
   switchCooldownMs: number;
   sqlitePath: string;
   geminiApiKey: string;
-  /** Free-tier key for chat and lightweight planner calls; the main key then serves only the Tier-1 pool. */
+  /** Dedicated free key for all routine traffic; no paid fallback. */
   geminiFreeApiKey?: string;
+  geminiFreeModel: string;
+  geminiPaidModel: string;
+  geminiFreeLimits: { rpm: number; tpm: number; rpd: number };
+  geminiPaidLimits: { maxRequestsPerUtcDay: number; maxTokensPerUtcDay: number };
   geminiModel: string;
   priceTableVersion: string;
   dailyBudgetMicrousd: number;
@@ -30,7 +34,7 @@ export interface ArchitectConfig {
   frontier?: boolean;
   bridgeBuild?: boolean;
   bridgeReach?: number;
-  /** Use the Tier-1 model portfolio (architect, critics, designers) with per-model caps. */
+  /** Allow policy-approved flagship milestones within both daily breakers. */
   modelPool?: boolean;
   redisHost: string;
   redisPort: number;
@@ -49,6 +53,18 @@ export interface ArchitectConfig {
 function integer(value: string | undefined, name: string, fallback: number): number {
   const parsed = Number(value ?? fallback);
   if (!Number.isSafeInteger(parsed)) throw new Error(`${name} must be an integer`);
+  return parsed;
+}
+
+function nonNegativeInteger(value: string | undefined, name: string, fallback: number): number {
+  const parsed = Number(value ?? fallback);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error(`${name} must be a non-negative integer`);
+  return parsed;
+}
+
+function boundedPositiveInteger(value: string | undefined, name: string, fallback: number, maximum: number): number {
+  const parsed = positiveInteger(value, name, fallback);
+  if (parsed > maximum) throw new Error(`${name} must not exceed ${maximum}`);
   return parsed;
 }
 
@@ -178,18 +194,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     if (!geminiApiKey) throw new Error("GEMINI_API_KEY_FILE must not be empty");
   }
 
-  let geminiFreeApiKey: string | undefined;
-  const freeKeyFile = env.GEMINI_FREE_API_KEY_FILE?.trim();
-  if (freeKeyFile) {
-    try {
-      const freePath = resolve(freeKeyFile);
-      const freeStat = statSync(freePath);
-      if (freeStat.isFile() && freeStat.size > 0 && freeStat.size <= 4096) {
-        geminiFreeApiKey = readFileSync(freePath, "utf8").trim() || undefined;
-      }
-    } catch {
-      throw new Error("GEMINI_FREE_API_KEY_FILE could not be read");
-    }
+  const freeEnvironmentApiKey = env.GEMINI_API_KEY_FREE?.trim() ?? "";
+  const currentFreeKeyFile = env.GEMINI_API_KEY_FREE_FILE?.trim();
+  const legacyFreeKeyFile = env.GEMINI_FREE_API_KEY_FILE?.trim();
+  if (currentFreeKeyFile && legacyFreeKeyFile) throw new Error("Configure only one free Gemini key file");
+  const freeKeyFile = currentFreeKeyFile || legacyFreeKeyFile;
+  if (freeKeyFile && freeEnvironmentApiKey) throw new Error("Configure GEMINI_API_KEY_FREE or its file, not both");
+  const geminiFreeApiKey = freeKeyFile ? readSecretFile(freeKeyFile, "GEMINI_API_KEY_FREE_FILE") : freeEnvironmentApiKey;
+  if (geminiFreeApiKey && geminiFreeApiKey === geminiApiKey) throw new Error("Gemini keys must be distinct");
+  if (geminiFreeApiKey && (geminiFreeApiKey.length > 4096 || /[\r\n]/.test(geminiFreeApiKey))) {
+    throw new Error("GEMINI_API_KEY_FREE is invalid");
   }
 
   const priceTableVersion = required(env.LLM_PRICE_TABLE_VERSION, "LLM_PRICE_TABLE_VERSION");
@@ -210,8 +224,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     switchCooldownMs: positiveInteger(env.MC_JOIN_SERVER_COOLDOWN_MS, "MC_JOIN_SERVER_COOLDOWN_MS", 60_000),
     sqlitePath,
     geminiApiKey,
-    ...(geminiFreeApiKey && geminiFreeApiKey !== geminiApiKey ? { geminiFreeApiKey } : {}),
+    ...(geminiFreeApiKey ? { geminiFreeApiKey } : {}),
     geminiModel: required(env.GEMINI_FLASH_MODEL, "GEMINI_FLASH_MODEL", "gemini-2.5-flash"),
+    geminiFreeModel: required(env.GEMINI_FREE_MODEL, "GEMINI_FREE_MODEL", env.GEMINI_FLASH_MODEL?.trim() || "gemini-2.5-flash"),
+    geminiPaidModel: required(env.GEMINI_PAID_ESCALATION_MODEL, "GEMINI_PAID_ESCALATION_MODEL", "gemini-3.1-pro-preview"),
+    geminiFreeLimits: {
+      rpm: boundedPositiveInteger(env.GEMINI_FREE_RPM, "GEMINI_FREE_RPM", 10, 10_000),
+      tpm: boundedPositiveInteger(env.GEMINI_FREE_TPM, "GEMINI_FREE_TPM", 250_000, 10_000_000),
+      rpd: boundedPositiveInteger(env.GEMINI_FREE_RPD, "GEMINI_FREE_RPD", 1_000, 1_000)
+    },
+    geminiPaidLimits: {
+      maxRequestsPerUtcDay: nonNegativeInteger(env.GEMINI_PAID_MAX_DAILY_REQUESTS, "GEMINI_PAID_MAX_DAILY_REQUESTS", 0),
+      maxTokensPerUtcDay: nonNegativeInteger(env.GEMINI_PAID_MAX_DAILY_TOKENS, "GEMINI_PAID_MAX_DAILY_TOKENS", 0)
+    },
     dailyBudgetMicrousd: parseUsdToMicrousd(budgetUsd),
     dailyTokenBudget: positiveInteger(env.MAX_DAILY_LLM_TOKENS, "MAX_DAILY_LLM_TOKENS", 200_000),
     priceTableVersion,

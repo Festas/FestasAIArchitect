@@ -2,14 +2,15 @@ import { createBot, type Bot, type BotOptions } from "mineflayer";
 import { ChatService, shouldRespondToNearbyChat, shouldRespondToPublicChat } from "./chat-service.js";
 import type { ArchitectConfig, BotConfig } from "./config.js";
 import { BotDatabase } from "./database.js";
-import { GeminiProvider } from "./gemini-provider.js";
+import { GeminiProvider, REASONING_MODELS } from "./gemini-provider.js";
 import { reconnectDelayMs } from "./reconnect.js";
 import { createServerRouteController } from "./server-routing.js";
 import { RedisBridgeClient } from "@festas/shared";
 import { CityArchitect, type ArchitectBridge } from "./architect-loop.js";
 import { RespClient } from "./architect-resp.js";
-import { plannerProvider, quotaLimited } from "./architect-provider.js";
+import { FLAGSHIPS, plannerProvider, quotaLimited, RESEARCH_MODEL } from "./architect-provider.js";
 import { SettlementLoop } from "./settlement-loop.js";
+import { GeminiQuotaRouter } from "@festas/world-brain";
 import {
   createBotPresenceController,
   createMineflayerPresenceNavigation,
@@ -61,25 +62,43 @@ export function startBotClient(
   config: BotConfig,
   dependencies: BotRuntimeDependencies = {}
 ): () => Promise<void> {
-  const gemini = config.geminiApiKey ? new GeminiProvider(config.geminiApiKey, { disableThinking: true }) : undefined;
-  // Chat and flash-lite planning stay on the free tier; the paid key only backs the premium model pool.
-  const light = config.geminiFreeApiKey ? new GeminiProvider(config.geminiFreeApiKey, { disableThinking: true }) : gemini;
-  if (gemini && !gemini.supportsGatewayModel(config.geminiModel)) {
-    throw new Error("Unsupported Gemini chat model");
+  const freeGemini = config.geminiFreeApiKey
+    ? new GeminiProvider(config.geminiFreeApiKey, { disableThinking: true }) : undefined;
+  if (config.geminiFreeApiKey && config.geminiFreeApiKey === config.geminiApiKey) throw new Error("Gemini keys must be distinct");
+  const paidGemini = config.geminiApiKey && config.architect?.modelPool &&
+    config.geminiPaidLimits.maxRequestsPerUtcDay > 0 && config.geminiPaidLimits.maxTokensPerUtcDay > 0
+    ? new GeminiProvider(config.geminiApiKey, { disableThinking: true }) : undefined;
+  if (freeGemini && (!freeGemini.supportsGatewayModel(config.geminiFreeModel) || REASONING_MODELS.has(config.geminiFreeModel))) {
+    throw new Error("Unsupported Gemini free-tier model");
   }
-  if (config.architect && !gemini) throw new Error("Architect requires a Gemini provider");
+  if (paidGemini && !FLAGSHIPS.some(m => m.model === config.geminiPaidModel)) {
+    throw new Error("Unsupported Gemini paid escalation model");
+  }
+  if (config.architect && !freeGemini) throw new Error("Architect requires GEMINI_API_KEY_FREE");
   const db = new BotDatabase(config.sqlitePath);
-  const provider = light && quotaLimited(db, light);
-  if (config.geminiFreeApiKey) console.info("Gemini free-tier key serves chat and lightweight planning");
+  const router = freeGemini && new GeminiQuotaRouter({
+    freeProvider: freeGemini,
+    ...(paidGemini ? { paidProvider: paidGemini } : {}),
+    store: { get: key => db.getArchitectMeta(key), set: (key, value) => db.setArchitectMeta(key, value) },
+    freeModel: config.geminiFreeModel,
+    paidModel: config.geminiPaidModel,
+    freeAlternates: [RESEARCH_MODEL, "gemini-2.5-flash-lite", "gemini-3.5-flash-lite"],
+    previousPaidUsage: day => db.previousGeminiUsage(day),
+    maxInFlight: 3,
+    freeLimits: config.geminiFreeLimits,
+    paidLimits: config.geminiPaidLimits
+  });
+  const provider = router && quotaLimited(db, router);
+  if (provider) console.info("Gemini free-tier key serves routine requests");
   const chat = new ChatService({
     db,
     provider,
-    model: config.geminiModel,
-    priceTableVersion: config.priceTableVersion,
+    model: config.geminiFreeModel,
+    priceTableVersion: "free-tier-v1",
     dailyBudgetMicrousd: config.dailyBudgetMicrousd,
     dailyTokenBudget: config.dailyTokenBudget,
-    inputUsdPerMillion: config.inputUsdPerMillion,
-    outputUsdPerMillion: config.outputUsdPerMillion,
+    inputUsdPerMillion: 0,
+    outputUsdPerMillion: 0,
     settlementSummary: () => settlement?.summary(),
     positiveFeedback: player => settlement?.feedback(player)
   });
@@ -105,9 +124,9 @@ export function startBotClient(
     announce: message => { void speak(message); }
   }) : undefined;
   const settlement = architect && architectConfig && provider
-    ? new SettlementLoop(db, architect, architectConfig, config.sqlitePath, config.geminiModel,
-      plannerProvider(config, db, provider, architectConfig.plannerIntervalMs, architectConfig.modelPool ? gemini : undefined,
-        { research: Boolean(config.geminiFreeApiKey), freeTier: Boolean(config.geminiFreeApiKey) }),
+    ? new SettlementLoop(db, architect, architectConfig, config.sqlitePath, config.geminiFreeModel,
+      plannerProvider({ ...config, geminiModel: config.geminiFreeModel }, db, provider, architectConfig.plannerIntervalMs,
+        router, { research: true, freeTier: true }),
       (payload: string) => publishStatus(architectConfig, payload))
     : undefined;
   if (settlement) console.info("Architect autonomous settlement enabled");
@@ -227,8 +246,12 @@ export function startBotClient(
           scheduleArchitect(5_000, active);
           return;
         }
+        let workDelayMs = 5_000;
         activeArchitectTask = settlement.step(currentBot, active)
-          .then(outcome => console.info(`Architect step ${outcome}`))
+          .then(outcome => {
+            if (outcome === "bridge-written" || outcome === "bridge-confirmed") workDelayMs = 2_000;
+            console.info(`Architect step ${outcome}`);
+          })
           .catch((error: unknown) => {
             console.warn("Architect step failed");
             if (error instanceof SyntaxError) console.warn("Architect failure (invalid-json)");
@@ -256,7 +279,7 @@ export function startBotClient(
           })
           .finally(() => {
             activeArchitectTask = undefined;
-            if (active()) scheduleArchitect(settlement.hasJob() ? 6_000 : Math.min(90_000, architectConfig.intervalMs), active);
+            if (active()) scheduleArchitect(settlement.hasJob() ? workDelayMs : Math.min(90_000, architectConfig.intervalMs), active);
           });
       }, delayMs);
     };
@@ -393,6 +416,7 @@ export function startBotClient(
     try { bot?.quit("Bot shutting down"); } catch { /* The connection may already be closed. */ }
     await Promise.all(activeChatTasks);
     await activeArchitectTask;
+    await settlement?.settleBackground();
     db.close();
   };
 }

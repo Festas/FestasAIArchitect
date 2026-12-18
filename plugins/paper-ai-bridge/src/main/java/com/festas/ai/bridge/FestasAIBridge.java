@@ -56,7 +56,8 @@ public final class FestasAIBridge extends JavaPlugin implements org.bukkit.event
         registerCommand("architect", "Manage guarded architect builds", new BuildAdminCommand(this, builds));
         worker.start();
         getLogger().info("Bounded Paper bridge enabled for world '" + config.world() + "'; build.apply="
-                + config.buildEnabled() + ".");
+                + config.buildEnabled() + "; living-details=" + config.livingDetails()
+                + "; displace-water=" + config.displaceWater() + "; slice-ceiling=" + config.maxBuildBlocksPerTick() + ".");
     }
 
     @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR, ignoreCancelled = true)

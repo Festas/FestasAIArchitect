@@ -3,6 +3,7 @@ import {
   type DesignScript
 } from "@festas/city-planner";
 import type { LLMTextRequest, Position } from "@festas/shared";
+import type { EscalationReason } from "@festas/world-brain";
 import { renderIso } from "@festas/verifier";
 import { z, ZodError } from "zod";
 import { failureCategory } from "./llm-http.js";
@@ -39,7 +40,7 @@ export function parseVerdict(text: string): StudioVerdict | undefined {
   if (!match || match[0].length > 6_000) return undefined;
   try {
     const parsed = Verdict.parse(JSON.parse(match[0]));
-    return { score: Math.round(parsed.score), strengths: parsed.strengths.map(s => clean(s, 120)).filter(Boolean).slice(0, 4),
+    return { score: parsed.score, strengths: parsed.strengths.map(s => clean(s, 120)).filter(Boolean).slice(0, 4),
       improve: parsed.improve.map(s => clean(s, 160)).filter(Boolean).slice(0, 5), note: clean(parsed.note, 200) };
   } catch {
     return undefined;
@@ -73,6 +74,7 @@ export interface StudioDeps {
   visionReady(): boolean;
   see(request: { systemPrompt: string; userMessage: string; images: { mimeType: "image/png"; data: Uint8Array }[];
     maxOutputTokens: number; timeoutMs: number }): Promise<{ text: string; model: string } | undefined>;
+  milestone?(reason: EscalationReason, request: Omit<LLMTextRequest, "model">): Promise<{ text: string } | undefined>;
   /** Town, climate and learned context for a brief (without lessons/motifs; the studio adds those). */
   context(brief: StudioBrief): Omit<DesignContext, "lessons" | "motifs">;
   log?(message: string): void;
@@ -291,8 +293,21 @@ export class DesignStudio {
     const seen = await this.deps.see({ systemPrompt: SEE_PROMPT, maxOutputTokens: 1_024, timeoutMs: 60_000,
       userMessage: JSON.stringify({ brief: built.brief.brief, built: true, completion: built.completion }),
       images: [{ mimeType: "image/png", data: image }] }).catch(() => undefined);
-    const verdict = seen && parseVerdict(seen.text);
+    let verdict = seen && parseVerdict(seen.text);
     if (!verdict) return undefined;
+    if (built.brief.footprint === "grand" && built.completion >= 95 && this.deps.milestone &&
+        Math.abs(built.designScore - verdict.score) >= 3) {
+      const audit = await this.deps.milestone({
+        kind: "landmark-multimodal-audit", grand: true, completion: built.completion,
+        previewScore: built.designScore, builtScore: verdict.score
+      }, {
+        systemPrompt: SEE_PROMPT, responseFormat: "json", maxOutputTokens: 4_096, timeoutMs: 90_000,
+        userMessage: JSON.stringify({ brief: built.brief.brief, completion: built.completion,
+          previewScore: built.designScore, builtScore: verdict.score, disagreement: verdict.improve }),
+        images: [{ mimeType: "image/png", data: image }]
+      }).catch(() => { this.log("audit-unavailable"); return undefined; });
+      if (audit) verdict = parseVerdict(audit.text) ?? verdict;
+    }
     const entry: LibraryEntry = { name: built.name, footprint: built.brief.footprint, purpose: built.brief.purpose,
       designScore: built.designScore, builtScore: verdict.score, note: verdict.note, improve: verdict.improve,
       variant: built.variant.slice(0, 80), script: built.script };

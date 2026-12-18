@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { Evolution } from "@festas/city-planner";
+import { WorldArchive } from "@festas/world-brain";
 import { TestExecutorJobSchema, type TestExecutorJob } from "@festas/shared";
 
 export interface PlayerMemory {
@@ -64,6 +65,7 @@ const MAX_EXECUTOR_LEASE_TTL_MS = 30_000;
 
 export class BotDatabase {
   private readonly db: DatabaseSync;
+  readonly world: WorldArchive;
 
   constructor(path: string) {
     const resolved = path === ":memory:" ? path : resolve(path);
@@ -157,6 +159,7 @@ export class BotDatabase {
       );
     `);
     this.copyLegacyMemories();
+    this.world = new WorldArchive(this.db);
     this.db.exec("PRAGMA user_version = 3");
     if (resolved !== ":memory:") chmodSync(dirname(resolved), 0o700);
     if (resolved !== ":memory:") chmodSync(resolved, 0o600);
@@ -285,6 +288,14 @@ export class BotDatabase {
       this.db.exec("ROLLBACK");
       throw error;
     }
+  }
+
+  /** On the first split-key release, old positive-cost rows may have used the billed credential. */
+  previousGeminiUsage(day:string) {
+    const row = this.db.prepare(`SELECT COUNT(*) AS requests, COALESCE(SUM(reserved_tokens),0) AS tokens
+      FROM llm_usage_ledger WHERE utc_day=? AND provider='gemini' AND reserved_microusd>0
+      AND (state<>'settled' OR actual_tokens>0)`).get(day)!;
+    return { requests:Number(row.requests),tokens:Number(row.tokens) };
   }
 
   reserveUsage(

@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import type { LLMProvider } from "@festas/shared";
+import { GeminiQuotaRouter, QuotaDeferredError } from "@festas/world-brain";
 import { GeminiProvider } from "./gemini-provider.js";
 import { BudgetGateway } from "./llm-gateway.js";
 import { BotDatabase } from "./database.js";
@@ -7,6 +9,38 @@ import { plannerProvider, quotaLimited } from "./architect-provider.js";
 import { ProviderQuotaError } from "./llm-http.js";
 
 const request = { model: "model", systemPrompt: "system", userMessage: "hello", maxOutputTokens: 10, timeoutMs: 100 };
+function route(db: BotDatabase, freeProvider: LLMProvider, paidProvider: LLMProvider, paidRequests = 2) {
+  return new GeminiQuotaRouter({
+    freeProvider, paidProvider, freeModel: "gemini-3.5-flash-lite", freeAlternates: ["gemini-3.1-flash-lite"],
+    paidModel: "gemini-3.1-pro-preview", freeLimits: { rpm: 10, tpm: 250_000, rpd: 1_000 },
+    paidLimits: { maxRequestsPerUtcDay: paidRequests, maxTokensPerUtcDay: 48_000 },
+    previousPaidUsage:day => db.previousGeminiUsage(day),
+    store: { get: key => db.getArchitectMeta(key), set: (key, value) => db.setArchitectMeta(key, value) }
+  });
+}
+test("upgrading imports same-day billed and uncertain reservations once, without counting free or deferred work",async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,1,2,12)});
+  const limits = { dailyTokenBudget:100_000,dailyBudgetMicrousd:100_000 };
+  const reserve = (price:number, day?:Date) => db.reserveUsage("gemini","flash","v1",price,10_000,limits,day)!.id;
+  db.markUsageUnknown(reserve(1));
+  db.settleUsage(reserve(1),1,13);
+  db.settleUsage(reserve(1),0,0);
+  reserve(0);
+  reserve(1,new Date(Date.UTC(2026,1,1)));
+  const free = { async generateText() { return { text:"ok",inputTokens:2,outputTokens:3 }; } };
+  const make = () => route(db,free,{ ...free });
+  const reason = { kind:"novel-tool-synthesis",failedFreeTrials:2,existingSkill:false } as const;
+  const paid = { ...request,model:"gemini-3.1-pro-preview",responseFormat:"json" as const };
+  const router = make();
+  assert.deepEqual(JSON.parse(db.getArchitectMeta("gemini-router-v1")!).paid.carried,{ requests:2,tokens:20_000 });
+  await assert.rejects(router.escalate(reason,paid),QuotaDeferredError);
+  await assert.rejects(make().escalate(reason,paid),QuotaDeferredError);
+  assert.equal((await make().generateText(request)).text,"ok");
+  t.mock.timers.tick(86_400_000);
+  assert.equal((await make().escalate(reason,paid)).text,"ok");
+});
 const payload = {
   candidates: [{ finishReason: "STOP", content: { parts: [{ text: "ok" }] } }],
   usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2, thoughtsTokenCount: 3, totalTokenCount: 9 }
@@ -127,7 +161,7 @@ test("gateway requires an explicitly thinking-disabled supported Gemini model", 
   } finally { globalThis.fetch = original; db.close(); }
 });
 
-test("planning uses the free key first and the paid designer only when the free tier fails", async t => {
+test("routine planning never spills over to the paid designer when the free tier fails", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const db = new BotDatabase(":memory:");
   t.after(() => db.close());
@@ -144,14 +178,14 @@ test("planning uses the free key first and the paid designer only when the free 
   } };
   const config = { geminiModel: "gemini-3.5-flash-lite", priceTableVersion: "v1",
     inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 250000, dailyTokenBudget: 200000 };
-  const studio = () => plannerProvider(config, db, provider, 60_000, pool);
+  const router = route(db, provider, pool);
+  const studio = () => plannerProvider(config, db, router, 60_000, router);
   await studio().call({ ...request, maxOutputTokens: 100 });
   assert.deepEqual([free.length, paid.length], [1, 0]);
   t.mock.timers.tick(60_000);
   freeFails = true;
-  const response = await studio().call({ ...request, maxOutputTokens: 100 });
-  assert.equal(paid.length, 1);
-  assert.equal((response as { model?: string }).model, paid[0]);
+  await assert.rejects(studio().call({ ...request, maxOutputTokens: 100 }), ProviderQuotaError);
+  assert.equal(paid.length, 0);
 });
 
 test("Gemini offers Google Search only when grounding is requested and still rejects function calls", async () => {
@@ -199,7 +233,8 @@ test("planner research uses only the free key, grounded, on its own interval and
   const pool = { async generateText(req: { model: string }) { paid.push(req.model); return { text: "{}", inputTokens: 1, outputTokens: 1 }; } };
   const config = { geminiModel: "gemini-3.5-flash-lite", priceTableVersion: "v1",
     inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 250000, dailyTokenBudget: 200000 };
-  const studio = (options?: { research?: boolean }) => plannerProvider(config, db, provider, 60_000, pool, options);
+  const router = route(db, provider, pool);
+  const studio = (options?: { research?: boolean }) => plannerProvider(config, db, router, 60_000, router, options);
   const research = { systemPrompt: "s", userMessage: "u", maxOutputTokens: 4_000, timeoutMs: 90_000 };
   assert.equal(studio({ research: false }).researchReady(), false);
   assert.equal(await studio({ research: false }).research(research), undefined);
@@ -294,7 +329,7 @@ test("gateway reserves a fixed token charge per image and enforces image limits"
 const studioConfig = { geminiModel: "gemini-3.5-flash-lite", priceTableVersion: "v1",
   inputUsdPerMillion: .3, outputUsdPerMillion: 2.5, dailyBudgetMicrousd: 5_000_000, dailyTokenBudget: 2_000_000 };
 
-test("see uses the free multimodal key first, the critic pool on quota, and keeps its own gap", async t => {
+test("routine visual critique remains on free multimodal key through quota exhaustion", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const db = new BotDatabase(":memory:");
   t.after(() => db.close());
@@ -309,7 +344,8 @@ test("see uses the free multimodal key first, the critic pool on quota, and keep
     paid.push(`${req.model}:${req.images?.length ?? 0}`);
     return { text: "expert view", inputTokens: 2_000, outputTokens: 50 };
   } };
-  const studio = () => plannerProvider(studioConfig, db, provider, 60_000, pool);
+  const router = route(db, provider, pool);
+  const studio = () => plannerProvider(studioConfig, db, router, 60_000, router);
   const vision = { systemPrompt: "s", userMessage: "u", images: [png()], maxOutputTokens: 1_000, timeoutMs: 30_000 };
   assert.equal(studio().visionReady(), true);
   assert.deepEqual(await studio().see(vision), { text: "free view", model: "gemini-3.5-flash-lite" });
@@ -319,39 +355,76 @@ test("see uses the free multimodal key first, the critic pool on quota, and keep
   assert.equal(await studio().see(vision), undefined, "6 minute minimum gap");
   t.mock.timers.tick(60_000);
   quota = true;
-  assert.deepEqual(await studio().see(vision), { text: "expert view", model: "gemini-3.6-flash" });
+  await assert.rejects(studio().see(vision), ProviderQuotaError);
   t.mock.timers.tick(6 * 60_000);
-  // The free tier is paused after the 429; the pool covers without touching the free key.
-  assert.equal(studio().visionReady(), true);
-  assert.deepEqual(await studio().see(vision), { text: "expert view", model: "gemini-4-carbon" });
+  assert.equal(studio().visionReady(), false);
+  assert.equal(await studio().see(vision), undefined);
   assert.deepEqual(free, [{ model: "gemini-3.5-flash-lite", images: 1 }, { model: "gemini-3.5-flash-lite", images: 1 }]);
-  assert.deepEqual(paid, ["gemini-3.6-flash:1", "gemini-4-carbon:1"]);
+  assert.deepEqual(paid, []);
   t.mock.timers.tick(6 * 60_000);
-  assert.equal(studio().visionReady(), false, "free tier paused and critic slots cooling down");
+  assert.equal(studio().visionReady(), false, "free tier remains paused");
   assert.equal(await plannerProvider(studioConfig, db, provider, 60_000).see(vision), undefined);
 });
 
-test("studio uses its own pool role with a wider input window than the architect", async t => {
+test("routine studio drafting uses the free provider with a wider input window", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const db = new BotDatabase(":memory:");
   t.after(() => db.close());
   const paid: string[] = [];
   const pool = { async generateText(req: { model: string }) { paid.push(req.model); return { text: "script", inputTokens: 5_000, outputTokens: 100 }; } };
-  const free = { async generateText(): Promise<never> { throw new Error("unused"); } };
-  const studio = () => plannerProvider(studioConfig, db, free, 60_000, pool);
-  assert.equal(plannerProvider(studioConfig, db, free, 60_000).studioReady(), false);
+  const freeModels: string[] = [];
+  const free = { async generateText(req: { model: string }) {
+    freeModels.push(req.model);
+    return { text: "script", inputTokens: 5_000, outputTokens: 100 };
+  } };
+  const router = route(db, free, pool);
+  const studio = () => plannerProvider(studioConfig, db, router, 60_000, router);
+  assert.equal(plannerProvider(studioConfig, db, free, 60_000).studioReady(), true);
   assert.equal(studio().studioReady(), true);
   const large = { systemPrompt: "spec ".repeat(2_000), userMessage: "x".repeat(8_000), maxOutputTokens: 8_192, timeoutMs: 90_000 };
   const other = new BotDatabase(":memory:");
   t.after(() => other.close());
-  await assert.rejects(plannerProvider(studioConfig, other, free, 60_000, pool).architect(large), /Invalid gateway request/);
+  await assert.rejects(plannerProvider(studioConfig, other, free, 60_000, router).architect(large), /Invalid gateway request/);
   const response = await studio().studio(large);
-  assert.equal(response.model, "gemini-3.1-pro-preview");
-  assert.equal((await studio().studio(large)).model, "gemini-4-hydrogen");
-  assert.equal((await studio().studio(large)).model, "gemini-3.8-flash");
-  await assert.rejects(studio().studio(large), /No studio model slot/);
-  assert.deepEqual(paid, ["gemini-3.1-pro-preview", "gemini-4-hydrogen", "gemini-3.8-flash"]);
-  await assert.rejects(studio().studio({ ...large, userMessage: "x".repeat(33_000) }));
+  assert.equal(response.model, "gemini-3.5-flash-lite");
+  assert.equal((await studio().studio(large)).model, "gemini-3.5-flash-lite");
+  assert.deepEqual(freeModels, ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite"]);
+  assert.deepEqual(paid, []);
+  await assert.rejects(studio().studio({ ...large, userMessage: "x".repeat(33_000) }), /Invalid gateway request/);
+});
+
+test("only a completed grand landmark with conflicting free image verdicts can charge the flagship", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const models: string[] = [];
+  const free = { async generateText() { return { text: "{}", inputTokens: 100, outputTokens: 8 }; } };
+  const paid = { async generateText(req: { model: string }) {
+    models.push(req.model);
+    return { text: "{}", inputTokens: 2_000, outputTokens: 50 };
+  } };
+  const planner = (limit: number) => {
+    const router = route(db, free, paid, limit);
+    return plannerProvider({ ...studioConfig, dailyBudgetMicrousd: 2_000_000 }, db, router, 60_000, router, { freeTier: true });
+  };
+  const evidence = { kind: "landmark-multimodal-audit", grand: true, completion: 99, previewScore: 9, builtScore: 5 } as const;
+  const audit = { ...request, images: [png()] };
+  assert.equal(await planner(0).milestone(evidence, audit), undefined);
+  assert.equal(await planner(2).milestone({ ...evidence, builtScore: 8 }, audit), undefined);
+  await planner(2).architect(request);
+  await planner(2).review("{}");
+  assert.deepEqual(models, []);
+  assert.ok(await planner(2).milestone(evidence, audit));
+  assert.deepEqual(models, ["gemini-3.1-pro-preview"]);
+});
+
+test("local quota deferrals consume neither the shared token budget nor USD", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const provider = { async generateText(): Promise<never> { throw new QuotaDeferredError("free", Date.now() + 60_000); } };
+  const limits = { dailyBudgetMicrousd: 1, dailyTokenBudget: 10_000 };
+  const planner = plannerProvider({ ...studioConfig, ...limits }, db, provider, 60_000, undefined, { freeTier: true });
+  await assert.rejects(planner.call(request), QuotaDeferredError);
+  assert.ok(db.reserveUsage("gemini", "pro", "v1", 1, 10_000, limits));
 });
 
 test("free-key planner calls stay out of the Tier-1 USD cap but keep the token budget", async () => {

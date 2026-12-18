@@ -1,0 +1,171 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { GeminiQuotaRouter, QuotaDeferredError } from "./index.js";
+
+function fixture(options: { rpm?: number; tpm?: number; rpd?: number; paidRequests?: number; paidTokens?: number } = {}) {
+  const meta = new Map<string, string>();
+  const calls = { free: 0, paid: 0 };
+  const free = { async generateText(request: { model: string }) {
+    calls.free++;
+    return { text: "free", inputTokens: 10, outputTokens: 5 };
+  } };
+  const paid = { async generateText(request: { model: string }) {
+    calls.paid++;
+    return { text: "paid", inputTokens: 10, outputTokens: 5 };
+  } };
+  let now = Date.UTC(2026, 0, 1);
+  const router = new GeminiQuotaRouter({
+    freeProvider: free,
+    paidProvider: paid,
+    freeModel: "gemini-flash-lite",
+    paidModel: "gemini-pro",
+    store: { get: key => meta.get(key), set: (key, value) => meta.set(key, value) },
+    freeLimits: { rpm: options.rpm ?? 10, tpm: options.tpm ?? 10_000, rpd: options.rpd ?? 100 },
+    paidLimits: { maxRequestsPerUtcDay: options.paidRequests ?? 1, maxTokensPerUtcDay: options.paidTokens ?? 2_000 },
+    now: () => now
+  });
+  return { router, calls, setNow: (value: number) => { now = value; } };
+}
+
+const request = { model: "ignored", systemPrompt: "s", userMessage: "u", maxOutputTokens: 50, timeoutMs: 100 };
+const synthesis = { kind: "novel-tool-synthesis", existingSkill: false, failedFreeTrials: 2 } as const;
+
+test("routine generation stays on free provider and rate-limit exhaustion defers without paid spillover", async () => {
+  const { router, calls } = fixture({ rpm: 1 });
+  assert.equal((await router.generateText(request)).text, "free");
+  await assert.rejects(router.generateText(request), QuotaDeferredError);
+  assert.deepEqual(calls, { free: 1, paid: 0 });
+});
+
+test("paid escalation requires an explicit reason and enforces daily request and token budgets", async () => {
+  const paidRequest = { ...request, model: "gemini-pro", responseFormat: "json" as const };
+  const tokenLimited = fixture({ paidRequests: 2, paidTokens: 1_500 });
+  await assert.rejects(tokenLimited.router.escalate({ ...synthesis, existingSkill: true }, paidRequest), /not authorized/);
+  await assert.rejects(tokenLimited.router.escalate(synthesis, { ...paidRequest, model: "gemini-flash-lite" }), /not authorized/);
+  await assert.rejects(tokenLimited.router.escalate({ kind: "landmark-multimodal-audit", grand: true,
+    previewScore: 9, builtScore: 4, completion: 100 }, paidRequest), /not authorized/);
+  assert.equal((await tokenLimited.router.escalate(synthesis, paidRequest)).text, "paid");
+  await assert.rejects(tokenLimited.router.escalate(synthesis, paidRequest), /circuit breaker/);
+  assert.deepEqual(tokenLimited.calls, { free: 0, paid: 1 });
+  const requestLimited = fixture({ paidRequests: 1, paidTokens: 3_000 });
+  await requestLimited.router.escalate({ kind: "heuristic-evolution", reviewedBuilds: 26, regressions: 4 }, paidRequest);
+  await assert.rejects(requestLimited.router.escalate({ kind: "macro-civilization-planning", founding: true, newDistricts: 4 },
+    paidRequest), /circuit breaker/);
+  assert.deepEqual(requestLimited.calls, { free: 0, paid: 1 });
+  requestLimited.setNow(Date.UTC(2026, 0, 2));
+  await requestLimited.router.escalate(synthesis, paidRequest);
+  assert.equal(requestLimited.calls.paid, 2);
+});
+
+test("a grand audit accepts fractional verdicts only at a real three-point disagreement", async () => {
+  const { router, calls } = fixture({ paidTokens: 5_000 });
+  const audit = {kind:"landmark-multimodal-audit",grand:true,completion:96,previewScore:8.5,builtScore:5.5} as const;
+  const input = {...request,model:"gemini-pro",responseFormat:"json" as const,
+    images:[{mimeType:"image/png" as const,data:Uint8Array.of(137,80,78,71,13,10,26,10)}]};
+  for (const builtScore of [5.6,Number.NaN,0]) {
+    await assert.rejects(router.escalate({...audit,builtScore},input),/not authorized/);
+  }
+  await router.escalate(audit,input);
+  assert.equal(calls.paid,1);
+});
+
+test("the next TPM slot waits for enough tokens, not just the oldest request", async () => {
+  const { router, setNow } = fixture({ tpm: 1_100 });
+  const start = Date.UTC(2026, 0, 1);
+  await router.generateText({ ...request, maxOutputTokens: 10 });
+  setNow(start + 1_000);
+  await router.generateText({ ...request, maxOutputTokens: 10 });
+  assert.equal(router.nextReadyAt(1_099), start + 61_000);
+  await assert.rejects(router.generateText(request), QuotaDeferredError);
+});
+
+test("a full day fits SQLite metadata, including a rejected grounded call that does not pause planning", async () => {
+  const state = new Map<string, string>();
+  const start = Date.UTC(2026, 0, 1);
+  let now = start;
+  const router = new GeminiQuotaRouter({
+    freeProvider: { async generateText(req) {
+      if (req.grounding) {
+        assert.equal(req.model, "research");
+        throw Object.assign(new Error("search quota"), { scope: "daily" });
+      }
+      assert.equal(req.model, "flash");
+      return { text: "ok", inputTokens: 11, outputTokens: 2 };
+    } },
+    store: { get: key => state.get(key), set: (key, value) => state.set(key, value) },
+    freeModel: "flash", freeAlternates: ["research"], paidModel: "pro",
+    freeLimits: { rpm: 10, tpm: 250_000, rpd: 1_000 },
+    paidLimits: { maxRequestsPerUtcDay: 0, maxTokensPerUtcDay: 0 }, now: () => now
+  });
+  await assert.rejects(router.generateText({ ...request, model: "research", grounding: true }), /search quota/);
+  assert.equal(router.nextReadyAt(), start);
+  await assert.rejects(router.generateText({ ...request, grounding: true }), QuotaDeferredError);
+  for (let n = 1; n < 1_000; n++) {
+    now += 10_000;
+    await router.generateText(request);
+  }
+  assert.ok(Buffer.byteLength(state.get("gemini-router-v1")!) < 65_536);
+  assert.equal(router.nextReadyAt(), start + 86_400_000);
+});
+
+test("free request/day windows expire and quota state survives router recreation", async () => {
+  const state = new Map<string, string>();
+  let now = Date.UTC(2026, 0, 1);
+  const make = () => new GeminiQuotaRouter({
+    freeProvider: { async generateText() { return { text: "ok", inputTokens: 1, outputTokens: 1 }; } },
+    store: { get: key => state.get(key), set: (key, value) => state.set(key, value) },
+    freeModel: "flash", paidModel: "pro", freeLimits: { rpm: 1, tpm: 10_000, rpd: 1 },
+    paidLimits: { maxRequestsPerUtcDay: 0, maxTokensPerUtcDay: 0 }, now: () => now
+  });
+  const router = make();
+  await router.generateText(request);
+  await assert.rejects(make().generateText(request), QuotaDeferredError);
+  now += 86_400_001;
+  assert.equal((await make().generateText(request)).text, "ok");
+});
+
+test("the queue orders waiting calls by priority without reordering an active request", async () => {
+  const order: string[] = [];
+  let release!: () => void;
+  const blocker = new Promise<void>(resolve => { release = resolve; });
+  const router = new GeminiQuotaRouter({
+    freeProvider: { async generateText(input) {
+      order.push(input.userMessage);
+      if (input.userMessage === "first") await blocker;
+      return { text: input.userMessage, inputTokens: 1, outputTokens: 1 };
+    } },
+    store: { get: () => undefined, set: () => {} },
+    freeModel: "flash", paidModel: "pro", freeLimits: { rpm: 10, tpm: 10_000, rpd: 100 },
+    paidLimits: { maxRequestsPerUtcDay: 0, maxTokensPerUtcDay: 0 }
+  });
+  const first = router.requestFree({ ...request, userMessage: "first" });
+  await new Promise(resolve => setImmediate(resolve));
+  const low = router.requestFree({ ...request, userMessage: "low" }, "low");
+  const high = router.requestFree({ ...request, userMessage: "high" }, "high");
+  release();
+  await Promise.all([first, low, high]);
+  assert.deepEqual(order, ["first", "high", "low"]);
+});
+
+test("provider Retry-After blocks the free tier and never triggers paid usage", async () => {
+  let now = Date.UTC(2026, 0, 1);
+  const state = new Map<string, string>();
+  const calls = { free: 0, paid: 0 };
+  const router = new GeminiQuotaRouter({
+    freeProvider: { async generateText() {
+      calls.free++;
+      throw Object.assign(new Error("quota"), { scope: "short", retryAfterMs: 120_000 });
+    } },
+    paidProvider: { async generateText() { calls.paid++; return { text: "paid", inputTokens: 1, outputTokens: 1 }; } },
+    store: { get: key => state.get(key), set: (key, value) => state.set(key, value) },
+    freeModel: "flash", paidModel: "pro", freeLimits: { rpm: 10, tpm: 10_000, rpd: 100 },
+    paidLimits: { maxRequestsPerUtcDay: 10, maxTokensPerUtcDay: 10_000 }, now: () => now
+  });
+  await assert.rejects(router.generateText(request), /quota/);
+  assert.equal(router.nextReadyAt(), now + 120_000);
+  await assert.rejects(router.generateText(request), QuotaDeferredError);
+  assert.deepEqual(calls, { free: 1, paid: 0 });
+  now += 120_001;
+  await assert.rejects(router.generateText(request), /quota/);
+  assert.equal(calls.paid, 0);
+});

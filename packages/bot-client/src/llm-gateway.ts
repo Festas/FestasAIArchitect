@@ -1,4 +1,5 @@
 import type { LLMProvider, LLMTextRequest, LLMTextResponse } from "@festas/shared";
+import { QuotaDeferredError } from "@festas/world-brain";
 import type { BudgetLimits, UsageReservation } from "./database.js";
 import { GeminiProvider } from "./gemini-provider.js";
 import { failureCategory, IMAGE_INPUT_TOKENS, MAX_REQUEST_IMAGES, ProviderQuotaError, validateImages } from "./llm-http.js";
@@ -70,7 +71,9 @@ export class BudgetGateway {
     const l = options.limits;
     if (!p || !l || !options.ledger || !options.provider ||
         !validName(p.provider) || !validName(p.model) || !validName(p.version) ||
-        !isPositiveInt(p.inputMicrousdPerMillionTokens) || !isPositiveInt(p.outputMicrousdPerMillionTokens) ||
+        (p.version === "free-tier-v1" && p.provider === "gemini"
+          ? p.inputMicrousdPerMillionTokens !== 0 || p.outputMicrousdPerMillionTokens !== 0
+          : !isPositiveInt(p.inputMicrousdPerMillionTokens) || !isPositiveInt(p.outputMicrousdPerMillionTokens)) ||
         !isPositiveInt(l.dailyBudgetMicrousd) || !isPositiveInt(l.dailyTokenBudget) ||
         !isPositiveInt(l.maxInputTokens, 1_000_000) || !isPositiveInt(l.maxInputBytes, 1_000_000) ||
         !isPositiveInt(l.maxOutputTokens, 100_000) || !isPositiveInt(l.maxResponseBytes, 1_000_000) ||
@@ -144,6 +147,10 @@ export class BudgetGateway {
       return { text: result.text, inputTokens: result.inputTokens, outputTokens: result.outputTokens,
         ...(result.sources?.length ? { sources: [...result.sources] } : {}) };
     } catch (error) {
+      if (error instanceof QuotaDeferredError) {
+        if (!this.ledger.settleUsage(id, 0, 0)) throw new Error("Quota release failed", { cause: "settlement" });
+        throw error;
+      }
       if (typeof id === "string" && id) {
         try { this.ledger.markUsageUnknown(id); } catch { /* An unsettled reservation remains charged. */ }
       }

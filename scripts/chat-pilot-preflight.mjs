@@ -60,8 +60,16 @@ function validateCompose(temporarySecret, envFile) {
   assert.equal(bot.environment.MC_TARGET_SERVER, "survival");
   assert.equal(bot.environment.GEMINI_API_KEY_FILE, "/run/secrets/gemini_api_key");
   assert.equal(Object.hasOwn(bot.environment, "GEMINI_API_KEY"), false);
-  assert.equal(bot.environment.GEMINI_FREE_API_KEY_FILE, "/run/secrets/gemini_api_key_free");
+  assert.equal(bot.environment.GEMINI_API_KEY_FREE_FILE, "/run/secrets/gemini_api_key_free");
   assert.equal(Object.hasOwn(bot.environment, "GEMINI_API_KEY_FREE"), false);
+  assert.ok(bot.environment.GEMINI_FREE_MODEL);
+  assert.ok(bot.environment.GEMINI_PAID_ESCALATION_MODEL);
+  for (const key of ["GEMINI_FREE_RPM", "GEMINI_FREE_TPM", "GEMINI_FREE_RPD"]) {
+    assert.ok(Number(bot.environment[key]) > 0);
+  }
+  for (const key of ["GEMINI_PAID_MAX_DAILY_REQUESTS", "GEMINI_PAID_MAX_DAILY_TOKENS"]) {
+    assert.equal(Number(bot.environment[key]) > 0, envFile !== exampleEnv);
+  }
   assert.equal(Object.hasOwn(bot.environment, "REDIS_URL"), false);
   assert.equal(Object.hasOwn(bot.environment, "ARCHITECT_REDIS_PASSWORD"), false);
   assert.equal(bot.environment.ARCHITECT_REDIS_PASSWORD_FILE, "/run/secrets/redis_bot_password");
@@ -105,7 +113,22 @@ function validateRemoteStatus(home) {
   writeFileSync(join(release, "docker-compose.chat-pilot.yml"), "");
   const database = join(home, "status.sqlite");
   const db = new DatabaseSync(database);
-  db.exec("CREATE TABLE architect_meta (key TEXT, value TEXT)");
+  db.exec(`CREATE TABLE architect_meta (key TEXT, value TEXT);
+    CREATE TABLE llm_usage_ledger (utc_day TEXT, model TEXT, state TEXT, actual_tokens INTEGER,
+      reserved_tokens INTEGER, actual_microusd INTEGER, reserved_microusd INTEGER);
+    CREATE TABLE world_constructs (disposition TEXT);
+    INSERT INTO world_constructs VALUES ('active'), ('partial');
+    CREATE TABLE world_surveys (i INTEGER);
+    INSERT INTO world_surveys VALUES (918281);
+    CREATE TABLE world_renewals (id TEXT);
+    INSERT INTO world_renewals VALUES ('FIXTURE-PRIVATE');
+    INSERT INTO architect_meta VALUES ('town:a:details','{"details":[{"title":"FIXTURE-STORY"}]}'),
+      ('town:a:orders','[{"name":"FIXTURE-PRIVATE"}]'), ('town:b:details',''), ('unrelated','not JSON'),
+      ('world-brain-last-decision-v1','{"goal":"renewal","productiveMode":"cpu"}');`);
+  db.prepare("INSERT INTO architect_meta VALUES (?, ?)").run("gemini-router-v1", JSON.stringify({
+    free: { events: [[Date.now(), 123, 1]], blockedUntil: 0 },
+    paid: { day: new Date().toISOString().slice(0, 10), requests: 4, tokens: 50100, carried: { requests: 3, tokens: 30100 } }
+  }));
   db.prepare("INSERT INTO architect_meta VALUES (?, ?)").run("survival:v1", JSON.stringify({
     grove: [{ root: [918281, 65, 918281] }], quarries: [{ cursor: 3 }], crafting_table: [918281, 65, 918281]
   }));
@@ -144,6 +167,15 @@ esac
   assert.match(stdout, /^architect_grove_registered=1$/m);
   assert.match(stdout, /^architect_quarry_steps=3$/m);
   assert.match(stdout, /^architect_workbench_saved=1$/m);
+  assert.match(stdout, /^architect_constructs_partial=1$/m);
+  assert.match(stdout, /^architect_survey_tiles=1$/m);
+  assert.match(stdout, /^architect_renewal_retries=1$/m);
+  assert.match(stdout, /^architect_orders=1$/m);
+  assert.match(stdout, /^architect_details=1$/m);
+  assert.match(stdout, /^architect_visionQueue=0$/m);
+  assert.match(stdout, /^architect_goal=renewal mode:cpu$/m);
+  assert.match(stdout, /^llm_free=rpm:1 tpm:123 rpd:1 paused:0$/m);
+  assert.match(stdout, /^llm_paid=requests:1 reserved_tokens:20000 prior_requests:3 prior_tokens:30100$/m);
   assert.doesNotMatch(stdout, /FIXTURE-|fixture[.]invalid|microsoft[.]com|918281/);
 }
 
@@ -172,6 +204,14 @@ esac
   const deploy = (fail) => run("bash", ["scripts/chat-pilot-remote.sh", "deploy", sha], {
     env: { ...safeEnv, HOME: home, PATH: `${bin}:${safeEnv.PATH}`, FAIL_BUILD: fail }
   });
+  const freeFile = join(cfg, "secrets", "gemini_api_key_free");
+  assert.throws(() => deploy("no"));
+  for (const value of ["", " \n", "fixture", "fixture\n", "one\ntwo"]) {
+    writeFileSync(freeFile, value);
+    assert.throws(() => deploy("no"));
+  }
+  assert.doesNotMatch(readFileSync(join(home, "commands"), "utf8"), / build bot| stop bot/);
+  writeFileSync(freeFile, "free-fixture");
   assert.throws(() => deploy("yes"));
   assert.doesNotMatch(readFileSync(join(home, "commands"), "utf8"), / stop bot/);
   assert.equal(readFileSync(join(cfg, "pilot.env"), "utf8"), "MC_HOST=override\n");
@@ -180,8 +220,8 @@ esac
   const commands = readFileSync(join(home, "commands"), "utf8");
   assert.match(commands, /-p festas-chat-pilot .* stop bot\ncompose .* -p festas-chat-pilot .* up -d --force-recreate bot/);
   assert.doesNotMatch(commands, / down|volume rm/);
-  // Without a dedicated free-tier key the chat keeps using the main key.
-  assert.equal(readFileSync(join(cfg, "runtime", "gemini_api_key_free"), "utf8"), "fixture");
+  assert.equal(readFileSync(join(cfg, "runtime", "gemini_api_key"), "utf8"), "fixture");
+  assert.equal(readFileSync(join(cfg, "runtime", "gemini_api_key_free"), "utf8"), "free-fixture");
 }
 
 function main() {

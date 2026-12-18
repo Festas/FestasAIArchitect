@@ -2,10 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateState } from "./block-states.js";
 import { encodeGround, generateStreet, STREET_CELL } from "./street.js";
-import { layoutTown, nextStreetToward, OPPOSITE, SIDE_STEP, streetDistances, streetLinks, townPlots, type TownCell } from "./town.js";
+import { layoutTown, nextStreetToward, OPPOSITE, SIDE_STEP, streetDistances, streetLinks, townPlots, tradeCorridor, type TownCell } from "./town.js";
 
 const houses: TownCell[] = [[0, 0], [1, 0], [0, 1], [-1, 0], [2, 1], [1, 2]].map(([i, j]) => ({ i, j, state: "built", kind: "residence" }));
 const cells: TownCell[] = [...houses, { i: 3, j: -1, state: "skipped", kind: "skipped" }];
+
+test("a sister market gets a contiguous trade route from a built road around occupied plots", () => {
+  const first = layoutTown({seed:12,center:[0,0],cells:[]});
+  const sites = [{i:0,j:0,state:"built",kind:"plaza"},{i:6,j:0,state:"built",kind:"residence"}];
+  const next = layoutTown({seed:5,center:[18,0],cells:sites});
+  const route = tradeCorridor(first,next,sites)!;
+  assert.equal(route.link[0].i,0);
+  assert.equal(route.link.at(-1)?.kind,"plaza");
+  assert.equal(streetDistances(route.plan).get("0,0"),route.link.length-1);
+  assert.ok(!route.link.some(c => c.i === 6 && c.j === 0));
+  for (const [n,cell] of route.link.slice(1).entries()) {
+    assert.equal(Math.abs(cell.i-route.link[n].i)+Math.abs(cell.j-route.link[n].j),1);
+  }
+  assert.equal(tradeCorridor(first,next,[]),undefined);
+});
 
 test("the master plan connects every street to the plaza and every plot faces a street", () => {
   for (const seed of [3, 17, 99]) {

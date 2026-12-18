@@ -2,11 +2,14 @@ import test from "node:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { SettlementEraSchema } from "@festas/shared";
+import { ArchitecturalCharterSchema, LivingBuildRequestSchema, PhysicalProjectSchema, SettlementEraSchema, validateBuildApplyRequest } from "@festas/shared";
+import { layoutTown } from "@festas/city-planner";
 import { quotaLimited } from "./architect-provider.js";
 import { SnapshotUnavailable, type CityArchitect } from "./architect-loop.js";
 import { ProviderQuotaError } from "./llm-http.js";
 import { designViewKey, SettlementLoop } from "./settlement-loop.js";
+import { WorldDirector } from "./world-director.js";
+import { decodeSite, demolishState, landmarkJob } from "./landmark.js";
 import { actionAllowed } from "./project-site.js";
 import assert from "node:assert/strict";
 import type { Bot } from "mineflayer";
@@ -83,7 +86,7 @@ test("guarded Paper construction bypasses material gathering and reconciles a lo
     async surveyFoundingSite() { throw new Error("unexpected planning"); },
     async applyProjectBatch(request) {
       published++;
-      assert.equal(request.blocks.length, 1);
+      assert.deepEqual(request.blocks.map(b => b.position[1]),[0,1],"both courses, lower before upper");
       assert.ok(db.getArchitectMeta(key + "bridgePending"));
       throw new Error("lost reply");
     },
@@ -91,7 +94,7 @@ test("guarded Paper construction bypasses material gathering and reconciles a lo
       assert.equal(op, "volume");
       return schema.parse({ schemaVersion: 1, snapshotId: crypto.randomUUID(), claimRevision: "a",
         bounds: { world: "world", min, max }, capturedAt: new Date().toISOString(),
-        indices: [0], palette: ["minecraft:oak_planks"] });
+        indices: [0,0], palette: ["minecraft:oak_planks"] });
     }
   };
   const restart = () => new SettlementLoop(db, reader, {
@@ -105,6 +108,252 @@ test("guarded Paper construction bypasses material gathering and reconciles a lo
   assert.equal(await restart().step(bot, () => true), "bridge-confirmed");
   assert.equal(published, 1);
   assert.deepEqual(actions, []);
+});
+
+function establishedTown(db:BotDatabase, extent=50, delaySnapshot?:() => void) {
+  const {bot} = setup();
+  const area = {world:"world",min:[-extent,50,-extent],max:[extent,100,extent]};
+  const scope = createHash("sha256").update(JSON.stringify(area)).digest("hex").slice(0,32);
+  const key = `town:${scope}:`;
+  const site = { biomes:[{name:"minecraft:plains",columns:400}],elevation:{min:64,median:64,max:64},
+    waterPercent:0,woods:["minecraft:oak_log"],stones:["minecraft:cobblestone"] };
+  const palette = {primary:["minecraft:oak_planks"],accent:["minecraft:cobblestone"],road:"minecraft:cobblestone",light:"minecraft:torch"};
+  db.evolution(scope).found(ArchitecturalCharterSchema.parse({
+    schemaVersion:1,name:"Aue",identity:"Felder",siteRationale:"Lehm",
+    form:{roof:"hip",roofRise:3,overhang:1,facadeRhythm:3,windows:"narrow"},
+    eraPalettes:Object.fromEntries(SettlementEraSchema.options.map(era => [era,palette]))
+  }));
+  db.setArchitectMeta(key+"site",JSON.stringify(site));
+  const town = layoutTown({seed:5,center:[0,0],cells:[]});
+  db.setArchitectMeta(key+"townPlan",JSON.stringify(town));
+  db.setArchitectMeta(key+"townWorks","2");
+  db.setArchitectMeta(key+"scoutAfter",String(Date.now()+3_600_000));
+  db.putArchitectCell({i:0,j:0,kind:"plaza",label:"platz",jobId:null,attempts:1,state:"built",updatedAt:Date.now()});
+  db.putArchitectCell({i:1,j:0,kind:"street",label:"weg",jobId:null,attempts:1,state:"built",updatedAt:Date.now()});
+  const director = new WorldDirector(db,key);
+  const regionId = director.region(town,db.evolution(scope).charter()!,"PIONEER_CAMP");
+  const live = new Map<string,string>();
+  const material = (x:number,y:number,z:number) => live.get(`${x},${y},${z}`) ?? (y > 64 ? "air" : "grass_block");
+  const original = bot.blockAt;
+  bot.blockAt = p => {
+    const b = original(p);
+    if (b) b.name = material(p.x,p.y,p.z);
+    return b;
+  };
+  let batches = 0;
+  const reader:ConstructorParameters<typeof SettlementLoop>[1] = {
+    async surveyFoundingSite() { throw new Error("unexpected founding"); },
+    async snapshot(op,min,max,schema) {
+      delaySnapshot?.();
+      const columns = [], indices = [], palette:string[] = [];
+      for (let x=min[0];x<=max[0];x++) for (let z=min[2];z<=max[2];z++) {
+        columns.push({x,z,biome:"minecraft:plains",surfaceY:64,waterY:null,slope:0,claim:"allowed"});
+        for (let y=min[1];y<=max[1];y++) {
+          const block = `minecraft:${material(x,y,z)}`;
+          if (!palette.includes(block)) palette.push(block);
+          indices.push(palette.indexOf(block));
+        }
+      }
+      return schema.parse({schemaVersion:1,snapshotId:crypto.randomUUID(),claimRevision:"a",
+        bounds:{world:"world",min,max},capturedAt:new Date().toISOString(),
+        ...(op === "volume" ? {indices,palette} : {columns})});
+    },
+    async applyProjectBatch(input) {
+      const {origin:[x,y,z],blocks,jobId,requestId} = validateBuildApplyRequest(input);
+      batches++;
+      for (const {position:[u,v,w],state} of blocks) live.set(`${x+u},${y+v},${z+w}`,state.slice(10).split("[")[0]);
+      return {schemaVersion:2,jobId,requestId,status:"completed",appliedBlocks:blocks.length,skippedBlocks:0,
+        snapshotRevision:"a",error:null};
+    }
+  };
+  const restart = () => new SettlementLoop(db,reader,{
+    world:"world",zone:{minX:-extent,maxX:extent,minZ:-extent,maxZ:extent},minY:50,maxY:100,
+    maxRadiusCells:2,intervalMs:0,plannerIntervalMs:1200000,resourceMode:"HYBRID_DEPOT",bridgeReach:47,
+    bridgeBuild:true,redisHost:"",redisPort:0,redisUsername:"",redisPassword:""
+  },":memory:","model",{ready:() => false,async call(){throw new Error("free provider on cooldown");}});
+  return { key,town,director,regionId,reader,live,bot,restart,step:() => restart().step(bot,() => true),batches:()=>batches };
+}
+
+test("a commissioned field builds offline across restarts and resumes finishing at the first unconfirmed detail",async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  const {key,director,town,reader,restart,step,batches} = establishedTown(db);
+  await director.commission(async () => ({text:JSON.stringify({
+    kind:"farm",name:"Sonnenacker",scale:1,palette:"warm",rationale:"Erntefest"
+  })}),undefined,town);
+  const ids = new Set<string>();
+  let remaining: string[] = [];
+  assert.equal(await step(),"forge-queued");
+  const active = JSON.parse(db.getArchitectMeta(key+"landmark")!);
+  assert.equal(active.name,"Sonnenacker");
+  const project = active.id;
+  reader.applySiteDetails = async input => {
+      const {requestId,jobId,details} = LivingBuildRequestSchema.parse(input);
+      assert.equal(jobId,project);
+      assert.ok(!ids.has(requestId));
+      ids.add(requestId);
+      if (ids.size === 1) {
+        assert.equal(details[0].kind,"channel");
+        assert.equal(details[1].kind,"resident");
+        remaining = details.slice(2).map(d => String(d.position));
+        assert.ok(remaining.length > 0);
+        throw new Error("finishing reply lost");
+      }
+      if (ids.size === 2) return {schemaVersion:2,jobId,requestId,status:"error",appliedBlocks:0,skippedBlocks:1,
+        snapshotRevision:"a",worldState:"unchanged",error:{code:"CONFLICT",message:"Support changed"}};
+      assert.deepEqual(details.map(d => String(d.position)),remaining);
+      return {schemaVersion:2,jobId,requestId,status:"completed",appliedBlocks:details.length,skippedBlocks:0,
+        snapshotRevision:"a",error:null};
+  };
+  assert.deepEqual(JSON.parse(db.getArchitectMeta(key+"orders")!),[]);
+  const events = [];
+  for (let n=0;n<40 && db.settlementWork(key);n++) events.push(await step());
+  assert.equal(events.at(-1),"forge-built",String(events));
+  assert.equal(events.filter(v => v === "bridge-confirmed").length,batches());
+  assert.ok(batches() >= 2 && db.world.mask(key,project).length > 300);
+  assert.equal(db.world.at(key,active.i0,active.j0)?.disposition,"active");
+  assert.ok(restart().hasJob());
+  await assert.rejects(step(),/finishing reply lost/);
+  assert.equal(await step(),"details-incomplete");
+  assert.equal(await step(),"details-built");
+  assert.equal(restart().hasJob(),false);
+});
+
+test("a slow nine-tile survey renews its lease and reserves the entire expedition until final inspection",async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  let reads = 0;
+  const {key,director,town,step,live} = establishedTown(db,180,() => {reads++; t.mock.timers.tick(2_000);});
+  await director.commission(async () => ({text:JSON.stringify({
+    kind:"mountain",name:"Hochgrat",scale:3,palette:"pale",rationale:"Grenze zur Salzstraße"
+  })}),undefined,town);
+  assert.equal(await step(),"forge-queued");
+  assert.equal(reads,18);
+  const active = JSON.parse(db.getArchitectMeta(key+"landmark")!);
+  const occupied = () => db.listArchitectCells().filter(c => c.label === `forge-${active.id}`);
+  assert.equal(occupied().length,9);
+  assert.ok(occupied().every(c => c.state === "pending"));
+  for (let n=0;n<active.phases;n++) {
+    const job = PhysicalProjectSchema.parse(JSON.parse(db.settlementWork(key)!));
+    for (const block of job.blocks) live.set(String(block.position),block.state.slice(10).split("[")[0]);
+    assert.equal(await step(),n === active.phases-1 ? "forge-built" : "landmark-phase");
+  }
+  assert.equal(occupied().length,9);
+  assert.ok(occupied().every(c => c.state === "built"));
+  assert.ok(db.world.mask(key,active.id).length > 10_000);
+});
+
+test("a partially weathered lot resumes its exact palette after the commission has gone",async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const {key,town,director,regionId,step,live} = establishedTown(db);
+  const id = "6809ca04-f8db-4677-af2a-7987c1365ea4";
+  const mask = Array.from({length:8*8*8},(_,k) => ({
+    position:[16+k%8,64+Math.floor(k/64),-24+Math.floor(k/8)%8] as Position,state:"minecraft:stone_bricks"
+  }));
+  db.world.record({scope:key,id,kind:"house",regionId,version:"1",i:1,j:-1,baseY:64,mask,score:2,builtAt:0,disposition:"active"});
+  db.putArchitectCell({i:1,j:-1,kind:"residence",label:`house-${id}`,jobId:id,attempts:1,state:"built",updatedAt:0});
+  await director.commission(async () => ({text:JSON.stringify({
+    kind:"ruin",name:"Zunfthof",scale:1,palette:"warm",rationale:"Altes Zollhaus"
+  })}),undefined,town);
+  assert.equal(await step(),"demolition-queued");
+  assert.equal(director.heritageOrder(),undefined);
+  const job = PhysicalProjectSchema.parse(JSON.parse(db.settlementWork(key)!));
+  assert.ok(job.blocks.some(b => /moss|cracked|leaves/.test(b.state)));
+  for (const b of job.blocks) live.set(String(b.position),b.state.slice(10).split("[")[0]);
+  const missing = job.blocks.find(b => b.state === "minecraft:air")!;
+  live.set(String(missing.position),"glass");
+  db.transaction(() => {
+    db.setSettlementWork(key);
+    db.setSettlementWork(key,JSON.stringify({...job,repair:1}));
+    db.setArchitectMeta(key+"landmarkProgress",JSON.stringify({id:job.id,placed:job.blocks.length-1,at:Date.now()-3_600_000}));
+  });
+  assert.equal(await step(),"demolition-incomplete");
+  assert.equal(db.world.weak(key,5,Date.now()).length,0);
+  t.mock.timers.tick(86_400_001);
+  assert.equal(await step(),"demolition-queued");
+  assert.deepEqual(JSON.parse(db.settlementWork(key)!).blocks,job.blocks);
+  live.set(String(missing.position),"air");
+  assert.equal(await step(),"ruin-preserved");
+  assert.equal(db.world.at(key,1,-1)?.disposition,"ruin");
+  assert.equal(db.world.renewal(key,id),undefined);
+  assert.equal(db.getArchitectCell(1,-1)?.state,"built");
+  assert.ok(!db.getArchitectMeta(key+"townRedevelop"));
+});
+
+test("a temporarily skipped redevelopment releases the town for scouting and retries the same lot after a day", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const {key,regionId,step} = establishedTown(db);
+  const id = crypto.randomUUID();
+  db.world.record({scope:key,id,regionId,kind:"house",version:"1",i:1,j:-1,baseY:64,score:2,builtAt:0,
+    mask:[{position:[20,65,-20],state:"minecraft:oak_planks"}],disposition:"demolished"});
+  db.setArchitectMeta(key+"townRedevelop","1,-1");
+  db.setArchitectMeta(key+"renew:1,-1",id);
+  db.setArchitectMeta(key+"scoutAfter","0");
+  db.putArchitectCell({i:1,j:-1,kind:"skipped",state:"skipped",label:"reserved",jobId:null,attempts:1,updatedAt:Date.now()});
+  assert.equal(await step(),"world-surveyed");
+  assert.equal(db.getArchitectMeta(key+"townRedevelop"),"");
+  assert.equal(db.getArchitectCell(1,-1)?.state,"skipped");
+  t.mock.timers.tick(86_400_001);
+  assert.equal(await step(),"house-queued");
+  const replacement = JSON.parse(db.getArchitectMeta(key+"landmark")!);
+  assert.deepEqual([replacement.i0,replacement.j0],[1,-1]);
+  assert.equal(db.getArchitectMeta(key+"renew:1,-1"),id);
+});
+
+test("renewal survives restart, refuses partial clearance and reopens the plot only after complete readback", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({ apis:["Date"], now:Date.UTC(2026,0,1) });
+  const { bot } = setup();
+  const key = `town:${createHash("sha256").update(JSON.stringify(bounds)).digest("hex").slice(0,32)}:`;
+  const id = crypto.randomUUID();
+  const mask = Array.from({length:20},(_,i) => ({ position:[i-10,66,0] as Position,state:"minecraft:oak_planks" }));
+  db.world.record({ scope:key,id,kind:"house",regionId:"village",version:"1",i:0,j:0,baseY:64,mask,score:2,
+    builtAt:0,disposition:"active" });
+  const previous = { i:0,j:0,state:"built",kind:"residence",label:`house-${id.slice(0,8)}`,jobId:id,attempts:1,updatedAt:0 };
+  const queue = () => {
+    const { state,site } = demolishState(mask.map(b => b.position),64,[[0,64,1]],0,0,[0,64,0],"Renew");
+    state.removing = id;
+    db.setArchitectMeta(key+"demolishPrevious",JSON.stringify(previous));
+    db.setArchitectMeta(key+"landmark",JSON.stringify(state));
+    db.setArchitectMeta(key+"landmarkSite0",site[0]);
+    db.setSettlementWork(key,JSON.stringify({ ...landmarkJob(state,"HYBRID_DEPOT","Town",decodeSite(site[0],state.origin)),repair:1 }));
+  };
+  const reader: Pick<CityArchitect,"snapshot"|"surveyFoundingSite"|"applyProjectBatch"> = {
+    async surveyFoundingSite() { throw new Error("unexpected planning"); },
+    async snapshot() { throw new Error("unexpected snapshot"); },
+    async applyProjectBatch() { throw new Error("must never remove the changed block"); }
+  };
+  const step = () => new SettlementLoop(db,reader,{
+    world:"world",zone:{ minX:-50,maxX:50,minZ:-50,maxZ:50 },minY:50,maxY:100,
+    maxRadiusCells:2,intervalMs:0,plannerIntervalMs:1200000,resourceMode:"HYBRID_DEPOT",
+    bridgeBuild:true,redisHost:"",redisPort:0,redisUsername:"",redisPassword:""
+  },":memory:","model",{ ready:() => false, async call() { throw new Error("unexpected planning"); } }).step(bot,() => true);
+  let changed = true;
+  const original = bot.blockAt;
+  bot.blockAt = p => {
+    const b = original(p);
+    if (b && changed && p.x === 0 && p.y === 66) b.name = "stone_bricks";
+    return b;
+  };
+  queue();
+  const active = JSON.parse(db.settlementWork(key)!);
+  db.setArchitectMeta(key+"landmarkProgress",JSON.stringify({ id:active.id,placed:19,at:Date.now()-3_600_000 }));
+  assert.equal(await step(),"demolition-incomplete");
+  assert.equal(db.world.at(key,0,0)?.disposition,"partial");
+  assert.equal(db.getArchitectMeta(key+"townRedevelop"),undefined);
+  assert.equal(db.world.mask(key,id).length,20);
+  changed=false;
+  queue();
+  assert.equal(await step(),"demolished");
+  assert.equal(db.world.at(key,0,0),undefined);
+  assert.equal(db.getArchitectMeta(key+"townRedevelop"),"0,0");
+  assert.equal(db.getArchitectMeta(key+"renew:0,0"),id);
 });
 
 test("an unloaded batch readback expires instead of blocking the guarded Paper queue", async t => {

@@ -129,6 +129,14 @@ final class BuildRules {
         return currentState != null && replaceable.contains(materialOf(currentState));
     }
 
+    private static final Set<String> WET_CONSTRUCTION = Set.of(
+            "minecraft:stone_bricks", "minecraft:polished_andesite", "minecraft:spruce_planks",
+            "minecraft:dark_oak_planks", "minecraft:spruce_log", "minecraft:cobblestone", "minecraft:sandstone");
+
+    static boolean displacesWater(String current, String desired) {
+        return materialOf(current).equals("minecraft:water") && WET_CONSTRUCTION.contains(materialOf(desired));
+    }
+
     /**
      * Whether a non-air, non-identical current block may be overwritten. Natural terrain always qualifies;
      * a bridge-owned block qualifies only if its material is one the bridge could have placed. Callers pass

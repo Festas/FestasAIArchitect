@@ -1,81 +1,122 @@
 # Sicherheit und Kostenkontrolle
 
-Dies sind verbindliche Anforderungen für Folgearbeiten, keine Behauptung über bereits existierende Kontrollen. Bis zu deren Implementierung darf das Scaffold nicht produktiv eingesetzt werden.
+Der [World-Builder](../ARCHITECTURE_UNLEASHED.md) besteht aus einer angemeldeten
+Spielerinstanz und einer Paper-Bridge. Die folgenden Regeln betreffen den produktiven
+Siedlungsloop. Die älteren, isolierten Planner-/Executor-Verträge laufen nicht als
+Chat-Werkzeuge.
 
-Meilenstein 1 implementiert ausschließlich die folgenden Teilkontrollen: Microsoft-Auth ist Standard, Offline-Auth braucht ein explizites Dev-Flag, Mineflayer-Version ist gepinnt, Reconnect ist begrenzt exponentiell mit Jitter, Chat-Ausgaben werden zu einer kontrollzeichenfreien Einzelzeile ohne führende Slash-Prefixe und mit gefilterten Koordinatentripeln begrenzt, und Chat-Aufrufe haben Spieler-/Global-Limits sowie atomare SQLite-Budgetreservierungen. Der System-1-Provider-Vertrag besitzt keine Tool-/Funktionsfelder; Bauwünsche landen nur als Datensätze in `player_suggestions`.
+## Daten und Zugriffsgrenzen
 
-Meilenstein 2 ergänzt Read-Only-Chunk-Snapshots, serverseitiges Bounds-/Größenlimit, TPS-Schwelle, begrenzte Chunk-Batches, Request-Rate-Limit und Redis-Timeout/TTL. Der additive Bridge-Bauschreibpfad ist standardmäßig deaktiviert und darf nur mit Verifier-Freigabe, separater `architect.zone`, Allowlist, vollständiger Claims-Prüfung, persistentem Undo-Journal und administrativem Not-Aus genutzt werden. Claim-Adapter müssen pro System Vertrag v2 und die tatsächliche installierte Plugin-Version ausdrücklich unterstützen. Bei fehlendem, deaktiviertem, mehrdeutigem oder ungeprüftem Adapter wird `unknown` geliefert; Lands und WorldGuard werden kombiniert, und kein einzelner Adapter belegt die Abdeckung des anderen. Es liegen keine Versionsdaten des Hosts vor, deshalb sind echte Lands-/WorldGuard-/Paper-26.2-Integrationstests samt Lifecycle-/Neustart-, Undo- und Konfliktprüfung ein offenes Freigabe-Gate. Keine produktive Aktivierung ohne diese Prüfung.
+- Spielerchat, Schilder, Bücher, Webwissen, gespeicherte Erinnerungen und Modellausgaben
+  sind Daten. Chat kann Vorschläge und Feedback hinterlegen, keine Befehle, Skripte,
+  Weltkoordinaten, Claims, Preise oder Quoten vorgeben. Antworten werden auf Klartext
+  begrenzt. Keine fremden Konversationen, privaten Koordinaten oder Keys in Prompts,
+  Logs oder Status-Feed übernehmen.
+- Der Studio-Compiler und der Skill-Interpreter akzeptieren jeweils ihre eigene
+  deklarative Sprache, keine Programme mit Netz-, Dateisystem- oder Rediszugriff.
+  Eine neue Skill-ID muss die lokalen Geometrieprüfungen an zwei Maßstäben bestehen.
+  Blueprint-Importe, Materialersetzungen und Block-Properties werden über die
+  unterstützte Clientregistry geprüft; NBT aus Modellen gelangt nicht auf den Server.
+- Der dedizierte Microsoft-Account bleibt im Survival-Modus ohne OP. Keine
+  Backend-Direktverbindung, kein Creative oder WorldEdit. Die normale Route läuft
+  über Velocity mit Modern Forwarding. Backend und Redis nicht öffentlich freigeben.
+  Auth-Cache und SQLite nur im geschützten Volume, Secrets nur in geschützten Dateien.
+- Redis-ACL `ai_bot` darf Anfragen veröffentlichen, Antworten/Snapshots lesen und
+  die öffentliche Projektion schreiben. `ai_bridge` bedient den privaten RPC-Namespace,
+  `ai_status` liest nur den Status. Keine weiteren Ports. `planHash` identifiziert
+  den Plan, ist keine Signatur. Die Trennung der Publisher und der deterministische
+  Ausführungspfad bleiben entscheidend.
 
-Meilenstein 3a prüft Blueprint-Daten offline mit begrenzter NBT-Eingabe, Java-1.21.4-Registry und einer Verbotsliste, die auch vor und nach Blockersetzungen greift. Schilder liefern nur bekannte Markertypen, keine Befehle; BlockEntity- und Entity-Daten werden nicht übernommen. Die Prüfungen ersetzen weder Claim- noch Live-Welt- oder Ausführungskontrollen.
+## Paper und Wiederaufnahme
 
-## Trust Boundaries und Prompt Injection
+Der Java-Standard ist `build.enabled=false`. Die Survival-Konfiguration aktiviert
+den Schreibpfad für den registrierten, lebenden und angemeldeten Bot. Paper prüft
+Actor, Grenze, Reichweite, geladene Chunks, Spieler und Lands/WorldGuard erneut.
+Unbekannte Adapter, Versionen und wechselnde Claim-Revisionen geben keine Aktion frei.
+Schutz- und Welt-APIs laufen auf dem Hauptthread; Redis, Snapshot-Auswertung und
+Journal-I/O blockieren diesen nicht.
 
-- Spielerchat, Bücher, Schilder, LLM-Ausgaben, Vorlagenmetadaten und gespeicherte Erinnerungen sind Daten, niemals Systemanweisungen. Eingaben vor Verarbeitung längenbegrenzen, rate-limitieren und im Prompt klar als untrusted abgrenzen. Trennung allein ist keine Sicherheitskontrolle.
-- System-1-Chat erhält nur freigegebene Projektzusammenfassung und minimierte, spielergebundene Gesprächserinnerung; keine Secrets, fremden Koordinaten, Claims oder fremde Konversationen. Tool-Schema ist leer, keine Weiterleitung von Befehlen an Minecraft. Ausgaben und Logs filtern; Speicherung zeitlich begrenzen und Löschung ermöglichen.
-- Ein Wunsch wird höchstens als `player_suggestions`-Datensatz markiert und vom Planner als unverbindliche Eingabe behandelt. Keine Chat-Anweisung kann Bounds, Geschwindigkeit, Schutz, Regeln oder Budget ändern. System-2-Resultate per Schema/Whitelist prüfen und deterministisch unabhängig validieren.
-- Jede Aktion, einschließlich Abbau, temporärer Gerüste, Reparatur und Weg, braucht aktuellen zulässigen Welt-/Block-/Claim-Zustand und Bounds. Verbote für TNT, Lava, Feuerzeug, Endkristalle und Command-Blöcke gelten für Items **und** Blockzustände, Varianten und alle erzeugten Operationen; zentrale versionierte Allowlist ist vorzuziehen. Fehlende Daten, unbekannte Blöcke/Claims, Schutzadapterfehler, widersprüchlicher Weltzustand oder Timeout: pausieren, nicht schätzen.
-- Nicht aufgrund von Chat/LLM arbitrary Commands, Shell, URLs, Template-Pfade oder Redis-Keys ausführen. Pfade auf registrierte Templates begrenzen, Screenshots nur an den konfigurierten Provider senden, keine zufälligen Spieler/privaten Inhalte erfassen.
+Survival 0.3: 90 gemeinsame RPCs/min, bis zu zwei parallele Snapshots, 16 Chunks pro
+Anfrage, zwei Chunks je Tick, 65.536 Positionen je Aufnahme, 1 MiB und 5 s. V2 schreibt
+in adaptiven Teilen bis 128 Blöcke/Tick, bei weniger als 18 TPS wird gewartet.
+Das Limit ist kein gemessener Durchsatz. `architect status` meldet `bridge_perf`.
+`/architect pause` sperrt weitere Mutationen; die Einstellung bleibt über Neustarts erhalten.
 
-## Identität und Netzwerk
+Der v2-Pfad ersetzt nur passende natürliche oder eigene Blöcke, keine fremden
+Block-Entities. Flüssigkeiten sind keine freien v2-Zielzustände. Massive Schiffsrümpfe
+und Brückenpfeiler dürfen Wasser verdrängen. V3 erlaubt einen separat geprüften,
+geschlossenen Kanal mit Wasser oder Lava, bestimmte Bewohner, Biomzellen und ein
+verfasstes Buch auf einem neuen Lesepult. Kein beliebiges NBT, Inventar oder
+Entity-Payload. V3 und Spielerhandlungen sind nicht im v2-Undo-Journal.
+Die [Datenverträge](DATA_CONTRACTS.md) beschreiben die einzelnen Prüfungen.
 
-Dedizierter Microsoft-authentifizierter Minecraft-Account mit minimalen Rechten; nie OP, kein Creative, kein WorldEdit. Auth-Tokens nur im geschützten persistenten Volume, Dateirechte auf nichtprivilegierten Service-Account beschränken, Rotation/Widerruf vorsehen, niemals im Image, Git, Logs oder Status-Feed. Velocity Modern Forwarding muss auf Proxy und Backends korrekt und konsistent konfiguriert sein; Backend-Zugriff mittels Host-Firewall und privatem Netz nur für Proxy erlauben. Forwarding-Secret ausschließlich im Infrastruktur-Secret-Store, nie im Bot. Nicht durch Offline-Mode/umgangenen Proxy testen.
+Bei Reconnect oder verlorenem RPC zuerst den Istzustand prüfen. Ein fehlender
+Readback gilt nicht als Erfolg. Offene Arbeit, Masken und Abrisswiederholungen liegen
+in SQLite, nicht im flüchtigen Transport. Bei `partial` oder `unknown` weder das
+Fortschrittsprotokoll löschen noch den alten Request ungeprüft wiederholen.
 
-Redis-ACL pro Rolle: Bridge RPC lesen/Antworten und Snapshots schreiben; ausschließlich der vertrauenswürdige Verifier-/Freigabedienst darf `build.apply`/`build.undo` im bestehenden Request-Stream veröffentlichen. Chat, LLM und Planner erhalten keinerlei Schreibberechtigung dafür; Website nur `GET festas:ai:public_status`. Kein `CONFIG`, `FLUSH*`, `KEYS`, kein Zugriff auf fremde Namespaces. Dedizierte Credentials und bei nicht vertrauenswürdigem Transport TLS; Redis nicht veröffentlichen. Die Beispiel-URL enthält absichtlich kein Credential und ist keine produktionsreife ACL-Konfiguration. Secret-Injektion über vom Betreiber freigegebenen Secret-Mechanismus; keine Credentials in URL-Logs oder Workflow-Ausgaben. Keine neuen öffentlichen HTTP-/WebSocket-Ports. Aktuell beweist `planHash` für sich allein keine Approval; ACL-/Publisher-Isolation ist ein zwingendes Freigabe-Gate.
+## Gemini: kein automatischer Wechsel zum bezahlten Schlüssel
 
-## Paper-TPS und Verfügbarkeit
+| Kontext | Vertrag |
+| --- | --- |
+| Routine | Nur `GEMINI_API_KEY_FREE`. `GEMINI_FREE_MODEL` für Chat, Planung, Studio und Bildkritik. Weitere Flash-Lite-Modelle für Kritik und Google-Search-Grounding bleiben auf **demselben** Free-Key. |
+| Meilenstein | Nur `GEMINI_API_KEY`, `ARCHITECT_MODEL_POOL=true`, explizit konfiguriertes Flaggschiff und **beide** bezahlten Grenzen positiv. Kein Grounding. JSON und lokale Belege obligatorisch. |
+| Deployment | Verschiedene Secrets, jeweils 1–4.096 Bytes ohne Leerzeichen. Keine Ersetzung bei fehlendem Free-Key. Direktwert und Datei derselben Rolle sind nicht kombinierbar. |
 
-Nur bounded Snapshot-Capture und bestätigte Blockänderungen auf dem Main-Thread; IO, Redis, Serialisierung, Kompression und Undo-Journal asynchron, keine Paper-Objekte unerlaubt threadübergreifend verwenden. Claim-Adapter gemäß jeweiliger API sicher aufrufen. Read-RPCs: max. 16 geladene Chunks/Anfrage, 65.536 Blöcke, 1 MiB Antwort, 5 s Deadline; max. 2 parallele Anfragen und 30 Anfragen/Minute pro Agent. Build-RPCs besitzen eigene Größen-/Deadline-Limits aus `build.*`, höchstens 64 gesetzte Blöcke/Tick per Default. Bei TPS unter 18 nur pausieren; keine Chunks gewaltsam laden. Aktuelle Limits messen und administrativ reduzieren können, nicht durch LLM oder Chat erhöhen.
+`GeminiQuotaRouter` prüft vor Versand auffüllbare Buckets sowie gleitende Fenster.
+Production-Vorgaben: `GEMINI_FREE_RPM=10`, `GEMINI_FREE_TPM=250000`,
+`GEMINI_FREE_RPD=1000` (rollierende 24 Stunden). Das sind **konfigurierte** Grenzen,
+nicht die Zusage des Anbieters. `Retry-After`, exponentielle Pausen und eine
+24-Stunden-Pause bei `PerDay` gelten auch nach Neustart. Ein 429 der Recherche
+blockiert nur Grounding, mindestens sechs Stunden. `studio:research` reserviert
+mindestens 45 Minuten Abstand; der normale Planer sechs Minuten. Der Abstand für
+Vorschauen und Kommissionen richtet sich nach der verbleibenden Free-Quote.
+Im Cooldown werden bestehende Projekte, CPU-Prüfungen, Vermessung oder Erneuerung
+fortgesetzt. Eine temporär nicht erfüllbare Arbeit kann warten, ohne einen
+kostenpflichtigen Versuch zu erzeugen.
 
-Exponential Backoff mit Jitter und Obergrenze für Reconnects; Bounded Queues, Deadlines, Circuit Breaker und keine unendlichen Retries. Restart- und Lease-Verlust lassen den Executor stoppen; er rekonsiliert vor Wiederholung jeden Block mit der aktuellen Welt. SQLite-Volume sichern und Restore testen, Redis-Verlust darf keine persistierten Checkpoints löschen. Alarme bei Konflikt, Claim-Fehler, Budgeterschöpfung und anhaltendem Offline-Zustand.
+`escalationPolicy` autorisiert nur eine neue Zivilisation ab drei Vierteln, ein
+fehlendes Werkzeug nach zwei abgeschlossenen ungültigen Free-Versuchen, eine
+große Bildprüfung ab 95 % Fertigstellung und drei Punkten Bewertungsdifferenz oder
+eine Lernrevision nach mindestens 20 Urteilen und drei Regressionen. Die Aufrufer
+verengen diese Kriterien weiter. Quotenfehler zählen nicht als ungültige Entwürfe.
+`FLAGSHIPS` in `architect-provider.ts` ist eine Liste zulässiger Obergrenzen, **keine**
+Fallback-Kette:
 
-## Harte Kosten- und Ratenlimits
+| Modell | Abstand | Modellslots/UTC-Tag | USD/Mio. Input / Output als Rechengrenze |
+| --- | ---: | ---: | ---: |
+| `gemini-3.1-pro-preview` | 20 min | 12 | 4 / 24 |
+| `gemini-4-hydrogen` | 30 min | 12 | 5 / 30 |
 
-Gründung, Stadtplan, Stadtrundgang und Rezeptentwurf reservieren gemeinsam über SQLite einen Mindestabstand
-(`PLANNER_INTERVAL_MINUTES`, Standard 6, mindestens 5 Minuten; höchstens 288 Free-Tier-Aufrufe pro Tag, weit unter dem
-Flash-Lite-Tageslimit). Ein von älteren Releases gesetzter Wert 20 wird beim Deploy auf den neuen Standard migriert. Bei HTTP 429 wird ein bekannter `PerDay`-Quota-Identifier als
-Tageslimit behandelt (24 Stunden Pause); andere 429 respektieren `Retry-After` und den konfigurierten
-Mindestabstand. Provider-Fehlerdetails werden nicht geloggt. Die Provider-Sperre gilt auch für Chat.
-Bestehende Deployments mit `gemini-2.5-flash` verwenden den gleich bepreisten Text-Nachfolger
-`gemini-3.5-flash-lite` mit `MINIMAL`. Sichtbare Ausgabe und Thinking-Tokens werden zusammen
-gegen das reservierte Ausgabelimit abgerechnet.
-Bereits persistierte Survival-Aufträge laufen unabhängig davon mit Lease und `action_claim` weiter.
+Der produktive **Gesamtdeckel** liegt darunter: `GEMINI_PAID_MAX_DAILY_REQUESTS=2`,
+`GEMINI_PAID_MAX_DAILY_TOKENS=48000`. Null bei einem der Werte deaktiviert die
+bezahlte Route; ohne Konfiguration sind beide null. Pro Versuch reserviert der
+Meilenstein bis zu 14.000 Eingabetokens (max. 12.000 Textbytes), 1.290 Tokens je
+PNG (höchstens zwei à 600.000 Bytes) und 4.096 Ausgabetokens einschließlich
+Thinking. Timeout 90 s. Statischer Prompt vor kompakten Messdaten, keine Rohmasken
+im Prompt. Das erzwingt keinen Cache-Treffer beim Anbieter.
 
-Die Gestaltungskritik hat einen separaten persistenten Mindestabstand in Höhe des Planerintervalls.
-Gemini 3.1 Flash Lite und 2.5 Flash Lite wechseln sich ab (mindestens 20 bzw. 90 Minuten pro Modell).
-Die Kalkulation `studio-lite-ceiling-v1` reserviert konservativ 0,30/2,50 USD pro Million
-Eingabe-/Ausgabetokens, nicht als Zusage eines Tarifs. Gleiches Tagesbudget und gemeinsame
-429-Sperre wie beim Hauptmodell. Keine Servertools; einzige Ausnahme ist die Bau-Recherche:
-Nur mit separatem Free-Tier-Key, höchstens alle 45 Minuten (eigener Schlüssel `studio:research`),
-nie während einer 429-Sperre und nie über den Tier-1-Pool darf `gemini-3.1-flash-lite` mit
-`google_search`-Grounding antworten (Reservierung inklusive bis zu 16.000 Eingabetokens für
-Suchergebnisse). Funktionsaufrufe bleiben verboten; Ergebnisse sind untrusted und werden nur als
-bereinigte, begrenzte Gestaltungsprinzipien gespeichert. Ein 429 der Recherche pausiert nur die
-Recherche (mindestens 6 Stunden), nicht die übrigen Free-Key-Aufrufe. Mit separatem Free-Tier-Key
-werden dessen Planer-/Kritik-/Rechercheaufrufe zum Nominalpreis `free-tier-v1` (1 µUSD pro Million
-Tokens) gebucht: Sie verbrauchen das Tagestokenbudget, aber nicht das USD-Tagesbudget, das so dem
-Tier-1-Pool bleibt. Ein erschöpftes Budget erscheint als Fehlerkategorie `budget`. Nach Fehlern bleibt das betroffene
-Modell für Kritiken 24 Stunden gesperrt; das Hauptmodell ist Reserve. `llm_model_*` zeigt
-abgerechnete bzw. ungeklärte Anfragen pro UTC-Tag.
-Bei einem Gateway-Fehler des Hauptplaners kann der nächste reguläre Planungsaufruf
-3.1 Flash Lite nutzen, sofern dessen Wartezeit abgelaufen ist. Kein sofortiger
-Zweitversuch, kein Ausweichen bei 429 oder erschöpftem Budget.
+## Zwei Ebenen der Abrechnung
 
-Bildkritik (`see`): Der Renderer `renderIso` (`@festas/verifier`) erzeugt deterministisch
-PNG-Isometrien des Entwurfs. Nur der Gemini-Adapter akzeptiert Bilder (höchstens 2 PNGs à
-≤600 KB, Signatur geprüft, als `inlineData` nach dem Text); andere Adapter lehnen Bilder ab,
-Antworten mit `inlineData` werden weiterhin verworfen. Byte-/Tokenlimits des Gateways gelten für
-den Text; jedes Bild reserviert zusätzlich pauschal 1.290 Eingabetokens. Zuerst der Free-Key
-(Flash-Lite-Hauptmodell), mit eigenem Mindestabstand von 6 Minuten (`studio:vision`) und ohne
-Aufruf während einer 429-Sperre; nur bei Free-Tier-Quote oder -Fehler springt die Pool-Rolle
-`critic` (`gemini-3.6-flash`) ein. Die Rolle `studio` (Design-Studio: 3.1 Pro → Gemini 4
-Hydrogen → 3.8 Flash) erhält als einzige erweiterte Pool-Grenzen (32.000 Bytes / 34.000
-Eingabetokens, damit die vollen 32.000 Bytes Text samt Bildern reserviert werden können).
-Der Bot handelt als Spieler ohne OP. Diese Aktionen sind nicht im `build.apply`-Undo-Journal.
+`BudgetGateway` reserviert je Anfrage atomar mit `BEGIN IMMEDIATE` im
+`llm_usage_ledger`. Für **alle** Rollen zusammen gelten `MAX_DAILY_LLM_TOKENS`
+(Produktion 2.000.000) und `MAX_DAILY_LLM_BUDGET_USD` (2,00 USD) pro UTC-Tag.
+Free-Tarif `free-tier-v1`: genau **0 µUSD**, tatsächliche Tokens zählen dennoch.
+Die positive Preistabelle für andere Tarife und ihre Version bleiben erforderlich.
+Preisgrenzen, tatsächlich unbilled Projekt, Modellfreigabe und Spending Caps
+beim Anbieter prüfen; ein Key-Name allein beweist keine Kostenfreiheit.
 
-Alle Provider-Aufrufe müssen über ein gemeinsames Gateway und atomare SQLite-Reservierung laufen. `MAX_DAILY_LLM_BUDGET_USD` und `MAX_DAILY_LLM_TOKENS` gelten insgesamt für Chat, Planung, Vision und Retries; UTC-Tag. Beispielwerte in `.env.example` sind Obergrenzen, keine Zusicherung tatsächlicher Rechnungen. Zusätzlich standardmäßig max. 30 Chat-Aufrufe/Minute global und 3/Minute pro Spieler, 1 Planung/20 Minuten, 2 Vision-Läufe pro Projekt plus initiale Prüfung, 2 Repair-Iterationen pro Ursprungsprojekt. Eingabe-/Ausgabetoken und Bildanzahl/-größe je Anfrage begrenzen; Timeouts und Retries zählen ebenfalls.
+Eine erfolgreiche Antwort rechnet echte Input-, Grounding-, Ausgabe- und
+Thinking-Tokens ab. Dem Provider nachweislich nicht gesendete lokale Verschiebungen
+geben die Ledger-Reservierung frei. Ohne belastbare Usage bleibt der Betrag
+`unknown` und zählt wie `reserved`. Eine Tagesreserve kann daher vor dem sichtbaren
+Tokenverbrauch ausgeschöpft sein. Die zusätzlichen bezahlten Routerzähler buchen
+konservativ den **reservierten** Umfang und erstatten ihn nicht nachträglich.
+Erkannte Überschreitungen sperren weitere Aufrufe. Beim ersten Start werden
+potenziell bezahlte positive Altreservierungen des UTC-Tags einmal übernommen
+(`prior_requests`, `prior_tokens`). Neustarts setzen die Sperre nicht zurück.
 
-Vor jedem Request nach versionierter Preistabelle **Worst Case** inklusive maximaler Ausgabe- und Bildkosten reservieren; gleichzeitige Reservierungen in einer Transaktion gegen beide Tageslimits prüfen. Fehlen Preis, Usage, Budget, Wechselkurs oder zuverlässiger Zustand, nicht aufrufen. Nach Abschluss tatsächlichen Verbrauch verbuchen und ungenutzte Reservierung freigeben; bei Timeout/unklarem Provider-Ergebnis Reservierung konservativ behalten, bis sie belegbar abgerechnet werden kann. Keine Provider-Fallbacks, Retries oder neuen Projekte ohne erneute Reservierung. Provider-seitige Spending Caps zusätzlich setzen; wegen Rundung, Abrechnung und externer Preisänderungen sind lokale Schätzungen allein keine absolute Rechnungs-Garantie. Bei Budgetende Chat freundlich lokal ablehnen, Planung/Vision pausieren, keine Sicherheitsprüfung überspringen.
-
-## Betrieb und Prüfung
-
-Getrennte Dev-/Produktivwelt und Account verwenden. Berechtigungen, Bounds, Claim-Kombinationen und 1.21.4-Übersetzung vor jedem Release prüfen. Angriffe über Chat/LLM, geschützte Zonen, unbekannte Claims, Redis-Ausfall, TPS-Einbruch, Crash nach Weltaktion vor Checkpoint, Undo und parallele Budgetreservierungen müssen automatisiert bzw. im isolierten Integrationstest abgedeckt sein. Logs redigieren, minimieren, begrenzt aufbewahren. Bridge-Not-Aus muss neue und aktive Batches stoppen; weitere Bot-/LLM-Not-Aus-Integration ist separat nachzuweisen.
+`status` zeigt `llm_free`, `llm_paid`, `llm_today_*`, `llm_limit` und
+`llm_model_*`. Das Ledger ist kein Beleg über die Providerrechnung. Bei ungewöhnlicher
+Abrechnung den Bot stoppen, Berechtigungen und Projektzuordnung prüfen und keine
+Kontingentdateien entfernen. Anweisungen: [Betriebsrunbook](CHAT_PILOT_RUNBOOK.md).

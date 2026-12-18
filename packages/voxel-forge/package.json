@@ -1,0 +1,25 @@
+{
+  "name": "@festas/voxel-forge",
+  "version": "2.0.0",
+  "description": "Parametric voxel geometry, structural inspection, seed archetypes and interpreted tools.",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit"
+  },
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@festas/city-planner": "1.0.0",
+    "@festas/verifier": "1.0.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12"
+  }
+}
