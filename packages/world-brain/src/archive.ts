@@ -22,6 +22,15 @@ const renewalV1 = z.strictObject({
 });
 const pack = (data: unknown) => deflateRawSync(JSON.stringify(data),{ level: 1 });
 
+function packMask(mask: ConstructRecord["mask"]) {
+  const palette = new Map<string,number>();
+  const blocks = mask.map(({ position,state }) => {
+    if (!palette.has(state)) palette.set(blockStateSchema.parse(state),palette.size);
+    return [position,palette.get(state)];
+  });
+  return pack({ v:1, palette:[...palette.keys()],blocks });
+}
+
 /** SQL indexes hold only the headers. Survey tiles and exact as-built masks never enter architect_meta. */
 export class WorldArchive {
   constructor(private readonly db: DatabaseSync) {
@@ -51,16 +60,22 @@ export class WorldArchive {
 
   record({ mask, ...input }: ConstructRecord) {
     const h = header.parse(input);
-    const palette = new Map<string,number>();
-    const blocks = mask.map(({ position,state }) => {
-      if (!palette.has(state)) palette.set(blockStateSchema.parse(state),palette.size);
-      return [position,palette.get(state)];
-    });
     const result = this.db.prepare(`INSERT INTO world_constructs(${columns},auditedAt,auditedVersion,integrity,mask)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,id) DO NOTHING`).run(
         h.scope,h.id,h.regionId,h.kind,h.i,h.j,h.baseY,h.version,h.builtAt,h.score,h.disposition,h.builtAt,h.version,
-        h.score,pack({ v:1, palette:[...palette.keys()],blocks }));
+        h.score,packMask(mask));
     return result.changes === 1;
+  }
+
+  /** Refresh a reread partial site in place. Its original date, region and visual verdict survive. */
+  repair({ mask, ...input }: ConstructRecord, at: number) {
+    const h = header.parse(input);
+    if (!mask.length || !["partial","active"].includes(h.disposition)) throw new Error("Invalid repair result");
+    const result = this.db.prepare(`UPDATE world_constructs SET mask=?,version=?,auditedAt=?,auditedVersion=?,
+      integrity=?,score=MIN(?,COALESCE(visual,10)),disposition=?
+      WHERE scope=? AND id=? AND kind=? AND i=? AND j=? AND baseY=? AND disposition='partial'`).run(
+        packMask(mask),h.version,at,h.version,h.score,h.score,h.disposition,h.scope,h.id,h.kind,h.i,h.j,h.baseY);
+    if (result.changes !== 1) throw new Error("Partial site changed before repair");
   }
 
   mask(scope: string, id: string): ConstructRecord["mask"] {

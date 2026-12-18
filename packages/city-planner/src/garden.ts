@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { LLMTextRequest, Position } from "@festas/shared";
-import { DIRS, finalize, Grid, hash, noise2, pruneFloating, STEP, supportedPhases, type Dir, type Props, type VoxelBlock } from "./voxel-kit.js";
+import { DIRS, finalize, Grid, hash, noise2, pruneFloating, STEP, supportedPhases, type Dir, type Props, type VoxelBlock, type VoxelCell } from "./voxel-kit.js";
 
 /**
  * Deterministic expert garden / park generator. The model only chooses bounded design parameters;
@@ -98,6 +98,9 @@ export const GARDEN_MATERIALS: ReadonlySet<string> = new Set([
 export const GARDEN_WATER_MATERIALS: ReadonlySet<string> = new Set(["water", "lily_pad", "sugar_cane"]);
 
 const TALL = new Set(["rose_bush", "sunflower", "lilac", "peony", "large_fern", "tall_grass"]);
+export const GARDEN_PLANTS: ReadonlySet<string> = new Set([...TALL, "fern", ...Object.values(FLORA).flatMap(f => f.low)]);
+export const GARDEN_SOILS: ReadonlySet<string> = new Set(["grass_block", "dirt", "coarse_dirt", "podzol", "rooted_dirt",
+  "mycelium", "moss_block", "mud", "muddy_mangrove_roots", "farmland"]);
 const LEAF: Props = { distance: "1", persistent: "true", waterlogged: "false" };
 const LANTERN: Props = { hanging: "false", waterlogged: "false" };
 const stair = (facing: Dir, half: "bottom" | "top" = "bottom"): Props => ({ facing, half, shape: "straight", waterlogged: "false" });
@@ -734,6 +737,7 @@ export function generateGarden(input: GardenRecipe, rotation: 0 | 90 | 180 | 270
   }
 
   // Beds: banded parterre embroidery, or herbaceous borders and meadow drifts in the landscape.
+  const transplants: { bed: VoxelCell; name: string }[] = [];
   const cluster = (x: number, z: number, band: number) => {
     const n = noise2(seed + 30, x, z, formal ? 6 : 4.5);
     const base = Math.floor(n * flora.low.length * 1.7 + band) % flora.low.length;
@@ -770,10 +774,16 @@ export function generateGarden(input: GardenRecipe, rotation: 0 | 90 | 180 | 270
     } else {
       const shore = pond && [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => kindAt(x + dx, z + dz) === POOL);
       if (shore) {
-        if (wet && hash(seed + 40, x, z) < 0.35 && g.get(x, h, z)?.name !== "mossy_cobblestone") {
+        const bed = g.get(x, h, z)!;
+        if (wet && hash(seed + 40, x, z) < 0.35 && bed.name !== "mossy_cobblestone") {
+          if (bed.name === "gravel") bed.name = "sand";
           const tall = 1 + Math.floor(hash(seed + 41, x, z) * 3);
           for (let y = 1; y <= tall; y++) put(x, h + y, z, "sugar_cane", { age: "0" });
-        } else if (hash(seed + 42, x, z) < 0.3) flower(x, z, hash(seed + 43, x, z) < 0.5 ? "fern" : "blue_orchid");
+        } else if (hash(seed + 42, x, z) < 0.3) {
+          const name = hash(seed + 43, x, z) < 0.5 ? "fern" : "blue_orchid";
+          if (GARDEN_SOILS.has(bed.name)) flower(x, z, name);
+          else transplants.push({ bed, name });
+        }
         continue;
       }
       const border = d >= 1 && d <= 3 && noise2(seed + 5, x, z, 6) > 0.5;
@@ -805,6 +815,21 @@ export function generateGarden(input: GardenRecipe, rotation: 0 | 90 | 180 | 270
   }
   if (pond && wet) for (let x = 0; x < W; x++) for (let z = 0; z < D; z++) {
     if (kind[I(x, z)] === POOL && hash(seed + 54, x, z) < 0.08) put(x, 1, z, "lily_pad");
+  }
+
+  // Move plants last so replay never displaces existing planting, paths or shoreline rocks.
+  for (const { bed, name } of transplants) {
+    let nearest: VoxelCell | undefined, distance = Infinity;
+    for (const c of g.cells.values()) {
+      if (c.y !== bed.y || !GARDEN_SOILS.has(c.name) || c.y !== top(c.x, c.z)) continue;
+      const d = (bed.x - c.x) ** 2 + (bed.z - c.z) ** 2;
+      if (d < distance && free(c.x, c.z, [LAWN, POOL])) {
+        nearest = c;
+        distance = d;
+      }
+    }
+    if (!nearest) throw new Error("Garden has no free soil for shoreline planting");
+    flower(nearest.x, nearest.z, name);
   }
 
   pruneFloating(g);

@@ -1,4 +1,4 @@
-import { collision, validateState, type ValidatedState } from "@festas/city-planner";
+import { collision, GARDEN_PLANTS, GARDEN_SOILS, validateState, type ValidatedState } from "@festas/city-planner";
 import { MinHeap } from "@festas/verifier";
 import { validMaterialState, type Position3, type Voxel, type VoxelPlan } from "./geometry.js";
 
@@ -39,7 +39,7 @@ function field(blocks: readonly Voxel[]) {
     return !!floor && !/(_door|_fence|_wall|_pane|lantern|chain|iron_bars)$/.test(floor.name) &&
       collision(floor).some(([x0,,z0,x1,top,z1]) => top >= .5 && top <= 1 && x1-x0 >= .5 && z1-z0 >= .5);
   };
-  return { cells, at, ladder, open, stand, duplicatePositions, malformedStates };
+  return { cells, seen, at, ladder, open, stand, duplicatePositions, malformedStates };
 }
 
 /** Feet, not a height map: several walkable floors and ladder links may share the same x/z. */
@@ -140,6 +140,17 @@ export function inspectVoxelPlan(plan: VoxelPlan, options: InspectionOptions = {
           ["hinge", "facing", "open"].some(k => other.properties[k] !== data.properties[k])) malformedStates++;
     }
     if (/:(wheat|carrots|potatoes)$/.test(data.name) && map.at(x,y-1,z)?.name !== "minecraft:farmland") malformedStates++;
+    if (GARDEN_PLANTS.has(data.name.slice(10))) {
+      const below = map.at(x,y-1,z);
+      if (data.properties.half === "upper") {
+        if (below?.name !== data.name || below.properties.half !== "lower") malformedStates++;
+      } else {
+        // Terrain outside the observed mask is checked by the live placer.
+        if (below ? !GARDEN_SOILS.has(below.name.slice(10)) : map.seen.has(`${x},${y-1},${z}`)) malformedStates++;
+        const above = map.at(x,y+1,z);
+        if (data.properties.half === "lower" && (above?.name !== data.name || above.properties.half !== "upper")) malformedStates++;
+      }
+    }
     if (data.name.endsWith("_fence")) {
       for (const [dir, dx, dz] of [["north",0,-1],["east",1,0],["south",0,1],["west",-1,0]] as const) {
         if (data.properties[dir] === "true" && !map.at(x+dx,y,z+dz)) malformedStates++;

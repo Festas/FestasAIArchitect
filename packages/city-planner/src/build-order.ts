@@ -6,6 +6,7 @@ import {
   add, airState, at, collision, down, horizontal, isBed, isDoor, isTallPlant, normalizeModel, opposite, up, validateState,
   type ValidatedState,
 } from "./block-states.js";
+import { GARDEN_PLANTS, GARDEN_SOILS } from "./garden.js";
 
 type Step = BuildSequence["steps"][number];
 type Node = Omit<Step, "support"> & {
@@ -19,8 +20,7 @@ type Node = Omit<Step, "support"> & {
 const gravity = /^(sand|red_sand|gravel|suspicious_sand|suspicious_gravel|dragon_egg|(?:chipped_|damaged_)?anvil|.+_concrete_powder)$/;
 const below = /(^|_)(torch|carpet|rail|sign|banner|repeater|comparator|redstone_wire|pressure_plate|candle|flower_pot|snow)$/;
 const side = /(^|_)(ladder|wall_(?:torch|sign|banner|head|skull))$/;
-const soil = new Set(["grass_block", "dirt", "coarse_dirt", "podzol", "rooted_dirt", "moss_block", "mud", "muddy_mangrove_roots", "farmland"]
-  .map(name => `minecraft:${name}`));
+const soil = new Set([...GARDEN_SOILS].map(name => `minecraft:${name}`));
 
 function nodeFor(position: Position, state: string, block: ValidatedState): Node {
   const { name, properties } = block;
@@ -37,7 +37,7 @@ function nodeFor(position: Position, state: string, block: ValidatedState): Node
   if (isBed(name)) {
     return { ...supported([bottom]), additionalSupport: add(bottom, horizontal[facingSchema.parse(properties.facing)]) };
   }
-  if (isTallPlant(name)) {
+  if (GARDEN_PLANTS.has(kind) || isTallPlant(name)) {
     if (kind === "small_dripleaf" || kind === "tall_seagrass") {
       throw new Error(`Unsupported substrate for ${name}`);
     }

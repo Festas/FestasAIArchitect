@@ -28,6 +28,29 @@ test("real water is opt-in and rotation swaps the footprint", () => {
   assert.equal(wet.depth, 41);
 });
 
+test("rocky banks keep their planting density without rooting ferns, orchids or reeds in stone", () => {
+  const recipe = { ...fallbackGarden(1, "Ufer", "plains"), style: "landscape" as const, pond: true, width: 55, depth: 55 };
+  for (const water of [false, true]) {
+    const { blocks,phases } = generateGarden(recipe, 90, { water });
+    const plants = blocks.filter(b => /^minecraft:(fern|blue_orchid|sugar_cane)\b/.test(b.state));
+    assert.ok(plants.length >= (water ? 68 : 88), "move stranded plants instead of dropping them");
+    assert.ok(blocks.some(b => b.state === "minecraft:mossy_cobblestone"));
+    const placed = new Map<string,string>();
+    for (const { position: [x,y,z], state } of phases.flatMap(phase => phase.blocks)) {
+      placed.set(`${x},${y},${z}`,state.split("[")[0]);
+      const bed = placed.get(`${x},${y-1},${z}`);
+      if (state.startsWith("minecraft:sugar_cane")) {
+        if (bed === "minecraft:sugar_cane") continue;
+        assert.match(bed ?? "", /^minecraft:(sand|coarse_dirt)$/);
+        assert.ok([[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dz]) => placed.get(`${x+dx},${y-1},${z+dz}`) === "minecraft:water"));
+      } else if (state === "minecraft:lily_pad") assert.equal(bed,"minecraft:water");
+      else if (state === "minecraft:fern" || state === "minecraft:blue_orchid") {
+        assert.match(bed ?? "", /^minecraft:(grass_block|moss_block|podzol|coarse_dirt|rooted_dirt|mud)$/, `${state} on ${bed}`);
+      }
+    }
+  }
+});
+
 test("garden synthesis accepts strict JSON only", async () => {
   const valid = { ...fallbackGarden(3, "Rosengarten", "plains"), name: "Rosengarten" };
   const context = { settlement: "Tal", climate: "plains", identity: "", lessons: [], previous: [] };

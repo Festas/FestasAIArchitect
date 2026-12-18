@@ -185,6 +185,20 @@ test("orientation-specific supports, crop beds and both door halves precede thei
     "minecraft:iron_chain");
 });
 
+test("a flower needs soil below it even with a solid wall beside it; a new bed can lead the same packet", () => {
+  const feet = { x:0,y:65,z:0,offset:(x:number,y:number,z:number) => [x,y+65,z] };
+  const bot = {entity:{position:feet},blockAt:([x,y,z]:Position) => ({
+    name:z || y < 64 ? "stone" : y === 64 ? x === 2 ? "mossy_cobblestone" : "gravel" : "air"
+  })} as unknown as Bot;
+  const put = (x:number,y:number,state:string) => ({position:[x,y,0] as Position,state:`minecraft:${state}`});
+  const blocks = [put(1,65,"fern"),put(2,65,"blue_orchid"),put(3,65,"fern"),put(3,64,"moss_block"),
+    put(4,66,"large_fern[half=upper]"),put(4,65,"large_fern[half=lower]"),put(4,64,"dirt")];
+  const batch = nearbyBatch(bot,blocks,0,undefined,47,512);
+  assert.deepEqual(batch,[blocks[3],blocks[6],blocks[2],blocks[5],blocks[4]]);
+  const orphan = put(4,67,"large_fern[half=upper]");
+  assert.ok(!nearbyBatch(bot,[...blocks,orphan],0,undefined,47,512).includes(orphan));
+});
+
 test("renewal clears only recorded materials at their recorded positions, top down even without supports", () => {
   const feet = { x: .5, y: 65, z: .5, offset: (x: number, y: number) => [x + .5, y + 65] };
   const bot = { entity: { position: feet }, blockAt: ([x]: number[]) =>

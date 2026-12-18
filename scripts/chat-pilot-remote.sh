@@ -165,6 +165,9 @@ if (has("world_constructs")) {
   const reviews = db.prepare(`SELECT COUNT(visual) visual, COUNT(*) FILTER (WHERE version='legacy-recipe') legacy FROM world_constructs`).get();
   console.log(`architect_legacy_audited=${reviews.legacy}`);
   console.log(`architect_visual_reviews=${reviews.visual}`);
+  const gardens = db.prepare(`SELECT COUNT(*) FILTER (WHERE disposition='active') active,
+    COUNT(*) FILTER (WHERE disposition='partial') partial FROM world_constructs WHERE kind='garden'`).get();
+  console.log(`architect_gardens=active:${gardens.active} partial:${gardens.partial}`);
 }
 if (has("world_surveys")) console.log(`architect_survey_tiles=${db.prepare("SELECT COUNT(*) n FROM world_surveys").get().n}`);
 if (has("world_renewals")) console.log(`architect_renewal_retries=${db.prepare("SELECT COUNT(*) n FROM world_renewals").get().n}`);
@@ -247,6 +250,7 @@ JS
     }
     match($0, /Architect bot cell -?[0-9]+,-?[0-9]+( outside zone)?$/) { acell = substr($0, RSTART + 19, RLENGTH - 19) }
     match($0, /Architect step [a-z-]+$/) { astep[substr($0, RSTART + 15, RLENGTH - 15)]++ }
+    match($0, /Architect garden deferred \((parcel|recipe|footprint|unloaded|structure|bed)\)$/) { gardens[substr($NF,2,length($NF)-2)]++ }
     match($0, /Architect studio [a-z-]+/) { astudio[substr($0, RSTART + 17, RLENGTH - 17)]++ }
     match($0, /Architect llm (research|critique|vision|studio) failed \(([a-z-]+|http-[0-9][0-9][0-9])\)$/) { k = substr($0, RSTART + 14, RLENGTH - 14); gsub(/[ ()]+/, "_", k); sub(/_$/, "", k); allm[k]++ }
     match($0, /Architect landmark [a-z]+( [a-z]+)?( \([a-z,]+\))?/) { k = substr($0, RSTART + 19, RLENGTH - 19); gsub(/[ (),]+/, "_", k); sub(/_$/, "", k); alm[k]++ }
@@ -293,6 +297,7 @@ JS
       for (c in job_return_failure) printf "architect_job_return_%s=%d\n", c, job_return_failure[c]
       if (acell != "") printf "architect_bot_cell=%s\n", acell
       for (c in astep) printf "architect_step_%s=%d\n", c, astep[c]
+      for (c in gardens) printf "architect_garden_deferred_%s=%d\n", c, gardens[c]
       for (c in astudio) printf "architect_studio_%s=%d\n", c, astudio[c]
       for (c in allm) printf "architect_llm_%s=%d\n", c, allm[c]
       for (c in alm) printf "architect_landmark_%s=%d\n", c, alm[c]

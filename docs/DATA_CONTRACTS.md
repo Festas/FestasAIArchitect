@@ -123,6 +123,15 @@ eine Phase. `architect_meta` hält den Gesamtplan unter `<scope>landmark` und ko
 Geländephasen unter `<scope>landmarkSiteN`. Es läuft nur ein Auftrag pro Scope.
 Nach der letzten Phase prüft der Bot das ganze Werk live. Fehlende Blöcke bekommen
 höchstens einen Reparaturauftrag; bleiben Ziele fehlend oder unbestätigt, gilt das Werk als Teilbau.
+Eine spätere Nachprüfung eines Teilgartens kann unter derselben `landmark.id` einen
+`purpose=garden-replant`-Auftrag auslösen. Die Historie `<scope>landmarks` speichert
+bei neuen Einträgen `id` und `rotation`. Ältere Rezepte müssen mitsamt der Drehung
+eindeutig zur archivierten Geometrie passen. Nur freie Stellen mit passendem Boden
+erhalten Einzelpflanzen, mit `expectedMaterial` auf den gelesenen Luftblock.
+Bei unbekannten Positionen bleibt die frühere Maske erhalten. Erst ohne Restziele
+und unbekannte Positionen wechseln Archiv und neun Teilparzellen gemeinsam auf
+`active` bzw. `built`. Neue Bildaufträge tragen eine `revision`; verspätete
+Antworten für die frühere Maske derselben ID ändern die neue Prüfung nicht.
 Forge-Aufträge speichern Rezept, vermessene Profile und temporäre Stützen als `landmark.kind=forge`.
 `world_constructs` speichert komprimierte Positions- und Materialmasken, `world_surveys` vermessene
 Geländekacheln. `version=legacy-recipe` kennzeichnet importierte Einzelparzellen: Nur passende

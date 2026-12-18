@@ -116,8 +116,8 @@ function validateRemoteStatus(home) {
   db.exec(`CREATE TABLE architect_meta (key TEXT, value TEXT);
     CREATE TABLE llm_usage_ledger (utc_day TEXT, model TEXT, state TEXT, actual_tokens INTEGER,
       reserved_tokens INTEGER, actual_microusd INTEGER, reserved_microusd INTEGER);
-    CREATE TABLE world_constructs (disposition TEXT, version TEXT, visual REAL);
-    INSERT INTO world_constructs VALUES ('active','legacy-recipe',6.5), ('partial','unleashed-2',NULL);
+    CREATE TABLE world_constructs (disposition TEXT, version TEXT, visual REAL, kind TEXT);
+    INSERT INTO world_constructs VALUES ('active','legacy-recipe',6.5,'house'), ('partial','unleashed-2',NULL,'garden');
     CREATE TABLE world_surveys (i INTEGER);
     INSERT INTO world_surveys VALUES (918281);
     CREATE TABLE world_renewals (id TEXT);
@@ -155,6 +155,8 @@ bot-1 | Architect bridge isolated oak_door
 bot-1 | Architect bridge isolated oak_door FIXTURE-PAYLOAD
 bot-1 | Architect bridge confirmed 3
 bot-1 | Architect step bridge-reconciled
+bot-1 | Architect garden deferred (bed)
+bot-1 | Architect garden deferred (recipe) FIXTURE-PAYLOAD
 bot-1 | Architect bridge confirmed 20
 bot-1 | failed with private payload FIXTURE-PAYLOAD
 LOGS
@@ -179,6 +181,9 @@ esac
   assert.match(stdout, /^architect_constructs_partial=1$/m);
   assert.match(stdout, /^architect_legacy_audited=1$/m);
   assert.match(stdout, /^architect_visual_reviews=1$/m);
+  assert.match(stdout, /^architect_gardens=active:0 partial:1$/m);
+  assert.match(stdout, /^architect_garden_deferred_bed=1$/m);
+  assert.doesNotMatch(stdout, /architect_garden_deferred_recipe/);
   assert.match(stdout, /^architect_llm_vision_failed_max-tokens=1$/m);
   assert.match(stdout, /^architect_llm_vision_failed_http-403=1$/m);
   assert.match(stdout, /^architect_llm_studio_failed_http-server=1$/m);

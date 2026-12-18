@@ -143,6 +143,15 @@ Begonnene Terrassen und Nachpflanzungen bleiben gespeichert.
 - **Teilantwort:** `architect_step_bridge-reconciled` zählt frisch abgeglichene
   Mischpakete. `architect_bridge_confirmed_blocks` zählt darin nur erfüllte Ziele,
   nicht pauschal die Paketgröße. Unerledigte Ziele bleiben im laufenden Bauauftrag.
+- **Uferpflanzen:** `architect_gardens=active:… partial:…` zählt archivierte Großgärten,
+  nicht einzelne Zellen. `architect_step_garden-replant-queued` bedeutet, dass Rezept,
+  Drehung, Ist-Maske und alle neun Parzellen zusammenpassen. Erst
+  `architect_step_garden-replanted` bestätigt den gesamten Garten.
+  `garden-replant-partial` oder `garden-replant-stale` bedeutet, dass die Gesamtprüfung
+  unvollständig war bzw. die Parzelle nicht mehr passt. Nicht per Datenbank freigeben.
+  `architect_garden_deferred_*` unterscheidet unklare Zuordnung (`parcel`, `recipe`),
+  Gelände außerhalb der Zone (`footprint`), fehlende Sicht (`unloaded`), weitere
+  Bauschäden (`structure`) und ungeeignete oder belegte Pflanzstellen (`bed`).
 - **Antwortverlust:** `bridgePending` bleibt bis zur Rücklesung erhalten. Nach maximal
   60 s über der Deadline prüft der Loop die restliche Baustelle weiter. Erst die
   Abschlussprüfung entscheidet zwischen `built` und `partial`. Standortdetails v3
