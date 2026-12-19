@@ -272,6 +272,7 @@ JS
     match($0, /Architect atlas rejected \([A-Z_]+\)$/) { atlas_rejected[substr($NF, 2, length($NF) - 2)]++ }
     /Architect atlas unavailable$/ { atlas_unavailable++ }
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
+    /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
     match($0, /Architect gigabuild site quick wet [0-9]+ steep [0-9]+ samples [0-9]+$/) { gquick = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gquick) }
     match($0, /Architect gigabuild site score [0-9]+ wet [0-9]+ samples [0-9]+$/) { gscore = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gscore) }
     match($0, /Architect gigabuild package (complete|partial) [0-9]+\/[0-9]+$/) { k = substr($0, RSTART + 28); split(k, parts, " "); gpkg[parts[1]]++ }
@@ -305,6 +306,7 @@ JS
       for (c in denied) printf "architect_bridge_denied_%s=%d\n", c, denied[c]
       if (relocation_denied) printf "architect_bridge_relocation_denied=%d\n", relocation_denied
       for (c in grej) printf "architect_giga_rejected_%s=%d\n", c, grej[c]
+      for (c in gab) printf "architect_giga_abandoned_%s=%d\n", c, gab[c]
       for (c in gpkg) printf "architect_giga_package_%s=%d\n", c, gpkg[c]
       if (gquick) printf "architect_giga_site_quick=%s\n", gquick
       if (gscore) printf "architect_giga_site_score=%s\n", gscore

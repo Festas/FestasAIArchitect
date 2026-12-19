@@ -206,9 +206,12 @@ export class GigaBuilder {
 
   private abandon(host: GigaHost, meta: GigaMeta, reason: string) {
     const now = host.now();
+    // A fruitless search for a site is retried sooner than a project that broke down while building.
+    const wait = meta.stage === "scout" && !meta.leg ? Math.min(this.cfg.cooldownMs / 3, 20 * 60_000) : Math.max(this.cfg.cooldownMs / 3, 30 * 60_000);
     meta.stage = "done";
     this.saveMeta(meta, now, "abandoned");
-    this.db.setArchitectMeta(this.scope + NEXT, String(now + Math.max(this.cfg.cooldownMs / 3, 30 * 60_000)));
+    this.db.setArchitectMeta(this.scope + NEXT, String(now + wait));
+    console.info(`Architect gigabuild abandoned (${wait < 30 * 60_000 ? "no-site" : "failed"})`);
     host.note(`Projekt „${meta.name}“ aufgegeben: ${reason}`);
     return "giga-abandoned";
   }
@@ -228,7 +231,10 @@ export class GigaBuilder {
 
   private candidate(meta: GigaMeta): V2 | undefined {
     const others: V2[] = [meta.home, ...meta.scout.rejected];
-    for (const project of this.projects()) if (project.meta && project.id !== meta.id) others.push(project.meta.center);
+    for (const project of this.projects()) {
+      if (!project.meta || project.id === meta.id) continue;
+      others.push(project.meta.center, ...project.meta.scout.rejected);
+    }
     const rng = (n: number) => { const x = Math.sin((meta.seed + meta.scout.tries * 131 + n * 17.17) * 12.9898) * 43758.5453; return x - Math.floor(x); };
     let best: { p: V2; clearance: number } | undefined;
     for (let n = 0; n < 48; n++) {
