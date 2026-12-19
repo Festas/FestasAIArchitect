@@ -174,6 +174,15 @@ Ist ein Projekt fertig, entsteht ein Weg zurück zum Ausgangspunkt: ein A\*-Pfad
 Wasser darf höchstens `maxSpan` Blöcke lang sein (die Brückenplatte bleibt eben). Der Weg wird in Etappen gebaut; seine
 Oberfläche folgt dem Baukasten. Er erscheint als Linie in der BlueMap („Fernweg“).
 
+**Umweg.** Eine Etappe zielt zuerst in fünf Richtungen (0°, ±20°, ±40° neben der Linie nach Hause, 150 Blöcke weit). Findet
+sich dort keine Route – ein See oder eine Bucht ist breiter als `maxSpan`, oder ein Steilhang versperrt den Weg –, gibt der
+Bot den Fernweg nicht sofort auf. Mit der Weltkarte des Servers liest er ein zweites, größeres Fenster und prüft weitere
+Endpunkte: bis ±80° zur Seite und kürzer (65 % und 40 % der Reichweite). Gewählt wird der **trockene** Endpunkt, der der
+Heimat am nächsten liegt und von dem aus es mindestens `LEG_PROGRESS` (10) Blöcke näher an die Heimat geht (`legFallbackEnds`).
+Damit dreht eine Straße nie um, und keine Etappe endet auf einem Steg im offenen Wasser. Erst wenn auch das scheitert, wird
+der Fernweg mit `leg-route` aufgegeben. Beim Laufen ohne Weltkarte bleibt es bei den fünf Richtungen. Ob eine Etappe gerade
+oder mit Umweg geplant wurde, zeigt der Zähler `architect_giga_leg_route_{direct,around}`.
+
 ### 5. Lernen (`GigaLessons`)
 
 Nach jedem Projekt schreibt der Bot eine Lektion: Archetyp/Baukasten, Note, Zahl der Runden, offene Mängel, unvollständige
@@ -238,7 +247,8 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-stamped`, `giga-mended`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
 | `architect_giga_stamp_failed_<code>` | Anfragen `build.stamp`, die der Server mit diesem Fehlercode beantwortet hat (`TPS`, `LIMIT`, `PAUSED`, `PLAYER_PRESENT`, `UNLOADED`, `TIMEOUT` …) |
 | `architect_giga_stamp_denied_<wort>` | warum der Server eine Kachel mit `DENIED` abgewiesen hat: `allowlist` (ein Block fehlt in der Zulassungsliste, der häufigste Fall), `invalid-state`, `unplaceable`, `interactive`, `duplicate`, `schema`, `data`, `no-actor`, `other` |
-| `architect_giga_abandon_<grund>` | warum ein Projekt oder eine Etappe aufgegeben wurde: `clash` (Platz überschneidet Bestehendes), `errors` (acht Fehlschläge), `search` (die Kartensuche fand nichts), `tour` (Rundgang ohne Treffer), `leg-start` (Startpunkt des Fernwegs nicht erreichbar), `leg-route` (kein gangbarer Weg durch das Gelände) |
+| `architect_giga_abandon_<grund>` | warum ein Projekt oder eine Etappe aufgegeben wurde: `clash` (Platz überschneidet Bestehendes), `errors` (acht Fehlschläge), `search` (die Kartensuche fand nichts), `tour` (Rundgang ohne Treffer), `leg-start` (Startpunkt des Fernwegs nicht erreichbar), `leg-route` (kein gangbarer Weg durch das Gelände, auch nicht mit Umweg) |
+| `architect_giga_leg_route_{direct,around}` | wie eine Fernweg-Etappe geplant wurde: `direct` in den fünf geraden Richtungen, `around` mit Umweg (seitlich oder kürzer, trockener Endpunkt, mindestens 10 Blöcke näher an der Heimat) |
 | `architect_giga_unavailable_{survey,stamping}_<code>` | `world.*`-Abfragen bzw. Stempel, die der Server gar nicht annahm (älteres Plugin, Neustart, Limit); der Bot weicht dann 15 Minuten auf Laufen und Einzelblöcke aus |
 | `architect_giga_step_failed_<stufe>` | Fehlschläge je Abschnitt (`scout`, `concept`, `revise`, `verify`, `fit`, `build`); nach acht Fehlschlägen wird das Projekt aufgegeben |
 | `architect_giga_rejected_{wet,steep,unseen,unreachable,unsuitable}` | warum Plätze verworfen wurden; `architect_giga_site_quick`/`_score` zeigen die zuletzt gemessenen Prozentwerte (`_early` = Zwischenurteil mit Steilheit, Wasser und bekanntem Anteil) |
@@ -287,12 +297,17 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
 * **Ein echter Fehler, der erst live sichtbar war:** 6 Anfragen kamen mit `DENIED` zurück (`architect_giga_stamp_failed_DENIED=6`),
   die Kacheln blieben leer. Ursache war der Blockname `chain` (siehe „3. Bauen“). Behoben durch die Namen des Servers im
   Stempel, den Test über alle Paletten und die Nachbesserung, die die sechs Kacheln nachträglich setzt.
+* **Die Nachbesserung live:** Nach dem Einspielen öffnete der Bot das fertige Projekt einmal wieder und setzte die sechs
+  leeren Kacheln neu (`architect_step_giga-mended=1`, `giga-stamped=2`). Das Projekt stand danach bei `partial:0 todo:0`
+  mit `mended:1`, 200 906 gesetzten Blöcken und 46 vom Server verweigerten; seit dem Einspielen kam kein `DENIED` mehr.
+  Dabei startete weder ein neuer Fernweg noch eine neue Pause, und der Chat blieb still.
 * **Freikontingent:** Ein Tageslimit-429 vom frühen Morgen sperrte den Schlüssel 24 Stunden lang, obwohl das Kontingent um
   08:00 UTC (Mitternacht Pacific) neu beginnt. Seit der Korrektur sperrt ein Tageslimit nur bis zur nächsten Erneuerung.
   Live bestätigt: unmittelbar nach dem Einspielen `paused:0`, und die Aufrufe stiegen sofort wieder.
-* **Noch nicht live gesehen:** das Ergebnis der Nachbesserung, ein vollständig durchgelaufener Fernweg bis zur Heimat,
-  ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap (die Karte ist von der Build-Umgebung aus nicht
-  erreichbar; belegt ist nur die Veröffentlichung über `architect_step_atlas-published`).
+* **Noch nicht live gesehen:** ein vollständig durchgelaufener Fernweg bis zur Heimat, ein Umweg einer Etappe
+  (`architect_giga_leg_route_around`), ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap (die Karte ist von
+  der Build-Umgebung aus nicht erreichbar; belegt ist nur die Veröffentlichung über `architect_step_atlas-published`). Warum
+  die eine Etappe aufgegeben wurde, ist unbekannt: sie liegt vor den Zählern `architect_giga_abandon_*`.
 
 ## Tests
 
@@ -306,7 +321,9 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
 * `packages/bot-client/src/giga-seek.test.ts`: die vier Runden der Standortsuche auf einer synthetischen Welt (Ozean,
   Gebirge, Wüste, Grünland, Heimatsiedlung), Verwerfen und Nachrücken, Chunky-Pfad, Regionsspeicher samt Gültigkeit,
   ein ganzes Projekt auf dem Stamp-Pfad samt Fernwegen, Verhalten bei `TPS`, `DENIED` und `INTERNAL`, Grund einer
-  Abweisung in Log und Chronik, Nachbesserung (einmal, leise, mit Fernweg am Projekt, ohne Wiederholung).
+  Abweisung in Log und Chronik, Nachbesserung (einmal, leise, mit Fernweg am Projekt, ohne Wiederholung), der Umweg einer
+  Fernweg-Etappe um einen zu breiten See (trockener Endpunkt, Weg bleibt am Ufer), das Aufgeben ohne Ausweg und die Auswahl
+  der Ausweichpunkte (seitlich oder kürzer, nie die geraden wiederholt, immer näher an der Heimat).
 * `packages/bot-client/src/giga-stamp.test.ts`, `giga-survey.test.ts`: Stamp-Anfragen (Kompilierung gegen die
   Höhenkarte, Teilung, Ordnung, Blocknamen des Servers samt Prüfung jeder Palette echter Pläne gegen die statischen Regeln
   der Bridge, Grundwort einer Abweisung) und der Anschluss an `world.*` (Fensterung innerhalb der Grenzen, Höhenkarte,
@@ -327,9 +344,9 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
 * **Die Standortwahl ist regelbasiert.** Die Karte liefert Höhe, Wasser, Rauheit, Bäume, Bebauung und Biom je 32 × 32
   Blöcke; Aussicht, Gestein unter der Oberfläche und Höhlen sieht erst die Feinvermessung (Säulen). Eine
   Bildbewertung der Weltkarte gibt es nicht.
-* **Live nur teilweise belegt** (siehe „Live-Nachweis“): Platzsuche über die Weltkarte, Planung, Stempelbau und ein ganzes
-  Projekt liefen auf dem echten Server; die Nachbesserung, ein bis zur Heimat durchgebauter Fernweg und das Vorladen mit
-  Chunky wurden live noch nicht gesehen.
+* **Live nur teilweise belegt** (siehe „Live-Nachweis“): Platzsuche über die Weltkarte, Planung, Stempelbau, ein ganzes
+  Projekt und die Nachbesserung liefen auf dem echten Server; ein bis zur Heimat durchgebauter Fernweg, ein Umweg und das
+  Vorladen mit Chunky wurden live noch nicht gesehen.
 * `mining_town` (Bergbaustadt) ist als Archetyp **nicht** umgesetzt; `ruined_realm` hat teils große Mauerlücken, die
   Pilgerstadt des Tempelkomplexes ist dünn besiedelt.
 * Dächer in ungewöhnlichen Winkeln (z. B. 37°, 133°) sehen unruhiger aus als in 0°/45°/90°; Höfe können Nachbargrundstücke

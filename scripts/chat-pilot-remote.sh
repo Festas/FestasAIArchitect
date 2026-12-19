@@ -207,7 +207,7 @@ if (has("giga_projects")) {
     const kit = /^[a-z_]{1,32}$/.test(m.kit ?? "") ? m.kit : "none";
     const stage = /^[a-z]{1,12}$/.test(m.stage ?? "") ? m.stage : "unknown";
     const macro = m.macro && /^[a-z]{1,12}$/.test(m.macro.phase ?? "") ? ` macro:${m.macro.phase}/${Number(m.macro.round) || 0} field:${Array.isArray(m.macro.field) ? m.macro.field.length : 0} regions:${Number(m.macro.loaded) || 0}/${Number(m.macro.wanted) || 0} pregens:${Number(m.macro.pregens) || 0} restarts:${Number(m.macro.restarts) || 0}` : "";
-    console.log(`architect_giga=${status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} kit:${kit} radius:${Number(m.radius) || 0} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0} refused:${Number(m.stats?.refused) || 0}${m.mended ? " mended:1" : ""}${macro}`);
+    console.log(`architect_giga=${status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} kit:${kit} radius:${Math.round(Number(m.radius)) || 0} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0} refused:${Number(m.stats?.refused) || 0}${m.mended ? " mended:1" : ""}${macro}`);
   }
 }
 if (has("design_reviews")) {
@@ -281,6 +281,7 @@ JS
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandon reason \((clash|errors|search|tour|leg-start|leg-route)\)$/ { gabwhy[substr($NF, 2, length($NF) - 2)]++ }
+    /Architect gigabuild leg route \((direct|around)\)$/ { glegroute[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild stamp denied \((allowlist|schema|invalid-state|unplaceable|interactive|duplicate|no-actor|data|other)\)$/ { gdenied[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild stamp failed \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)$/ { gstampfail[substr($NF, 2, length($NF) - 2)]++ }
     match($0, /Architect gigabuild (survey|stamping) unavailable \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)/) {
@@ -327,6 +328,7 @@ JS
       for (c in grej) printf "architect_giga_rejected_%s=%d\n", c, grej[c]
       for (c in gab) printf "architect_giga_abandoned_%s=%d\n", c, gab[c]
       for (c in gabwhy) printf "architect_giga_abandon_%s=%d\n", c, gabwhy[c]
+      for (c in glegroute) printf "architect_giga_leg_route_%s=%d\n", c, glegroute[c]
       for (c in gstampfail) printf "architect_giga_stamp_failed_%s=%d\n", c, gstampfail[c]
       for (c in gdenied) printf "architect_giga_stamp_denied_%s=%d\n", c, gdenied[c]
       for (c in gdown) printf "architect_giga_unavailable_%s=%d\n", c, gdown[c]

@@ -73,6 +73,28 @@ export const packPlan = (plan: MasterPlan) => pack(JSON.stringify(plan));
 export const unpackPlan = (text: string) => MasterPlanSchema.parse(JSON.parse(unpack(text)));
 
 const planarDistance = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!);
+/** Bearings (radians off the straight line to the goal) a road stretch tries first, and the further ones it falls back on. */
+const LEG_FAN = [0, 0.35, -0.35, 0.7, -0.7] as const;
+const LEG_SIDE_FAN = [1.05, -1.05, 1.4, -1.4] as const;
+/** A stretch that needs the fallback must end at least this many blocks closer to the goal than it starts. */
+export const LEG_PROGRESS = 10;
+
+/** Points `reach` blocks from `from`, each `turn` radians off the straight line to `to`. */
+export function legEnds(from: V2, to: V2, turns: readonly number[], reaches: readonly number[]): V2[] {
+  const bearing = Math.atan2(to[1] - from[1], to[0] - from[0]);
+  return reaches.flatMap(reach => turns.map(turn => [Math.round(from[0] + Math.cos(bearing + turn) * reach), Math.round(from[1] + Math.sin(bearing + turn) * reach)] as V2));
+}
+
+/**
+ * Where a road stretch may end when none of the direct bearings can be routed: further to the sides, or nearer than
+ * the full reach. Only points that bring the road at least LEG_PROGRESS closer to `to` count, so a road never turns
+ * back on itself; the point nearest to `to` comes first. The direct bearings at full reach are not repeated.
+ */
+export function legFallbackEnds(from: V2, to: V2, reach: number): V2[] {
+  const togo = planarDistance(from, to);
+  const all = [...legEnds(from, to, LEG_SIDE_FAN, [reach]), ...legEnds(from, to, [...LEG_FAN, ...LEG_SIDE_FAN], [reach * 0.65, reach * 0.4])];
+  return all.map(end => ({ end, left: planarDistance(end, to) })).filter(c => c.left <= togo - LEG_PROGRESS).sort((a, b) => a.left - b.left).map(c => c.end);
+}
 const LESSONS = "gigaLessons";
 const NEXT = "gigaNext";
 
@@ -977,34 +999,54 @@ export class GigaBuilder {
     }
     // Scan the corridor ahead, then route to the farthest point the surveyed ground allows.
     const reach = Math.min(remote ? 150 : 105, remaining);
-    const bearing = Math.atan2(leg.to[1] - meta.center[1], leg.to[0] - meta.center[0]);
     const margin = 46;
-    const ends: V2[] = [];
-    for (const turn of [0, 0.35, -0.35, 0.7, -0.7]) {
-      const a = bearing + turn;
-      ends.push([Math.round(meta.center[0] + Math.cos(a) * reach), Math.round(meta.center[1] + Math.sin(a) * reach)]);
-    }
-    const minX = Math.floor(Math.min(meta.center[0], ...ends.map(e => e[0])) - margin), maxX = Math.ceil(Math.max(meta.center[0], ...ends.map(e => e[0])) + margin);
-    const minZ = Math.floor(Math.min(meta.center[1], ...ends.map(e => e[1])) - margin), maxZ = Math.ceil(Math.max(meta.center[1], ...ends.map(e => e[1])) + margin);
-    const hf = new Heightfield(minX, minZ, maxX - minX + 1, maxZ - minZ + 1);
-    if (remote) {
-      try { await host.survey!.columns(hf, { minX, minZ, maxX, maxZ }, 1); } catch (error) {
-        this.surveyDownUntil = now + 15 * 60_000;
-        console.warn(`Architect gigabuild survey unavailable (${codeOf(error)}): ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
-        return "giga-leg-survey-failed";
+    const from: V2 = [Math.round(meta.center[0]), Math.round(meta.center[1])];
+    /** The surveyed ground around the start and the given ends, or the step outcome when it could not be read. */
+    const surveyed = async (ends: V2[]): Promise<Heightfield | string> => {
+      const minX = Math.floor(Math.min(meta.center[0], ...ends.map(e => e[0])) - margin), maxX = Math.ceil(Math.max(meta.center[0], ...ends.map(e => e[0])) + margin);
+      const minZ = Math.floor(Math.min(meta.center[1], ...ends.map(e => e[1])) - margin), maxZ = Math.ceil(Math.max(meta.center[1], ...ends.map(e => e[1])) + margin);
+      const hf = new Heightfield(minX, minZ, maxX - minX + 1, maxZ - minZ + 1);
+      if (remote) {
+        try { await host.survey!.columns(hf, { minX, minZ, maxX, maxZ }, 1); } catch (error) {
+          this.surveyDownUntil = now + 15 * 60_000;
+          console.warn(`Architect gigabuild survey unavailable (${codeOf(error)}): ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+          return "giga-leg-survey-failed";
+        }
+      } else {
+        const scanned = await scanArea(botReader(bot), hf, { minX, minZ, maxX, maxZ }, { hint: Math.round(p.y), alive: () => host.alive() });
+        if (scanned.aborted) return "paused";
       }
-    } else {
-      const scanned = await scanArea(botReader(bot), hf, { minX, minZ, maxX, maxZ }, { hint: Math.round(p.y), alive: () => host.alive() });
-      if (scanned.aborted) return "paused";
+      hf.fillUnknown();
+      return hf;
+    };
+    const routeTo = (hf: Heightfield, ends: V2[], dryOnly: boolean) => {
+      for (const candidate of ends) {
+        if (dryOnly && hf.wetAt(candidate[0], candidate[1])) continue;
+        const found = findRoute(hf, from, candidate, { margin: 30 });
+        if (found && found.length >= 2) return { route: found, end: candidate };
+      }
+      return undefined;
+    };
+    const direct = legEnds(from, leg.to, LEG_FAN, [reach]);
+    let hf = await surveyed(direct);
+    if (typeof hf === "string") return hf;
+    let way = routeTo(hf, direct, false), around = false;
+    if (!way && remote) {
+      // Water, a cliff or a bay across the way: look to the sides and nearer, and take what gets closest to home.
+      // The detour ends on dry ground, so no stretch stops on a pier in the open water.
+      const fallback = legFallbackEnds(from, leg.to, reach);
+      if (fallback.length) {
+        const sideways = await surveyed(fallback);
+        if (typeof sideways === "string") return sideways;
+        hf = sideways;
+        way = routeTo(hf, fallback, true);
+        around = way !== undefined;
+      }
     }
-    hf.fillUnknown();
+    if (!way) return this.abandon(host, meta, "Kein gangbarer Weg durch dieses Gelände.", "leg-route");
+    const { route, end } = way;
+    console.info(`Architect gigabuild leg route (${around ? "around" : "direct"})`);
     meta.y = Math.round(hf.groundAt(meta.center[0], meta.center[1]));
-    let route: V2[] | undefined, end: V2 | undefined;
-    for (const candidate of ends) {
-      route = findRoute(hf, [Math.round(meta.center[0]), Math.round(meta.center[1])], candidate, { margin: 30 });
-      if (route && route.length >= 2) { end = candidate; break; }
-    }
-    if (!route || !end) return this.abandon(host, meta, "Kein gangbarer Weg durch dieses Gelände.", "leg-route");
     const path = route.map(([x, z]) => [Math.round(x), Math.round(z)] as V2);
     const plan = legPlan(meta, path, leg.kit);
     const fitted = fitPlan(plan, hf);
