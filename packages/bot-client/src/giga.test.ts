@@ -4,7 +4,7 @@ import { validateState } from "@festas/city-planner";
 import { ARCHETYPE_IDS, fitPlan, generatePlan, Heightfield, PlanRaster, type MasterPlan } from "@festas/masterplan";
 import { BotDatabase } from "./database.js";
 import { findRoute, simplify } from "./giga/route.js";
-import { findStance, sameState, scanArea, scanColumn, type WorldReader } from "./giga/read.js";
+import { findStance, sameState, scanArea, scanColumn, stanceVerdict, type WorldReader } from "./giga/read.js";
 import { buildPackage, makeTiles, pickTile, setTile, splitRect, tally, tileRect, writable } from "./giga/packages.js";
 import { emptyMeta, parseMeta, TILE } from "./giga/types.js";
 import { conceive, parseConcepts, parseReflection, ruleConcepts, type AtelierLLM } from "./giga/atelier.js";
@@ -72,6 +72,8 @@ test("a bot may stand in grass or under treetops but not in a trunk or a berry b
     { position: [6, ground + 1, 5], state: "minecraft:tall_grass" }, { position: [6, ground + 2, 5], state: "minecraft:tall_grass" },
     { position: [7, ground + 1, 5], state: "minecraft:oak_log" },
     { position: [8, ground + 1, 5], state: "minecraft:sweet_berry_bush" },
+    { position: [10, ground + 1, 5], state: "minecraft:snow[layers=1]" },
+    { position: [11, ground + 1, 5], state: "minecraft:snow[layers=3]" },
     ...[4, 5].map(y => ({ position: [9, ground + y, 5], state: "minecraft:oak_leaves" }))
   ]);
   assert.deepEqual(findStance(world, 5, 5, ground), [5, ground + 1, 5], "short grass at the feet");
@@ -79,6 +81,9 @@ test("a bot may stand in grass or under treetops but not in a trunk or a berry b
   assert.equal(findStance(world, 7, 5, ground), undefined, "a trunk blocks the feet");
   assert.equal(findStance(world, 8, 5, ground), undefined, "berry bushes hurt");
   assert.deepEqual(findStance(world, 9, 5, ground), [9, ground + 1, 5], "leaves overhead are no obstacle");
+  assert.deepEqual(findStance(world, 10, 5, ground), [10, ground + 1, 5], "one layer of snow has no collision");
+  assert.equal(findStance(world, 11, 5, ground), undefined, "three layers of snow do");
+  assert.equal(stanceVerdict(world, 7, 5, ground), "feet_oak_log");
 });
 
 test("routes cross a river at its narrowest bridgeable span and never over very wide water", () => {

@@ -41,7 +41,7 @@ import {
 } from "./landmark.js";
 import { GigaBuilder, type GigaHost } from "./giga/orchestrator.js";
 import type { AtelierLLM } from "./giga/atelier.js";
-import { botReader, findStance } from "./giga/read.js";
+import { botReader, stanceVerdict } from "./giga/read.js";
 
 /** Cells that carry streets, plazas, parks or a running demolition rather than a building. */
 const INFRASTRUCTURE = new Set(["landmark", "street", "plaza", "park", "bridge", "demolition", "skipped"]);
@@ -2399,6 +2399,7 @@ export class SettlementLoop {
     if (distance > 40) {
       // Far stances may sit in chunks the server no longer keeps loaded: offer a ladder of shorter hops as alternatives.
       let previous = -1, columns = 0, unloaded = 0;
+      const why: Record<string, number> = {};
       for (const wanted of [110, 84, 60, 38]) {
         const reach = Math.min(wanted, distance - 6);
         if (reach < 20) break;
@@ -2408,8 +2409,9 @@ export class SettlementLoop {
           const sx = Math.round(px + ux * reach - uz * lateral), sz = Math.round(pz + uz * reach + ux * lateral);
           columns++;
           if (reader.name(sx, py + 3, sz) === undefined) { unloaded++; continue; }
-          const found = findStance(reader, sx, sz, py);
-          if (found) { stances.push(found); break; }
+          const verdict = stanceVerdict(reader, sx, sz, py);
+          if (typeof verdict !== "string") { stances.push(verdict); break; }
+          why[verdict] = (why[verdict] ?? 0) + 1;
         }
       }
       hop = stances.length ? "cooling" : unloaded === columns ? "none-unloaded" : "none-blocked";
@@ -2421,6 +2423,10 @@ export class SettlementLoop {
         hop = "refused";
       }
       console.info(`Architect gigabuild hop ${hop}`);
+      if (hop === "none-blocked") {
+        const top = Object.entries(why).filter(([name]) => name !== "unloaded").sort((a, b) => b[1] - a[1])[0];
+        if (top) console.info(`Architect gigabuild stance blocked ${top[0]}`);
+      }
     }
     // Walking is short work: head for the nearest validated stance, not for the far end of the ladder.
     const stance = stances.at(-1);
