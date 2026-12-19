@@ -64,6 +64,23 @@ test("stances are dry, two-high and standing on natural ground", () => {
   assert.ok(!sameState(undefined, "minecraft:stone"));
 });
 
+test("a bot may stand in grass or under treetops but not in a trunk or a berry bush", () => {
+  const world = new FakeWorld(terrain("flat", 160));
+  const ground = world.hf.groundAt(5, 5);
+  world.apply([
+    { position: [5, ground + 1, 5], state: "minecraft:short_grass" },
+    { position: [6, ground + 1, 5], state: "minecraft:tall_grass" }, { position: [6, ground + 2, 5], state: "minecraft:tall_grass" },
+    { position: [7, ground + 1, 5], state: "minecraft:oak_log" },
+    { position: [8, ground + 1, 5], state: "minecraft:sweet_berry_bush" },
+    ...[4, 5].map(y => ({ position: [9, ground + y, 5], state: "minecraft:oak_leaves" }))
+  ]);
+  assert.deepEqual(findStance(world, 5, 5, ground), [5, ground + 1, 5], "short grass at the feet");
+  assert.deepEqual(findStance(world, 6, 5, ground), [6, ground + 1, 5], "two-high grass");
+  assert.equal(findStance(world, 7, 5, ground), undefined, "a trunk blocks the feet");
+  assert.equal(findStance(world, 8, 5, ground), undefined, "berry bushes hurt");
+  assert.deepEqual(findStance(world, 9, 5, ground), [9, ground + 1, 5], "leaves overhead are no obstacle");
+});
+
 test("routes cross a river at its narrowest bridgeable span and never over very wide water", () => {
   const hf = terrain("river", 300, 3);
   const route = findRoute(hf, [-130, -120], [130, 120], { maxSpan: 36 });

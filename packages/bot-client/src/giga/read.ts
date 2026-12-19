@@ -106,12 +106,19 @@ export async function scanArea(r: WorldReader, hf: Heightfield, area: { minX: nu
   return { measured, missing, aborted: false };
 }
 
-/** A safe two-high standing spot on dry, solid, natural ground near (x, z), as feet position. */
+/** Ground cover with no collision box: a bot may stand in it and the server's stance check accepts it. */
+const SOFT = /^(short_grass|tall_grass|fern|large_fern|dead_bush|dandelion|poppy|blue_orchid|allium|azure_bluet|red_tulip|orange_tulip|white_tulip|pink_tulip|oxeye_daisy|cornflower|lily_of_the_valley|sunflower|lilac|rose_bush|peony|short_dry_grass|tall_dry_grass|wildflowers|leaf_litter|pink_petals|moss_carpet)$/;
+const clear = (r: WorldReader, x: number, y: number, z: number) => air(r, x, y, z) || SOFT.test(r.name(x, y, z) ?? "");
+
+/**
+ * A safe two-high standing spot on dry, solid, natural ground near (x, z), as feet position. Grass, flowers and ferns
+ * at feet or head height are fine (they have no collision box), and so are treetops far above.
+ */
 export function findStance(r: WorldReader, x: number, z: number, hint: number): Position | undefined {
   const c = scanColumn(r, x, z, hint);
-  if (c === "unloaded" || c.water !== undefined || c.canopy > 0) return undefined;
+  if (c === "unloaded" || c.water !== undefined) return undefined;
   const feet = c.ground + 1;
-  if (!air(r, x, feet, z) || !air(r, x, feet + 1, z)) return undefined;
+  if (!clear(r, x, feet, z) || !clear(r, x, feet + 1, z)) return undefined;
   const ground = r.name(x, c.ground, z) ?? "";
   if (/(leaves|log|cactus|lava|magma|fire|campfire|berry|powder_snow|pointed_dripstone|ice$)/.test(ground)) return undefined;
   return [x, feet, z];

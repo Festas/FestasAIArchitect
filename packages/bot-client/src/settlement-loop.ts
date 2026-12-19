@@ -2402,7 +2402,7 @@ export class SettlementLoop {
         if (reach < 20) break;
         if (reach === previous) continue;
         previous = reach;
-        for (const lateral of [0, 14, -14, 30, -30]) {
+        for (const lateral of [0, 6, -6, 14, -14, 30, -30]) {
           const found = findStance(reader, Math.round(px + ux * reach - uz * lateral), Math.round(pz + uz * reach + ux * lateral), py);
           if (found) { stances.push(found); break; }
         }
