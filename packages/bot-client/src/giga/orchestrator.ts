@@ -84,6 +84,12 @@ const WORDS: Record<string, string> = {
 };
 const words = (codes: string[]) => codes.map(c => WORDS[c] ?? c).join(", ");
 
+/** The bridge's refusal code of a failed world.* request, in the fixed form the status counters read. */
+const codeOf = (error: unknown) => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[A-Z_]{3,16}$/.test(code) ? code : "INTERNAL";
+};
+
 export class GigaBuilder {
   private readonly loaded = new Map<string, Loaded>();
   private readonly seeker: SiteSeeker;
@@ -387,7 +393,7 @@ export class GigaBuilder {
       // Nothing was learned yet: the bridge does not know this kind of request (an older plugin) or is restarting.
       meta.macro = undefined;
       this.surveyDownUntil = now + 15 * 60_000;
-      console.warn(`Architect gigabuild survey unavailable: ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+      console.warn(`Architect gigabuild survey unavailable (${codeOf(error)}): ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
       return undefined;
     }
     if (result.kind === "none") return this.abandon(host, meta, result.reason);
@@ -807,7 +813,7 @@ export class GigaBuilder {
       // Twice in a row means the bridge does not know the request (an older plugin): build by hand until it is updated.
       if (++this.stampErrors >= 2) {
         this.stampDownUntil = now + 15 * 60_000; this.stampErrors = 0;
-        console.warn(`Architect gigabuild stamping unavailable: ${(outcome.detail ?? "").slice(0, 120)}`);
+        console.warn(`Architect gigabuild stamping unavailable (INTERNAL): ${(outcome.detail ?? "").slice(0, 120)}`);
         host.note("Der Server nimmt keine Stempel an; ich baue vorerst Abschnitt für Abschnitt von Hand weiter.");
         meta.current = undefined;
         return "giga-stamp-unsupported";
@@ -936,7 +942,7 @@ export class GigaBuilder {
     if (remote) {
       try { await host.survey!.columns(hf, { minX, minZ, maxX, maxZ }, 1); } catch (error) {
         this.surveyDownUntil = now + 15 * 60_000;
-        console.warn(`Architect gigabuild survey unavailable: ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+        console.warn(`Architect gigabuild survey unavailable (${codeOf(error)}): ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
         return "giga-leg-survey-failed";
       }
     } else {

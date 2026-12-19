@@ -278,6 +278,10 @@ JS
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild stamp failed \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)$/ { gstampfail[substr($NF, 2, length($NF) - 2)]++ }
+    match($0, /Architect gigabuild (survey|stamping) unavailable \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)/) {
+      k = substr($0, RSTART + 20, RLENGTH - 20); sub(/ unavailable \(/, "_", k); sub(/\)$/, "", k); gdown[k]++
+    }
+    match($0, /Architect gigabuild step failed \([a-z]+\)/) { gstepfail[substr($0, RSTART + 33, RLENGTH - 34)]++ }
     /Architect gigabuild walk (unreachable|failed)$/ { gwalk[$NF]++ }
     /Architect gigabuild hop (none-unloaded|none-blocked|cooling|detour|refused)$/ { ghop[$NF]++ }
     /Architect gigabuild stance blocked [a-z_]+$/ && length($NF) <= 40 { gstance[$NF]++ }
@@ -318,6 +322,8 @@ JS
       for (c in grej) printf "architect_giga_rejected_%s=%d\n", c, grej[c]
       for (c in gab) printf "architect_giga_abandoned_%s=%d\n", c, gab[c]
       for (c in gstampfail) printf "architect_giga_stamp_failed_%s=%d\n", c, gstampfail[c]
+      for (c in gdown) printf "architect_giga_unavailable_%s=%d\n", c, gdown[c]
+      for (c in gstepfail) printf "architect_giga_step_failed_%s=%d\n", c, gstepfail[c]
       for (c in gwalk) printf "architect_giga_walk_%s=%d\n", c, gwalk[c]
       for (c in ghop) printf "architect_giga_hop_%s=%d\n", c, ghop[c]
       for (c in gstance) printf "architect_giga_stance_blocked_%s=%d\n", c, gstance[c]
