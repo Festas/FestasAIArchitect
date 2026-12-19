@@ -75,6 +75,16 @@ final class LiveProtection {
         return false;
     }
 
+    /** A player-owned storage, bed or sign: bulk builds keep one block of distance. The bot's own depot chest is exempt. */
+    static boolean marker(org.bukkit.block.BlockState state) {
+        String name = state.getType().name();
+        if (name.equals("CHEST") && state instanceof org.bukkit.block.Chest chest &&
+                BOT.toString().equals(chest.getPersistentDataContainer().get(DEPOT,
+                        org.bukkit.persistence.PersistentDataType.STRING))) return false;
+        return name.endsWith("CHEST") || name.endsWith("_BED") || name.endsWith("_SIGN")
+                || name.equals("BARREL") || name.endsWith("SHULKER_BOX");
+    }
+
     static Status check(ClaimProtectionService.Snapshot claims, World world, int x, int y, int z) {
         if (!world.isChunkLoaded(x >> 4, z >> 4)) return Status.UNKNOWN;
         Status claim = claims.check(world, x, y, z);

@@ -22,13 +22,41 @@ eine Burgstadt mit Feldern ringsum entstehen. Ergebnis war genau das, was beobac
 
 ```text
  Platz suchen ─► vermessen ─► Konzepte ─► Revisionsrunden ─► Sichtprüfung ─► Anpassung ─► Bauen ─► Fernweg
- (Frontier)      (3D-Höhen)   (LLM/Regeln)  (bis 6, Kritiker)  (Bild, frei)   (Terraforming)  (40×40)    (zum Nachbarn)
+ (ganze Karte,   (4 Runden)   (LLM/Regeln)  (3 bis 8, Kritiker)  (Bild, frei)   (Terraforming)  (Stamps 64×64)  (zum Nachbarn)
+  Biom, Gelände)
 ```
 
 Alles läuft als **neue Art von Landmark-Auftrag** (`kind: giga`) über dieselbe geschützte Bridge wie bisher. Es gibt
 keinen neuen Port, keinen neuen Befehl und keine Kommandos auf dem Server.
 
-### 1. Platz suchen und vermessen (`giga/orchestrator.ts`, `giga/read.ts`)
+### 1. Platz suchen und vermessen (`giga/seek.ts`, `giga/survey.ts`, `masterplan/macro.ts`; Rückfall: `giga/orchestrator.ts`, `giga/read.ts`)
+
+**Standortwahl im Großen.** Mit Frontier und einer Bridge, die `world.*` kann (`docs/DATA_CONTRACTS.md`), würfelt der Bot
+keinen Ort in der Nähe mehr aus. Er liest die ganze Karte vom Server, ohne hinzulaufen: die Liste der erzeugten Regionen
+(512 × 512 Blöcke), je Region 16 × 16 Zellen zu 32 × 32 Blöcken (Höhe, Wasseranteil und -tiefe, Rauheit, Baumanteil,
+Bebauung, Biom, Schutz) und auf Wunsch exakte Säulen. Er grenzt in vier Runden ein; jede Runde darf Kandidaten
+verwerfen, und der Stand steht in `meta.macro`, sodass ein Neustart nichts verliert. Das Feld der besten Orte
+(`SEEK_DEFAULTS`: 6 Kandidaten, 3 Finalisten, Scanradius 270, Mindestabstand 450, Reichweite 4500 Blöcke) wird gemerkt;
+fällt ein Platz durch, rückt der nächste nach.
+
+1. **Weltkarte lesen und ordnen.** Jede Region wird einmal geladen (6 je Schritt) und mit der Zeit ihrer Datei im
+   Speicher abgelegt; unveränderte Regionen kommen bei der nächsten Suche von dort. `rankMacroSites` setzt eine Scheibe
+   in Baugröße auf jede Zelle: hart verworfen werden unbekanntes Gelände (unter 92 % erzeugt), Sperrzonen samt Radius
+   (Heimatsiedlung, andere Werke, Projekte, Fernwege), geschützte Zellen, mehr als 6 % Bebauung und mehr als 55 % Wasser;
+   der Rest erhält Punkte für Ebenheit und sanftes Relief, Küste, Fluss und Hügel (Abwechslung) und Abzüge für Wald, Gipfel,
+   Ufer, Tiefwasser, Entfernung und Unsicheres. Gibt es keinen brauchbaren Ort, lässt Chunky über `world.pregen` am Rand
+   neues Gelände erzeugen (höchstens zwei Aufträge je Suche, bis zu 25 Minuten Wartezeit, Abfrage alle 75 s).
+2. **Gelände ansehen.** Die besten sechs bekommen ein Geländeprofil (Säulen im Abstand 4 über den ganzen Scanradius) und
+   werden um bis zu ±120 Blöcke verschoben: `scoreSite` bewertet Ebenheit, Wasser, Aussicht und Baugrund neu, und
+   `rankArchetypes` sagt, welche Bauart dort passt (Burgstadt, Tempelbezirk, Hafen, Terrassenstadt …).
+3. **Probeentwurf.** Die besten drei erhalten einen regelbasierten Entwurf samt Anpassung ans Gelände (`conceive`,
+   `fitPlan`): Wie viel Erde wird je Säule bewegt, wie viele Gebäude fallen weg? Die Note ist das Mittel aus Platz- und
+   Probewertung. So gewinnt nicht der flachste Ort, sondern der, für den ein Entwurf am besten passt.
+4. **Feinvermessung.** Der Sieger wird in voller Auflösung gelesen (Scheiben zu 128 Blöcken). Bleiben mehr als 3 %
+   unbekannt, erzeugt Chunky nach. Erst danach beginnt das Atelier (Abschnitt 2).
+
+Der Stil folgt dem Biom des gewählten Platzes (Abschnitt 2). Ohne `world.*` (alte Bridge, Abfrage schlägt fehl) fällt der
+Bot für 15 Minuten auf die Erkundung zu Fuß zurück:
 
 * Gegründet wird erst nach mindestens sechs gewöhnlichen Bauten der Heimatsiedlung und einer Abkühlzeit von 3 Stunden
   (`GIGA_DEFAULTS`: `minWorks 6`, `cooldownMs`, Abstand 380–900 Blöcke, Scanradius 270).
@@ -70,10 +98,12 @@ keinen neuen Port, keinen neuen Befehl und keine Kommandos auf dem Server.
    (`isolated`, `back_door`), Sackgassen, Überlappungen, Bauen auf Wasser oder Steilhang, Erdarbeiten je Säule, Straßen über
    Wasser, Zentrum und Dichtegefälle, Leere, Eintönigkeit und Wiederholung (`monotone`, `repetition`). Ergebnis ist eine
    Note von 0 bis 10 mit Fehlercodes samt Handlungsanweisung.
-3. **Revision.** Bis zu 6 Runden: Das Modell (oder die Regelrevision `revise.ts`) bekommt die Fehlerliste und ändert
-   Regler, Archetyp oder Seed. Eine Änderung wird nur übernommen, wenn die Note nicht schlechter wird (höchstens
-   −0,05), sonst bleibt der alte Plan. Die Revision endet, wenn der Entwurf mindestens Note 8 hat (`GOOD_ENOUGH`), das
-   Modell zufrieden ist, keine Verbesserung mehr gefunden wird, Note 9 erreicht ist oder die sechste Runde vorbei ist.
+3. **Revision.** Mindestens 3, höchstens 8 Runden (`MIN_ROUNDS`, `MAX_ROUNDS`): Das Modell (oder die Regelrevision
+   `revise.ts`) bekommt die Fehlerliste und ändert Regler, Archetyp oder Seed. Eine Änderung wird nur übernommen, wenn die
+   Note nicht schlechter wird (höchstens −0,05), sonst bleibt der alte Plan. Frühestens nach der dritten Runde endet die
+   Revision: wenn das Modell den Entwurf ab Note 6,5 billigt, wenn keine Verbesserung mehr gefunden wird, wenn der Entwurf
+   Note 8,2 (`GOOD_ENOUGH`) erreicht, oder spätestens nach der achten Runde. Der Bot verbringt seine Zeit also
+   am Zeichentisch und nicht auf der Baustelle.
    Jede Runde steht als Satz im Chronicle („Runde 3: 7,4/10 …“).
 4. **Sichtprüfung.** Der Plan wird als Draufsicht gerendert (`planview.ts`, keine Engine nötig) und, wenn das Bildmodell
    verfügbar ist, einmal bewertet. Bei Note ≤ 5 wird mit den genannten Mängeln nachgebessert, sofern die Regelnote nicht
@@ -83,7 +113,21 @@ keinen neuen Port, keinen neuen Befehl und keine Kommandos auf dem Server.
    ist ein `FitReport {earthworks, gradedColumns, moved, dropped, notes}`. Elemente, die nicht passen, werden verschoben
    oder gestrichen, nicht hineingequetscht.
 
-### 3. Bauen in Paketen (`giga/packages.ts`, `masterplan/compile.ts`)
+### 3. Bauen (`giga/stamp.ts`, `giga/packages.ts`, `masterplan/compile.ts`)
+
+**Zügig bauen, nachdem lange geplant wurde.** Mit Frontier und neuer Bridge setzt der Bot jede Kachel mit **einer**
+Anfrage `build.stamp` (Schreibpfad v4, `docs/DATA_CONTRACTS.md`): bis zu 120.000 Blöcke, einmal vorab geprüft und in
+Scheiben im Zeitbudget der Server-MSPT gesetzt. Der Bot muss dafür nicht am Bauplatz stehen und läuft nicht von Stand
+zu Stand. Kacheln sind 64 × 64 Säulen, ein Schritt setzt bis zu drei Kacheln oder 30 Sekunden lang (`STAMP_*`), dann
+folgt der nächste Schritt nach 2 s (`GIGA_BRISK` in `bot-runtime.ts`). Die Bridge verweigert einzelne Blöcke (Schutz,
+Spielerbauten, Marker, Spieler im Weg) und zählt sie als `refused`, ohne abzubrechen; eine Kachel gilt als gebaut, wenn
+höchstens max(8, 0,4 %) übrig bleiben. Fehler wirken so: `PAUSED`/`TPS`/`LIMIT`/`PLAYER_PRESENT`/`CONFLICT`/`JOURNAL`
+halten die Kachel 20 s (60 s bei `LIMIT`) zurück; `UNLOADED`/`TIMEOUT` wiederholen viermal, dann gilt die Kachel als
+teilweise; zweimal `INTERNAL` (etwa eine alte Bridge ohne `build.stamp`) schaltet das Stempeln 15 Minuten ab, und der
+Bot baut mit dem Läufer-Pfad unten weiter. Die Kachel wird gegen die Höhenkarte als Welt kompiliert (`terrainReader`),
+deshalb stimmen Luftblöcke, Erdarbeiten und Pflanzenabräumung.
+
+Der ältere Weg (Rückfall, und für alle Werke ohne Frontier):
 
 * Der Plan wird in **Kacheln von 40 × 40** zerlegt (`makeTiles`). Der Bot beginnt in der Mitte (Burg, Tempel) und arbeitet
   nach außen; leere Kacheln werden übersprungen.
@@ -143,7 +187,9 @@ Blöcke**, Determinismus und Kachel-Unabhängigkeit (zwei Fenster ergeben diesel
 
 Auf der BlueMap erscheinen Gigaprojekte als Fläche „Großprojekt“ (Titel, Geschichte, Archetyp, Fortschritt in Kacheln) und
 Fernwege als Linie (`ConstructFootprint.title/story` sind optionale Erweiterungen, siehe `docs/DATA_CONTRACTS.md`).
-Jede Idee, Revisionsrunde und Lektion steht zusätzlich im Chronicle (`director.note`).
+Auch die Planung ist sichtbar: Während der Standortsuche zeigt die Karte die besten vier Kandidaten als „Entwurf“-Ringe
+(„Kandidat 1: …“, Runde, Biom und Bauart in der Geschichte), nach der Wahl den gewählten Platz bis zum ersten Block
+(`GigaBuilder.footprints`). Jede Idee, Revisionsrunde und Lektion steht zusätzlich im Chronicle (`director.note`).
 
 ## Betrieb
 
@@ -151,6 +197,8 @@ Jede Idee, Revisionsrunde und Lektion steht zusätzlich im Chronicle (`director.
 | --- | --- |
 | `ARCHITECT_GIGA=true` | schaltet Gigabuilds ein; erfordert `ARCHITECT_FRONTIER=true`, `ARCHITECT_BRIDGE_BUILD=true` und **kein** `AI_SETTLEMENT_BOUNDS` |
 | Server | `FestasAIBridge` muss die zusätzlichen Materialien kennen (`allowed-materials`, `replaceable-materials`); Prüfskript: `node scripts/bridge-allowlist.mjs <config.yml> [--print]` |
+| Server: Bot-Rechte | `build.allow-operator-bot: true` (der Bot hat OP; ohne das Flag verweigert die Bridge den Bau mit `CLAIMS_UNKNOWN`). Ohne die Bridge-Version mit `build.stamp` und `world.*` bleibt der Bot beim älteren Läufer-Pfad und der Erkundung zu Fuß |
+| Server: Chunky | `world.pregen` startet Chunky nur über die Bridge (Befehle `chunky world/center/radius/shape/pattern/start`, Radius 64–2048, 120 s Abkühlzeit). Ist Chunky nicht installiert, meldet die Bridge `UNLOADED`, und der Bot wartet auf Gelände, das ohnehin entsteht |
 
 Quota: Alles Routinemäßige (Konzepte, Revisionen, Namen, Bildprüfung) läuft über den freien Schlüssel mit dem bestehenden
 Pacer; der bezahlte Schlüssel wird höchstens einmal je Projekt für das Gründungskonzept gefragt und nur, wenn beide
@@ -161,8 +209,9 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | Zeile | Bedeutung |
 | --- | --- |
 | `architect_goal=gigabuild` | der Weltdirektor hat das Großprojekt als Ziel gewählt |
-| `architect_giga_projects=N`, `architect_giga=<status> stage:… archetype:… round:… best:… tiles_done:… partial:… todo:… blocks:…` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner) |
-| `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-site-chosen`, `giga-scout-travel`, `giga-scout-loading`, `giga-site-rejected`, `giga-surveyed`, `giga-concept`, `giga-revised`, `giga-package-queued`, `giga-package-done` … |
+| `architect_giga_projects=N`, `architect_giga=<status> stage:… archetype:… round:… best:… tiles_done:… partial:… todo:… blocks:… macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner); der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
+| `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-stamped`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
+| `architect_giga_stamp_failed_<code>` | Anfragen `build.stamp`, die der Server mit diesem Fehlercode beantwortet hat (`TPS`, `LIMIT`, `PAUSED`, `PLAYER_PRESENT`, `UNLOADED`, `TIMEOUT` …) |
 | `architect_giga_rejected_{wet,steep,unseen,unreachable,unsuitable}` | warum Plätze verworfen wurden; `architect_giga_site_quick`/`_score` zeigen die zuletzt gemessenen Prozentwerte (`_early` = Zwischenurteil mit Steilheit, Wasser und bekanntem Anteil) |
 | `architect_giga_abandoned_{no-site,failed}`, `architect_giga_package_{complete,partial}` | abgebrochene Projekte, fertige und teilweise Pakete |
 | `architect_bridge_relocation_denied_<code>` | warum der Server einen Sprung (Teleport zu einem geprüften Standplatz) abgelehnt hat (`BOUNDS`, `UNLOADED`, `CLAIMS_UNKNOWN`, `refused` …); abgelehnte Plätze kosten keine Wartezeit, der Kundschafter bietet bis zu vier Alternativen an |
@@ -202,12 +251,28 @@ Gemessen mit der `chat-pilot`-Aktion `status` (Zähler, keine Koordinaten):
   kaputten Modellantworten.
 * `packages/bot-client/src/survival.test.ts`: ein Paket läuft durch die echte Schleife (Entwurf bis `giga-package-done`),
   mit Neustart nach jedem Schritt, Platzwechsel des Bots und unveränderter Zellentabelle der Stadt.
+* `packages/bot-client/src/giga-seek.test.ts`: die vier Runden der Standortsuche auf einer synthetischen Welt (Ozean,
+  Gebirge, Wüste, Grünland, Heimatsiedlung), Verwerfen und Nachrücken, Chunky-Pfad, Regionsspeicher samt Gültigkeit,
+  ein ganzes Projekt auf dem Stamp-Pfad samt Fernwegen, Verhalten bei `TPS`, `DENIED` und `INTERNAL`.
+* `packages/bot-client/src/giga-stamp.test.ts`, `giga-survey.test.ts`: Stamp-Anfragen (Kompilierung gegen die
+  Höhenkarte, Teilung, Ordnung) und der Anschluss an `world.*` (Fensterung innerhalb der Grenzen, Höhenkarte,
+  Fehlercodes, Takt, Wiederholung bei `LIMIT`).
+* `packages/masterplan/src/macro.test.ts`, `macro-view.test.ts`: Weltkarte, Ranking, Ansicht. Java: `StampDataTest`,
+  `WorldMathTest` (Gradle `stampDataTest`, `worldMathTest`).
 
 ## Ehrliche Grenzen
 
-* **Reichweite und Tempo.** Die Bridge setzt 128 Blöcke je Tick und der Bot erreicht 47 Blöcke. Ein Gigaprojekt mit
-  Hunderttausenden Blöcken braucht Stunden bis Tage, in Paketen mit Pausen; sehr hohe Türme (über etwa 47 Blöcke über
-  dem Standort) werden in Etappen erreichbar gemacht oder bleiben teilweise.
+* **Reichweite und Tempo.** Der Läufer-Pfad (Rückfall) setzt 128 Blöcke je Tick und der Bot erreicht 47 Blöcke; der
+  Stamp-Pfad kennt diese Grenze nicht, sein Tempo hängt von der Tickzeit des Servers ab (Zeitbudget 14 ms je Tick bei unter
+  20 ms Durchschnitt, dann 8, 4, 1,5 und 0,5 ms). Sehr große Projekte brauchen trotzdem Stunden, nicht Minuten.
+* **Java-Seite nur teilweise geprüft.** `StampData` und `WorldMath` haben Tests; `StampService` und `WorldService`
+  (Bukkit-Anbindung) wurden gegen die Paper-Quellen übersetzt und mit einer Attrappe geprüft, nicht gegen einen echten
+  Server. Offen bis zum Live-Test: Verhalten von `getChunkAtAsync(.., false)` bei nicht erzeugten Chunks, das
+  Weltordner-Layout (`region` oder `dimensions/minecraft/overworld/region`, sonst Probe um den Spawn), die Syntax der
+  Chunky-Befehle und der Durchsatz des Stempelns in noch nicht erzeugten Chunks.
+* **Die Standortwahl ist regelbasiert.** Die Karte liefert Höhe, Wasser, Rauheit, Bäume, Bebauung und Biom je 32 × 32
+  Blöcke; Aussicht, Gestein unter der Oberfläche und Höhlen sieht erst die Feinvermessung (Säulen). Eine
+  Bildbewertung der Weltkarte gibt es nicht.
 * **Live nur teilweise belegt** (siehe „Live-Nachweis“): Platzsuche, Entwurf und die ersten Pakete laufen auf dem echten
   Server; Fernwege, vollständig abgeschlossene Abschnitte und ein fertiges Projekt wurden live noch nicht gesehen.
 * `mining_town` (Bergbaustadt) ist als Archetyp **nicht** umgesetzt; `ruined_realm` hat teils große Mauerlücken, die

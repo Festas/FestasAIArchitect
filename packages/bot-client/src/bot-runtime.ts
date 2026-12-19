@@ -26,6 +26,16 @@ interface BotRuntimeDependencies {
 
 const ROUTE_VERIFICATION_TIMEOUT_MS = 15_000;
 
+/**
+ * Gigabuild steps that did real work (a tile stamped, a leg built, ground surveyed or a site candidate judged) and whose
+ * successor can follow at once. Waits for the model, the server or Chunky keep the slower rhythm.
+ */
+const GIGA_BRISK = new Set([
+  "giga-stamped", "giga-tile-done", "giga-leg-built", "giga-leg-planned", "giga-planned", "giga-macro-survey", "giga-macro-ranked",
+  "giga-macro-refined", "giga-macro-profile", "giga-macro-trial", "giga-macro-draft", "giga-macro-detail", "giga-macro-frontier",
+  "giga-macro-restart", "giga-site-rejected"
+]);
+
 function redisClient(config: ArchitectConfig): RespClient {
   return new RespClient({
     host: config.redisHost, port: config.redisPort,
@@ -250,7 +260,7 @@ export function startBotClient(
         activeArchitectTask = settlement.step(currentBot, active)
           .then(outcome => {
             if (outcome === "bridge-written" || outcome === "bridge-confirmed" ||
-                outcome === "bridge-reconciled" || outcome === "bridge-isolated") workDelayMs = 2_000;
+                outcome === "bridge-reconciled" || outcome === "bridge-isolated" || GIGA_BRISK.has(String(outcome))) workDelayMs = 2_000;
             console.info(`Architect step ${outcome}`);
           })
           .catch((error: unknown) => {

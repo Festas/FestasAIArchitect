@@ -16,9 +16,11 @@ export interface AtelierLLM {
   see(png: Uint8Array, system: string, user: string): Promise<unknown | undefined>;
 }
 
-export const MAX_ROUNDS = 6;
-/** A plan at or above this score, after at least two rounds, is accepted without further changes. */
-export const GOOD_ENOUGH = 8;
+/** Rounds of second thoughts before a plan may be approved, however good it looks, and the most it ever gets. */
+export const MIN_ROUNDS = 3;
+export const MAX_ROUNDS = 8;
+/** A plan at or above this score, after the minimum rounds, is accepted without further changes. */
+export const GOOD_ENOUGH = 8.2;
 
 const clean = (value: unknown, max: number) => typeof value === "string"
   ? value.replace(/[^\p{L}\p{M}\p{N} .,:;!?'’()\-–/&]/gu, "").replace(/\s+/g, " ").trim().slice(0, max) : "";

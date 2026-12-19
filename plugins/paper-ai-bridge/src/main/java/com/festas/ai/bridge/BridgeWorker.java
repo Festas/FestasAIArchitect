@@ -25,6 +25,7 @@ final class BridgeWorker {
     private final SnapshotService snapshots;
     private final BuildService builds;
     private final AtlasService atlas;
+    private final WorldService worlds;
     private final RedisRespClient redis;
     private final ThreadPoolExecutor jobs;
     private final ArrayDeque<Long> requestTimes = new ArrayDeque<>();
@@ -33,12 +34,13 @@ final class BridgeWorker {
     private Thread poller;
 
     BridgeWorker(JavaPlugin plugin, BridgeConfig config, SnapshotService snapshots, BuildService builds,
-                 AtlasService atlas) {
+                 AtlasService atlas, WorldService worlds) {
         this.plugin = plugin;
         this.config = config;
         this.snapshots = snapshots;
         this.builds = builds;
         this.atlas = atlas;
+        this.worlds = worlds;
         this.redis = new RedisRespClient(config);
         this.jobs = new ThreadPoolExecutor(
                 config.maxConcurrentJobs(),
@@ -146,6 +148,7 @@ final class BridgeWorker {
         JsonObject request = null;
         boolean buildRequest = isBuildRequest(payload);
         boolean atlasRequest = isAtlasRequest(payload);
+        boolean worldRequest = isWorldRequest(payload);
         try {
             if (!validRequestId(requestId)) {
                 acknowledge(entryId);
@@ -157,7 +160,7 @@ final class BridgeWorker {
                 return;
             }
             String lockKey = "festas:ai:rpc:lock:" + requestId;
-            String lockTtl = buildRequest ? Integer.toString(config.buildTimeoutMs() + 30_000) : "10000";
+            String lockTtl = lockTtl(buildRequest, worldRequest);
             Object lock = redis.command("SET", lockKey, entryId, "NX", "PX", lockTtl);
             if (!"OK".equals(lock)) return;
 
@@ -174,6 +177,17 @@ final class BridgeWorker {
                 String resultJson = atlas.handle(request).toString();
                 if (resultJson.getBytes(StandardCharsets.UTF_8).length > 4_096) {
                     throw new AtlasException("LIMIT", "Atlas result exceeds the byte limit");
+                }
+                redis.command("SET", replyKey, resultJson, "EX", "60");
+                releaseLock(lockKey);
+                acknowledge(entryId);
+                return;
+            }
+
+            if (worldRequest) {
+                String resultJson = worlds.handle(request);
+                if (resultJson.getBytes(StandardCharsets.UTF_8).length > WorldMath.MAX_REPLY_BYTES) {
+                    throw new WorldMath.WorldException("LIMIT", "World result exceeds the byte limit");
                 }
                 redis.command("SET", replyKey, resultJson, "EX", "60");
                 releaseLock(lockKey);
@@ -215,8 +229,14 @@ final class BridgeWorker {
             acknowledge(entryId);
         } catch (AtlasException exception) {
             publishAtlasError(entryId, requestId, exception.code(), exception.getMessage());
+        } catch (WorldMath.WorldException exception) {
+            publishWorldError(entryId, requestId, worldOperationFrom(request, payload),
+                    exception.code(), exception.getMessage());
         } catch (SnapshotService.SnapshotException exception) {
-            if (atlasRequest) {
+            if (worldRequest) {
+                publishWorldError(entryId, requestId, worldOperationFrom(request, payload),
+                        exception.code(), exception.getMessage());
+            } else if (atlasRequest) {
                 publishAtlasError(entryId, requestId, exception.code(), exception.getMessage());
             } else if (buildRequest) {
                 publishBuildError(entryId, requestId, jobIdFrom(request, payload),
@@ -229,7 +249,10 @@ final class BridgeWorker {
                     exception.appliedBlocks(), exception.skippedBlocks(), exception.snapshotRevision(),
                     exception.worldState());
         } catch (Exception exception) {
-            if (atlasRequest) {
+            if (worldRequest) {
+                publishWorldError(entryId, requestId, worldOperationFrom(request, payload),
+                        "INTERNAL", "World request failed");
+            } else if (atlasRequest) {
                 publishAtlasError(entryId, requestId, "INTERNAL", "Atlas request failed");
             } else if (buildRequest) {
                 publishBuildError(entryId, requestId, jobIdFrom(request, payload), "INTERNAL", "Build request failed");
@@ -261,10 +284,12 @@ final class BridgeWorker {
             }
             String lockKey = "festas:ai:rpc:lock:" + requestId;
             boolean build = isBuildRequest(payload);
-            String ttl = build ? Integer.toString(config.buildTimeoutMs() + 30_000) : "10000";
+            boolean world = isWorldRequest(payload);
+            String ttl = lockTtl(build, world);
             Object lock = redis.command("SET", lockKey, entryId, "NX", "PX", ttl);
             if ("OK".equals(lock)) {
                 if (isAtlasRequest(payload)) publishAtlasError(entryId, requestId, "LIMIT", message);
+                else if (world) publishWorldError(entryId, requestId, worldOperationFrom(null, payload), "LIMIT", message);
                 else if (build) publishBuildError(entryId, requestId, jobIdFrom(null, payload), "LIMIT", message);
                 else publishError(entryId, requestId, "LIMIT", message);
             }
@@ -315,6 +340,26 @@ final class BridgeWorker {
         } catch (IOException exception) {
             plugin.getLogger().warning("Unable to publish an atlas error response; request remains pending.");
         }
+    }
+
+    private void publishWorldError(String entryId, String requestId, String operation, String code, String message) {
+        if (!validRequestId(requestId)) {
+            acknowledge(entryId);
+            return;
+        }
+        try {
+            redis.command("SET", "festas:ai:rpc:reply:" + requestId,
+                    WorldMath.errorJson(requestId, operation, code, message), "EX", "60");
+            releaseLock("festas:ai:rpc:lock:" + requestId);
+            acknowledge(entryId);
+        } catch (IOException exception) {
+            plugin.getLogger().warning("Unable to publish a world error response; request remains pending.");
+        }
+    }
+
+    private String lockTtl(boolean build, boolean world) {
+        if (build) return Integer.toString(config.buildTimeoutMs() + 30_000);
+        return world ? "20000" : "10000";
     }
 
     private void publishBuildError(String entryId, String requestId, String jobId, String code, String message) {
@@ -434,6 +479,24 @@ final class BridgeWorker {
             return request.has("operation") && request.get("operation").getAsString().startsWith("atlas.");
         } catch (RuntimeException exception) {
             return false;
+        }
+    }
+
+    private static boolean isWorldRequest(String payload) {
+        try {
+            JsonObject request = JsonParser.parseString(payload).getAsJsonObject();
+            return request.has("operation") && request.get("operation").getAsString().startsWith("world.");
+        } catch (RuntimeException exception) {
+            return false;
+        }
+    }
+
+    private static String worldOperationFrom(JsonObject request, String payload) {
+        try {
+            JsonObject parsed = request == null ? JsonParser.parseString(payload).getAsJsonObject() : request;
+            return WorldMath.operationOrUnknown(parsed.get("operation").getAsString());
+        } catch (RuntimeException exception) {
+            return WorldMath.OP_UNKNOWN;
         }
     }
 

@@ -163,6 +163,88 @@ im Rezept, damit ein Replay das Verzeichnis `schematics/` nicht braucht. Grenzen
 Volumen ≤ 4.194.304, Palette ≤ 4096, ≤ 262.144 Blöcke; Parzelle x,z ≤ 20, y ≤ 96. Verworfene Zustände
 (nicht in der Survival-Palette) werden je Material gemeldet, `waterlogged` entfällt.
 
+## Paper Bridge `build.stamp` v4 (Bulk-Pfad für Gigabuild-Kacheln)
+
+`BuildStampRequestSchema` in `packages/shared/src/build-bridge.ts` ist der Schreibpfad für große Kacheln. Die Warteschlange von
+`build.apply` validiert jeden Block dreimal und führt ein Journal; das begrenzt sie auf einige hundert Blöcke je Sekunde. Ein
+Stamp wird einmal vorab geprüft (Palette gegen die Erlaubnisliste, Schutz je Säule und Abschnitt, Spielermarker je Chunk) und
+dann in Haupt-Thread-Scheiben gesetzt, deren Zeitbudget der durchschnittlichen Tickzeit folgt (14 ms je Tick bei unter 20 ms, dann
+8, 4 und 1,5 ms, ab 46 ms nur 0,5 ms). Quelle Java: `StampService.java` (Bukkit), `StampData.java` (reine Logik, Test `StampDataTest`).
+
+| Feld | Semantik |
+| --- | --- |
+| Anfrage | `schemaVersion: 4`, `requestId`, `jobId` (UUID, klein), `deadline`, `operation: "build.stamp"`, `world`, `min` (absolute Ecke `[x,y,z]`), `palette` (1–4096 eindeutige Blockzustände), `count` (1–120.000, `STAMP_MAX_BLOCKS`), `data` (Base64 von `count × 8` Bytes) |
+| Datensatz | je Block vier Little-Endian-`u16`: `dx, dy, dz` relativ zu `min` (Spanne höchstens 65.535 je Achse) und der Paletten-Index. **Die Reihenfolge der Datensätze ist die Setzreihenfolge**; der Bot liefert sie bereits geordnet (Terraforming, Gewebe, Struktur, Detail). `encodeStamp`/`decodeStamp` sind die einzige Quelle der Kodierung |
+| Antwort | `BuildResultSchema` (`schemaVersion: 2`): `status:"completed"` mit `appliedBlocks`, `skippedBlocks` (schon identisch) und `refusedBlocks` (Schutz, Spielerbauten, Marker, Spieler im Weg: einzelne Blöcke brechen den Stamp nie ab); sonst `status:"error"` mit `error.code` (`PAUSED`, `LIMIT` auch wenn ein `build.apply`-Job läuft, `DENIED`, `BOUNDS`, `UNLOADED`, `TIMEOUT`, `CLAIMS_UNKNOWN`, `INTERNAL` …) |
+| Eigenschaften | idempotent (derselbe Stamp noch einmal setzt nur, was fehlt), **kein Undo-Journal** (der Eigentümer wollte eine uneingeschränkte Sandbox; das Eigentumsregister lässt den Architekten eigene Blöcke überschreiben), Flüssigkeiten werden nie abgelassen, höchstens 128 Chunks je Stamp. Grenzen wie bei `build.*`: Anfrage ≤ 20 MiB, Antwort ≤ 4096 Bytes, höchstens 90 Anfragen je Minute für alle Familien zusammen |
+
+## `world.*` (Survey und Pre-Generation) v1
+
+Lese- und Betriebsfamilie für die **Standortwahl im Großen** (riesige KI-Siedlungen): welche Teile der Welt erzeugt sind,
+ein grober Gelände-, Biom- und Bauwerksüberblick je 512×512-Region und ein Säulen-Survey in voller Auflösung, ohne dass der
+Bot in der Nähe ist. Es werden keine Blöcke gesetzt; die einzige Schreibwirkung ist `world.pregen` (startet Chunky). Quelle
+`packages/shared/src/world-bridge.ts` (`WorldRequestSchema`, `WorldResultSchema`, `RedisBridgeClient.worldQuery`), Java:
+`WorldMath.java` (reine Logik, Test `WorldMathTest`) und `WorldService.java` (Paper-Anbindung). Transport wie `atlas.*`:
+`XADD festas:ai:rpc:requests payload=<json>`, Antwort `SET festas:ai:rpc:reply:<requestId> <json> EX 60`. Die Bridge routet
+nach dem Präfix `world.`; Request-ID, Sperre, Ratenlimit und Deadline gelten wie bei den anderen Familien.
+
+| Feld | Semantik |
+| --- | --- |
+| Anfrage | `schemaVersion:1`, `requestId` (UUID, klein), `deadline` (ISO-8601), `operation` (`world.index`, `world.macro`, `world.columns` oder `world.pregen`), `world` plus Zusatzfelder. Die Feldmenge ist strikt (fehlendes oder unbekanntes Feld → `INTERNAL`); `world` muss die konfigurierte Welt sein, sonst `BOUNDS` |
+| Antwort `ok` | `schemaVersion:1, requestId, status:"ok", operation, world` plus Nutzlast der Operation |
+| Antwort `error` | `status:"error", operation` (`world.unknown`, wenn sie nicht lesbar ist), `error:{code,message}` mit `message` ≤ 200 Zeichen. `code`: `BOUNDS` (fremde Welt, Geometrie, außerhalb der Weltgrenze), `LIMIT` (Größe, Schritt, Radius, TPS unter `minimum-tps`, Abkühlzeit), `TIMEOUT`, `UNLOADED` (Welt oder Chunky fehlt), `PAUSED` (nur `world.pregen`), `INTERNAL` |
+| Grenzen | Sperre `festas:ai:rpc:lock:<requestId>` 20.000 ms (keine Build-Anfrage: kein 20-MiB-Limit, keine Build-Sperrdauer). Die Antwort hat höchstens 900.000 Bytes (sonst `LIMIT`, nie abgeschnitten). `worldQuery` wartet höchstens `min(deadline, jetzt + 14 s)`, liest höchstens 1.500.000 Bytes und verlangt dieselbe `requestId` |
+
+**`world.index`** (keine Zusatzfelder). Nutzlast: `regions[[rx,rz,mtimeSekunden,größeKiB]…]` = jede Regionsdatei
+`r.<rx>.<rz>.mca` der Überwelt mit mehr als 8 KiB, die dem Spawn nächste zuerst (Abstand vom Spawn zum Regionsrechteck),
+höchstens 4096; `source:"files"|"probe"`; `spawn:[x,z]`; `border` (halbe Kantenlänge der Weltgrenze in Blöcken);
+`chunky` (Plugin Chunky aktiv). Verzeichnis: `<Welt>/region`, sonst `<Welt>/dimensions/minecraft/overworld/region`. Gibt es
+keines davon (oder ist keines lesbar), ist `source:"probe"`: bis zu 169 Regionen (13×13 um die Spawn-Region, an der
+Weltgrenze beschnitten) mit mtime 0 und Größe 0. Der Bot behandelt sie als „vielleicht erzeugt“.
+
+**`world.macro`** (`rx`, `rz`: Regionskoordinaten, Region = 512×512 Blöcke = Chunks `rx*32 … rx*32+31`; die Region muss die
+Weltgrenze schneiden, sonst `BOUNDS`). Nutzlast: `cell:32, n:16, palette[]` (Biom-Keys) und die Arrays `gen, ground, wet,
+depth, rough, tree, built, biome, claim` mit **genau 256** Einträgen, Index `j*16+i` (`i` Zelle in X, `j` in Z). Zelle
+`(i,j)` deckt die Blöcke X `rx*512+i*32 … +31`, Z `rz*512+j*32 … +31` ab und wird durch **einen** Chunk
+(`rx*32+2i+1`, `rz*32+2j+1`) vertreten, aus dem 4×4 Säulen bei den lokalen Offsets 2, 6, 10 und 14 gelesen werden:
+
+| Array | Wert |
+| --- | --- |
+| `gen` | 0 = Chunk nicht erzeugt, 1 = gelesen, 2 = vor der Deadline nicht erreicht oder nicht lesbar (Antwort bleibt `ok`). Bei 0 und 2 sind alle anderen Arrays 0 |
+| `ground` | gerundeter Mittelwert der 16 Bodenhöhen (Boden unter Bäumen) |
+| `wet` / `tree` / `built` | Prozent (0–100) der Säulen mit Wasser über dem Boden / mit Kronenhöhe > 2 / deren oberster Block von Menschen stammt (Bretter, Stufen, Zäune, Türen, Ziegel, Glas, Wolle, Beton, glasierte Terrakotta, Fackeln, Laternen, Werkbänke, Öfen, Truhen, Betten, Regale, Ackerboden, Pfad, Heu, Bruchstein, Leitern, Schienen …). Natürliches (Gras, Erde, Sand, Sandstein, Terrakotta, Stein, Tiefenschiefer, Schnee, Eis, Laub, Stämme, Pilzblöcke, Wasser) zählt nicht |
+| `depth` / `rough` | größte Wassertiefe `waterY − ground + 1` / `max(ground) − min(ground)`, je 0–255 |
+| `biome` | Index in `palette`: das häufigste Biom am Boden der 16 Säulen |
+| `claim` | Claim-Prüfung an der Chunk-Mitte (`cx*16+8`, `cz*16+8`) auf Boden-Y: 0 erlaubt, 1 geschützt, 2 unbekannt; eine Claim-Aufnahme je Anfrage |
+
+**`world.columns`** (`minX, minZ, maxX, maxZ` inklusiv, `step` ∈ {1, 2, 4, 8}). Breite `⌊(maxX−minX)/step⌋+1`, Tiefe analog;
+Zelle `(i,j)` ist der Block `(minX+i*step, minZ+j*step)`, Index `j*width+i`. Grenzen (sonst `LIMIT`): Spannweite ≤ 1023 je
+Achse, Breite·Tiefe ≤ 16.384 und höchstens 256 verschiedene Chunks. Praktisch sind das Schritt 1 bis 128×128 Blöcke und
+Schritt 2–8 bis etwa 256×256 Blöcke; am besten chunk-ausgerichtet, denn ein unausgerichtetes Fenster berührt mehr Chunks
+und darf dafür einige Zellen weniger umfassen. Das Fenster muss die Weltgrenze schneiden, sonst `BOUNDS`.
+Nutzlast: `minX, minZ, width, depth, step, palette[], ground[], water[], biome[], canopy[], known[]` (je `width*depth`
+Einträge). `water` ist die Y der obersten Wasser- oder Eisfläche, `-32768` ohne Wasser; `canopy` = Oberkante − Boden
+(0–255), nur bei Bewuchs und ohne Wasser; das Biom gilt auf Boden-Y. `known:1` heißt: Chunk vorhanden und gelesen. Sonst
+(auch vor der Deadline nicht erreicht) gilt `known:0`, Boden 0, Wasser −32768, Biom 0, Krone 0, und die Antwort bleibt `ok`.
+
+*Säulensemantik* wie `scanColumn` in `packages/bot-client/src/giga/read.ts`: von der höchsten Y abwärts Luft überspringen;
+Wasser (Wasser, Blasensäule, Eis, Frosted Ice, zusätzlich Seetang, Seegras und Lava wie `WATERY` im Bot) setzt die Wasserfläche
+beim ersten Treffer, Bewuchs (`GROWTH` aus `packages/masterplan/src/terraform.ts`: Stämme, Laub, Gras, Blumen, Pilze …)
+wird übersprungen, der erste andere Block ist der Boden. Eine Säule ohne Boden meldet die Mindesthöhe der Welt.
+
+**`world.pregen`** (`x, z` Mitte, `radius` 64–2048; außerhalb davon `LIMIT`, eine Mitte außerhalb der Weltgrenze `BOUNDS`).
+Voraussetzung sind `build.enabled` und kein Pausezustand (sonst `PAUSED`) sowie ein aktives Chunky (sonst `UNLOADED`,
+„Chunky is not installed“). Der Server sendet als Konsole nacheinander `chunky world <Welt>`, `chunky center <x> <z>`,
+`chunky radius <r>`, `chunky shape circle`, `chunky pattern concentric`, `chunky start`. Weniger als 120 s nach der letzten
+angenommenen Anfrage antwortet er `LIMIT` („pregen cooldown“; nur im Speicher, damit keine Schleife den Task neu
+startet). Nutzlast: `x, z, radius, started:true`; `started` heißt: Befehle angenommen, nicht: Erzeugung abgeschlossen.
+
+*Laufzeit von `macro` und `columns`:* Chunks werden nur mit `getChunkAtAsync(cx, cz, false)` gelesen, also **nie erzeugt**
+und ohne Chunk-Ticket gehalten, in Wellen von höchstens 32 (bei Schritt 1: 8) offenen Anfragen. Gelesen wird auf dem
+Hauptthread mit höchstens 8 ms je Tick. Deadline `min(Anfrage, jetzt + 8 s)` (`macro`) bzw. `+ 9 s` (`columns`); unter
+`minimum-tps` antwortet die Bridge mit `LIMIT`. Eine Bridge ohne `world.*` antwortet nicht im world-Format: `worldQuery`
+meldet dann `INTERNAL` (Schemafehler) oder `TIMEOUT`, und der Bot behandelt die Funktion als nicht verfügbar.
+
 ## Frontier v1
 
 `frontier` bestätigt den eingeloggten Survival-Spieler in der erwarteten Welt innerhalb von vier
@@ -340,8 +422,8 @@ als Beschriftung und Beschreibung. Neue Atlas-Arten: `giga` („Großprojekt“,
 Es gibt keinen öffentlichen Redis-Port und keine Redis-basierte, allein dauerhafte Bau-Queue: SQLite ist Source of Truth. Redis-Streams dienen nur RPC; Nachrichten enthalten JSON im Feld `payload`. XACK erst nach vollständiger Bearbeitung/Antwort; verwaiste Einträge mit XAUTOCLAIM zurückholen, begrenzt trimmen und IDs deduplizieren. Consumer dürfen bei fehlender Antwort/Timeout nicht von Erfolg ausgehen. RPC ist at-least-once, nicht exactly-once. Snapshot-/Antwort-TTL ist kein Sicherheitsbeweis; vor Ausführung Claim- und Blockzustand erneut prüfen.
 
 Die Paper-Bridge verwendet Consumer Group `bridge`, einen konfigurierten Consumer-Namen und
-`festas:ai:rpc:lock:<requestId>` (`SET NX PX`, v1 10.000 ms, `build.*` Build-Timeout plus
-30.000 ms). RPC-Antworten sind auf 4.096 Bytes begrenzt, Snapshot-Blobs und v1-Anfragen
+`festas:ai:rpc:lock:<requestId>` (`SET NX PX`, v1 10.000 ms, `world.*` 20.000 ms, `build.*` Build-Timeout plus
+30.000 ms). RPC-Antworten sind auf 4.096 Bytes begrenzt (`world.*`: 900.000 Bytes), Snapshot-Blobs und v1-Anfragen
 auf 1 MiB, Build-Anfragen auf 20 MiB. Der Stream wird nach 100 bestätigten Antworten
 nur gekürzt, wenn die Gruppe keine Pending-Entries meldet. Der Prefix muss `festas:ai` sein.
 

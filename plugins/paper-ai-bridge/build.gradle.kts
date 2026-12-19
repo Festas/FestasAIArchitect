@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "com.festas.ai"
-version = "0.5.0"
+version = "0.6.0"
 
 repositories {
     mavenCentral()
@@ -92,8 +92,20 @@ val atlasTest = tasks.register<JavaExec>("atlasTest") {
     mainClass.set("com.festas.ai.bridge.AtlasTest")
 }
 
+val worldMathTest = tasks.register<JavaExec>("worldMathTest") {
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath + sourceSets["main"].compileClasspath
+    mainClass.set("com.festas.ai.bridge.WorldMathTest")
+}
+
+val stampDataTest = tasks.register<JavaExec>("stampDataTest") {
+    dependsOn(tasks.testClasses)
+    classpath = sourceSets["test"].runtimeClasspath + sourceSets["main"].compileClasspath
+    mainClass.set("com.festas.ai.bridge.StampDataTest")
+}
+
 tasks.named("check") {
-    dependsOn(claimProtectionTest, claimProtectionProviderTest, buildSafetyTest, ownershipLedgerTest, atlasTest)
+    dependsOn(claimProtectionTest, claimProtectionProviderTest, buildSafetyTest, ownershipLedgerTest, atlasTest, worldMathTest, stampDataTest)
 }
 
 // Claim tests run through claimProtectionTest; the JUnit test task has nothing to discover.

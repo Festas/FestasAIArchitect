@@ -386,11 +386,19 @@ Die Stadtgenerierung in Zellen (`layoutTown`, 20 × 20, achsparallele Straßen, 
 abwechslungsreiche noch sehr große Anlagen erzeugen. Deshalb gibt es daneben einen zweiten Weg, der erst plant und dann
 baut: `packages/masterplan` (Vektorplan, Geländemodell, Geländeanpassung, deterministischer Kachel-Kompilierer, 8 Layouts,
 47 Gebäuderollen × 15 Baukästen, Gewebe aus Straßen, Mauern, Feldern, Brücken und Hainen, 19 Wahrzeichenarten) und
-`packages/bot-client/src/giga/` (Platzsuche, Vermessung, Atelier mit bis zu 6 Revisionsrunden, Bauen in 40 × 40-Paketen,
+`packages/bot-client/src/giga/` (Platzsuche, Vermessung, Atelier mit 3 bis 8 Revisionsrunden, Bauen in Kacheln,
 Fernwege, Lernen). Der Lauf nutzt dieselbe geschützte Bridge, denselben Landmark-Pfad und dieselben zwei Schlüssel
 wie alles andere (Routine frei, ein bezahlter Aufruf höchstens für das Gründungskonzept). Der Weltdirektor kennt dafür ein
 Ziel `gigabuild`. Aufbau, Zustandsmaschine, Grenzen: [`docs/GIGABUILD.md`](docs/GIGABUILD.md); Tabelle und Schlüssel:
 [`docs/DATA_CONTRACTS.md`](docs/DATA_CONTRACTS.md).
+
+**Makro-Standortwahl und Bulk-Bau.** Die Platzwahl liest die ganze Karte über die Bridge-Familie `world.*` (Regionsliste,
+32-Blöcke-Zellen je Region, exakte Säulen, Chunky-Vorerzeugung), ohne dass der Bot hinläuft, und grenzt in vier Runden ein
+(Weltkarte ordnen, Gelände ansehen, Probeentwurf, Feinvermessung). Das Biom entscheidet hart über den Baukasten
+(`masterplan/biome.ts`), und Sperrzonen (Heimatsiedlung, andere Werke) schließen Plätze aus (`giga/zones.ts`). Gebaut wird
+Kachel für Kachel mit **einer** Anfrage `build.stamp` (bis 120.000 Blöcke, einmal vorab geprüft, in Scheiben nach Server-MSPT
+gesetzt), statt Stand für Stand zu laufen. Planen darf lange dauern (mindestens drei Revisionsrunden), Bauen soll zügig
+gehen. Die Verträge stehen in [`docs/DATA_CONTRACTS.md`](docs/DATA_CONTRACTS.md) (`build.stamp` v4, `world.*` v1).
 
 ## IPC, Ausführung und Abnahme
 

@@ -5,9 +5,11 @@ import {
   type BridgeResponse
 } from "./paper-bridge.js";
 import { AtlasPublishRequestSchema, AtlasResultSchema, type AtlasResult } from "./atlas-bridge.js";
+import { WorldRequestSchema, WorldResultSchema, type WorldResult } from "./world-bridge.js";
 import {
   BuildRequestSchema,
   BuildResultSchema,
+  BuildStampRequestSchema,
   LivingBuildRequestSchema,
   validateBuildApplyRequest,
   type BuildRequest,
@@ -117,6 +119,9 @@ export class RedisBridgeClient {
     if (input && typeof input === "object" && "schemaVersion" in input && input.schemaVersion === 3) {
       return this.requestBuild(LivingBuildRequestSchema.parse(input));
     }
+    if (input && typeof input === "object" && "schemaVersion" in input && input.schemaVersion === 4) {
+      return this.requestBuild(BuildStampRequestSchema.parse(input));
+    }
     const request = validateBuildApplyRequest(input, maxVolume);
     return this.requestBuild(request);
   }
@@ -174,6 +179,55 @@ export class RedisBridgeClient {
     }
     if (lastError !== undefined) throw new RedisBridgeError("INTERNAL", "Redis atlas bridge connection failed", { cause: lastError });
     throw new RedisBridgeError("TIMEOUT", "Timed out waiting for the Paper atlas response");
+  }
+
+  /** Read-only world surveys and Chunky pre-generation; the reply is bound to the request ID and capped at 1.5 MB. */
+  async worldQuery(input: unknown): Promise<WorldResult> {
+    const request = WorldRequestSchema.parse(input);
+    const deadline = Math.min(Date.parse(request.deadline), this.now() + 14_000);
+    if (deadline <= this.now()) throw new RedisBridgeError("TIMEOUT", "Bridge request deadline has expired");
+    const payload = JSON.stringify(request);
+    const requestKey = `${this.prefix}:rpc:requests`;
+    const replyKey = `${this.prefix}:rpc:reply:${request.requestId}`;
+    let published = false;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < this.reconnectAttempts && this.now() < deadline; attempt += 1) {
+      let client: RedisCommandClient | undefined;
+      try {
+        client = this.options.clientFactory();
+        await this.withDeadline(this.connect(client), client, deadline);
+        if (!published) {
+          await this.withDeadline(client.sendCommand(["XADD", requestKey, "*", "payload", payload]), client, deadline);
+          published = true;
+        }
+        while (this.now() < deadline) {
+          const response = await this.withDeadline(client.sendCommand(["GET", replyKey]), client, deadline);
+          if (typeof response === "string") {
+            if (new TextEncoder().encode(response).byteLength > 1_500_000) {
+              throw new RedisBridgeError("INTERNAL", "World response exceeds the byte limit");
+            }
+            let parsed: WorldResult;
+            try {
+              parsed = WorldResultSchema.parse(JSON.parse(response));
+            } catch (error) {
+              throw new RedisBridgeError("INTERNAL", "World response failed schema validation", { cause: error });
+            }
+            if (parsed.requestId !== request.requestId) {
+              throw new RedisBridgeError("INTERNAL", "World reply request ID does not match");
+            }
+            return parsed;
+          }
+          await this.sleep(Math.min(this.pollIntervalMs, deadline - this.now()));
+        }
+      } catch (error) {
+        if (error instanceof RedisBridgeError) throw error;
+        lastError = error;
+      } finally {
+        if (client?.isOpen) await client.close();
+      }
+    }
+    if (lastError !== undefined) throw new RedisBridgeError("INTERNAL", "Redis world bridge connection failed", { cause: lastError });
+    throw new RedisBridgeError("TIMEOUT", "Timed out waiting for the Paper world response");
   }
 
   async getSnapshot<T>(snapshotKey: string, validator: SnapshotValidator<T>): Promise<T> {
