@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { validateState } from "@festas/city-planner";
-import { ARCHETYPE_IDS, fitPlan, generatePlan, Heightfield } from "@festas/masterplan";
+import { ALLOWED_MATERIALS, ARCHETYPE_IDS, fitPlan, generatePlan, Heightfield } from "@festas/masterplan";
 import { decodeStamp } from "@festas/shared";
 import { scanColumn } from "./giga/read.js";
 import { makeTiles, pickTile, tileRect } from "./giga/packages.js";
-import { stampRequest, stampTile, terrainReader, tileSettled } from "./giga/stamp.js";
+import { denialSlug, stampRequest, stampTile, terrainReader, tileSettled } from "./giga/stamp.js";
+import { paperState } from "./project-batch.js";
 
 const terrain = (preset: "hills" | "coast" | "flat" | "forest", size = 320, seed = 7) =>
   Heightfield.synthetic({ seed, minX: -size / 2, minZ: -size / 2, width: size, depth: size, preset });
@@ -76,7 +77,7 @@ test("a stamp is the whole tile in apply order, made of valid states inside the 
   const request = stampRequest("world", tile.blocks, 1_700_000_000_000);
   assert.equal(request.operation, "build.stamp");
   assert.equal(request.count, tile.blocks.length);
-  assert.deepEqual(decodeStamp(request).map(b => [b.position, b.state]), tile.blocks.map(b => [b.position, b.state]), "the bridge applies the order it was sent");
+  assert.deepEqual(decodeStamp(request).map(b => [b.position, b.state]), tile.blocks.map(b => [b.position, paperState(b.state)]), "the bridge applies the order it was sent");
 });
 
 test("ground cover is cleared where the plan lays its surface, so no grass tufts grow through plazas and floors", () => {
@@ -97,4 +98,74 @@ test("a tile counts as settled unless the bridge refused a real share of it", ()
   assert.ok(tileSettled({ applied: 9_000, skipped: 100, refused: 7 }, 9_107), "a handful of stubborn blocks is fine");
   assert.ok(!tileSettled({ applied: 9_000, skipped: 100, refused: 400 }, 9_500));
   assert.ok(!tileSettled({ applied: 100, skipped: 0, refused: 0, failed: "TIMEOUT" }, 9_500), "an error is never settled");
+});
+
+/**
+ * The bridge's static rules for a palette entry, as `BuildRules.isAllowedState` and the interactive-block check of
+ * `StampService.start` state them (plugins/paper-ai-bridge): one entry that fails turns the whole stamp away.
+ * Keep it in step with the Java lists.
+ */
+const BRIDGE_FORBIDDEN = new Set(["air", "cave_air", "void_air", "water", "lava", "flowing_water", "flowing_lava", "tnt", "spawner", "trial_spawner",
+  "command_block", "chain_command_block", "repeating_command_block", "structure_block", "structure_void", "jigsaw", "bedrock", "barrier",
+  "end_portal", "end_gateway", "nether_portal", "fire", "soul_fire", "end_crystal", "iron_door", "iron_trapdoor"]);
+const BRIDGE_CONTAINERS = new Set(["chest", "trapped_chest", "ender_chest", "barrel", "hopper", "furnace", "blast_furnace", "smoker", "dispenser",
+  "dropper", "brewing_stand", "crafter", "lectern", "decorated_pot", "chiseled_bookshelf", "beacon"]);
+const BRIDGE_MECHANICAL = new Set(["lever", "repeater", "comparator", "note_block", "daylight_detector", "observer", "piston", "sticky_piston",
+  "redstone_wire", "redstone_torch", "redstone_wall_torch", "tripwire_hook", "target", "crafting_table", "cartography_table", "fletching_table",
+  "smithing_table", "loom", "stonecutter", "grindstone", "enchanting_table", "respawn_anchor", "cake", "jukebox", "command_block", "bell", "lodestone",
+  "conduit", "cauldron", "composter"]);
+const BRIDGE_WORKSTATIONS = new Set(["crafting_table", "cartography_table", "fletching_table", "smithing_table", "loom", "stonecutter", "grindstone", "anvil", "cauldron"]);
+const bridgeAllowed = new Set([...ALLOWED_MATERIALS].map(name => paperState(`minecraft:${name}`)));
+
+function bridgeRefusal(state: string): string | undefined {
+  if (state === "minecraft:air") return undefined;
+  if (state.length > 256 || !/^[a-z0-9_.-]+:[a-z0-9_./-]+(?:\[[a-z0-9_.,=-]+\])?$/.test(state)) return "malformed";
+  const material = state.split("[")[0]!, name = material.replace(/^minecraft:/, "");
+  if (!material.startsWith("minecraft:") || BRIDGE_FORBIDDEN.has(name) || BRIDGE_CONTAINERS.has(name) || name.endsWith("_shulker_box")) return "forbidden";
+  if (state.includes("waterlogged=true")) return "waterlogged";
+  if (!bridgeAllowed.has(material)) return "not on the allowlist";
+  const mechanical = BRIDGE_MECHANICAL.has(name) || ["_button", "_pressure_plate", "_bed", "anvil", "_sign_post"].some(suffix => name.endsWith(suffix));
+  const simple = BRIDGE_WORKSTATIONS.has(name) || ["_sign", "_wall_sign", "_banner", "_wall_banner", "_torch", "_lantern", "_door", "_trapdoor", "_fence_gate"].some(suffix => name.endsWith(suffix))
+    || ["flower_pot", "torch", "lantern", "glowstone", "sea_lantern", "redstone_lamp", "shroomlight"].includes(name);
+  return mechanical && !simple ? "interactive" : undefined;
+}
+
+test("a stamp speaks the server's block names: chain is iron_chain, and nothing else the planner builds is turned away", () => {
+  assert.equal(bridgeRefusal("minecraft:chain[axis=y]"), "not on the allowlist", "the server's allowlist knows chains as iron_chain only");
+  const request = stampRequest("world", [{ position: [0, 70, 0], state: "minecraft:chain[axis=y]" }, { position: [1, 70, 0], state: "minecraft:stone" },
+    { position: [2, 70, 0], state: "minecraft:lantern[hanging=true,waterlogged=false]" }], 1_700_000_000_000);
+  assert.deepEqual(request.palette, ["minecraft:iron_chain[axis=y]", "minecraft:stone", "minecraft:lantern[hanging=true,waterlogged=false]"]);
+
+  // Chandeliers, bell ropes and rigging made one tile in ten unbuildable before: every palette of the real plans must pass.
+  let chains = 0, tiles = 0;
+  for (const [archetype, kit, preset] of [["harbor_town", "harbor_brick", "coast"], ["citadel_city", "gothic_stone", "hills"],
+    ["monastery_gardens", "timber_town", "forest"], ["ruined_realm", "pale_elven", "hills"]] as const) {
+    const hf = terrain(preset, 360, 11);
+    const { plan, raster } = fitPlan(generatePlan(archetype, { seed: 5, hf, center: [0, 0], radius: 130, kit, name: "Probe", concept: "probe" }), hf);
+    const grid = makeTiles(raster);
+    for (let index = 0; index < grid.state.length; index++) {
+      if (grid.state[index] === "s") continue;
+      const tile = stampTile({ plan, raster, hf, rect: tileRect(grid, index) });
+      if (tile.kind !== "ready") continue;
+      tiles++;
+      const palette = stampRequest("world", tile.blocks, 1_700_000_000_000).palette;
+      if (palette.some(state => state.startsWith("minecraft:iron_chain"))) chains++;
+      for (const state of palette) assert.equal(bridgeRefusal(state), undefined, `${archetype}/${kit}: ${state}`);
+    }
+  }
+  assert.ok(chains >= 3 && tiles >= 40, `${chains} of ${tiles} tiles carry a chain`);
+});
+
+test("the bridge's reason for turning a stamp away becomes one fixed word", () => {
+  assert.equal(denialSlug("A stamp block is not in the configured safe allowlist"), "allowlist");
+  assert.equal(denialSlug("Stamp block state is invalid"), "invalid-state");
+  assert.equal(denialSlug("Stamp block state is not placeable"), "unplaceable");
+  assert.equal(denialSlug("Interactive block states are forbidden"), "interactive");
+  assert.equal(denialSlug("Stamp palette entries must be unique"), "duplicate");
+  assert.equal(denialSlug("Stamp palette entry is invalid"), "schema");
+  assert.equal(denialSlug("Stamp request contains unknown or missing fields"), "schema");
+  assert.equal(denialSlug("Build actor unavailable"), "no-actor");
+  assert.equal(denialSlug("Stamp data is not valid base64"), "data");
+  assert.equal(denialSlug("claimed"), "other");
+  assert.equal(denialSlug(undefined), "other");
 });

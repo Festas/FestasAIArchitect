@@ -412,6 +412,104 @@ test("a bridge that does not know stamps makes the architect fall back to the wa
   assert.equal(parseMeta(db.getGiga(id)!.meta).stats.blocks, 0);
 });
 
+test("a tile the bridge turns away says why, in the log and in the chronicle", async t => {
+  const db = new BotDatabase(":memory:");
+  const id = buildingProject(db, "why");
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: unknown) => { lines.push(String(line)); });
+  let first = true;
+  const host = stampingHost(syntheticWorld(1_000), clock, log, {
+    zones: () => [],
+    stamp: async blocks => {
+      if (first) { first = false; return { applied: 0, skipped: 0, refused: 0, failed: "DENIED", detail: "A stamp block is not in the configured safe allowlist" }; }
+      return { applied: blocks.length, skipped: 0, refused: 0 };
+    }
+  });
+  const giga = new GigaBuilder(db, "why", GIGA_DEFAULTS);
+  assert.equal(await giga.step(host, 12), "giga-stamped");
+  assert.ok(lines.includes("Architect gigabuild stamp failed (DENIED)"), "the existing line stays as it is");
+  assert.ok(lines.includes("Architect gigabuild stamp denied (allowlist)"), lines.join(" | "));
+  assert.ok(log.notes.some(n => n.includes("abgelehnt (DENIED)") && n.includes("Grund: A stamp block is not in the configured safe allowlist")));
+  assert.equal(parseMeta(db.getGiga(id)!.meta).stats.partial, 1);
+});
+
+/** A finished project with `holes` tiles left partial, and a road leg that starts inside it, as a gigabuild leaves them. */
+function completedWithHoles(db: BotDatabase, scope: string, holes: number, kit?: string) {
+  const id = buildingProject(db, scope);
+  const row = db.getGiga(id)!;
+  const meta = parseMeta(row.meta);
+  const state = [...meta.tiles!.state].map(c => c === "." ? "d" : c);
+  const open = state.flatMap((c, i) => c === "d" ? [i] : []);
+  for (const i of open.slice(0, holes)) state[i] = "p";
+  meta.tiles = { ...meta.tiles!, state: state.join("") };
+  meta.stage = "done"; meta.stats.partial = holes; meta.stats.blocks = 5_000;
+  if (kit) meta.kit = kit;
+  db.putGiga({ ...row, status: "complete", meta: JSON.stringify(meta), updatedAt: 2 });
+  const road = emptyMeta("road-1", [0, 0], 4);
+  Object.assign(road, { name: "Fernweg 1 von Probe", stage: "done", center: [70, 0], archetype: "fernweg", leg: { to: [900, 0], parent: id, ordinal: 1, kit: "timber_town" } });
+  db.putGiga({ id: road.id, scope, status: "complete", name: road.name, meta: JSON.stringify(road), plan: "", terrain: "", raster: "", createdAt: 3, updatedAt: 3 });
+  db.setArchitectMeta(`${scope}gigaNext`, "1800000000000");
+  return id;
+}
+
+test("tiles the bridge had turned away are laid again, once, and the project closes without starting anything new", async () => {
+  const db = new BotDatabase(":memory:");
+  // Nine holes: some tile of the second pass would take the count to a multiple of eight, which is announced in the first pass.
+  const id = completedWithHoles(db, "mend", 9);
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const host = stampingHost(syntheticWorld(1_000), clock, log, { zones: () => [] });
+  const giga = new GigaBuilder(db, "mend", GIGA_DEFAULTS);
+  assert.equal(giga.want({ works: 12, now: clock.now }).active, false, "nothing is reopened for a bridge that cannot stamp");
+  assert.equal(giga.want({ works: 12, now: clock.now, stamping: true }).active, true, "the nine tiles are on the list again");
+  assert.equal(db.getGiga(id)!.status, "building");
+  const outcomes: string[] = [];
+  for (let tick = 0; tick < 8 && db.getGiga(id)!.status !== "complete"; tick++) { outcomes.push((await giga.step(host, 12))!); clock.now += 5_000; }
+  assert.deepEqual(outcomes, ["giga-stamped", "giga-stamped", "giga-stamped", "giga-mended"]);
+  assert.equal(log.stamps.length, 9, "only the nine tiles are stamped");
+  const meta = parseMeta(db.getGiga(id)!.meta);
+  assert.ok(meta.mended && meta.mended > 0);
+  assert.equal(meta.stats.partial, 0);
+  assert.ok(!meta.tiles!.state.includes("p") && !meta.tiles!.state.includes("."));
+  assert.equal(meta.stats.blocks, 5_000 + log.stamps.reduce((a, b) => a + b, 0));
+  assert.equal(giga.projects().filter(p => p.meta?.leg).length, 1, "no second road is started");
+  assert.equal(db.getArchitectMeta("mendgigaNext"), "1800000000000", "the rest before the next project is not restarted");
+  assert.equal(giga.lessons().history.length, 0, "the project is not entered into the lessons twice");
+  assert.ok(log.notes.some(n => n.includes("nachgebessert")) && log.said.length === 0);
+  assert.equal(giga.want({ works: 12, now: clock.now, stamping: true }).active, false, "a project is mended only once");
+});
+
+test("a tile that is turned away again stays partial and is not retried for ever", async () => {
+  const db = new BotDatabase(":memory:");
+  const id = completedWithHoles(db, "again", 2);
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const host = stampingHost(syntheticWorld(1_000), clock, log, {
+    zones: () => [],
+    stamp: async () => { log.stamps.push(1); return { applied: 0, skipped: 0, refused: 0, failed: "DENIED", detail: "A stamp block is not in the configured safe allowlist" }; }
+  });
+  const giga = new GigaBuilder(db, "again", GIGA_DEFAULTS);
+  assert.equal(giga.want({ works: 12, now: clock.now, stamping: true }).active, true);
+  for (let tick = 0; tick < 6 && db.getGiga(id)!.status !== "complete"; tick++) { await giga.step(host, 12); clock.now += 5_000; }
+  const meta = parseMeta(db.getGiga(id)!.meta);
+  assert.equal(db.getGiga(id)!.status, "complete");
+  assert.equal(log.stamps.length, 2);
+  assert.equal(meta.stats.partial, 2);
+  assert.equal(meta.tiles!.state.split("p").length - 1, 2);
+  assert.equal(giga.want({ works: 12, now: clock.now, stamping: true }).active, false);
+});
+
+test("a finished project whose style does not fit its ground is not extended", async () => {
+  const db = new BotDatabase(":memory:");
+  const id = completedWithHoles(db, "style", 2, "sunlit_sandstone");
+  const giga = new GigaBuilder(db, "style", GIGA_DEFAULTS);
+  assert.equal(giga.want({ works: 12, now: 1_700_000_000_000, stamping: true }).active, false, "sandstone on green land is left as it is");
+  assert.equal(db.getGiga(id)!.status, "complete");
+  assert.equal(parseMeta(db.getGiga(id)!.meta).mended, undefined);
+});
+
 test("the live map shows the candidates of the search, then the chosen site, in a form the atlas accepts", () => {
   const db = new BotDatabase(":memory:");
   const meta = emptyMeta("proj-map", [0, 0], 3);

@@ -638,7 +638,7 @@ export class SettlementLoop {
       const target = free && this.bridgeBuild && this.planner.critiqueReady?.() && this.planner.critique ? this.state.reviewTarget() : undefined;
       const grand = this.bridgeBuild && this.landmarkDue();
       const scout = inTown && plan && works > 0 && Date.now() >= Number(this.db.getArchitectMeta(this.key+"scoutAfter") ?? 0);
-      const gigaWant = this.giga && this.bridgeBuild ? this.giga.want({ works, now: Date.now() }) : undefined;
+      const gigaWant = this.giga && this.bridgeBuild ? this.giga.want({ works, now: Date.now(), stamping: Boolean(this.frontier && this.reader.applyStamp) }) : undefined;
       const decision = this.director.decide({ infrastructure:inTown && (!plan || plan.streets.some(s => !this.db.getArchitectCell(s.i,s.j))),
         available:free,grand,weak:Boolean(weak),rebuild,survey:Boolean(scout),works,
         giga:Boolean(gigaWant?.ready),gigaActive:Boolean(gigaWant?.active),

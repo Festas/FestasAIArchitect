@@ -194,17 +194,20 @@ if (has("city_chronicle")) console.log(`architect_chronicle_projects=${db.prepar
 if (has("districts")) console.log(`architect_districts=${db.prepare("SELECT COUNT(*) n FROM districts").get().n}`);
 if (has("giga_projects")) {
   // Counts and fixed identifiers only: no names, coordinates or stored JSON.
-  const rows = db.prepare("SELECT status, meta FROM giga_projects ORDER BY updated_at DESC LIMIT 4").all();
+  // The newest big projects come first, then the newest road legs: every project spawns several legs, which would crowd it out.
+  const parsed = db.prepare("SELECT status, meta FROM giga_projects ORDER BY updated_at DESC LIMIT 40").all().flatMap(r => {
+    try { const m = JSON.parse(r.meta); return m && typeof m === "object" ? [{ status: r.status, m }] : []; } catch { return []; }
+  });
+  const rows = [...parsed.filter(r => !r.m.leg).slice(0, 3), ...parsed.filter(r => r.m.leg).slice(0, 3)];
   console.log(`architect_giga_projects=${db.prepare("SELECT COUNT(*) n FROM giga_projects").get().n}`);
-  for (const r of rows) {
-    if (!/^(scouting|planning|building|complete|abandoned)$/.test(r.status)) continue;
-    try {
-      const m = JSON.parse(r.meta), state = String(m.tiles?.state ?? ""), count = c => state.split(c).length - 1;
-      const kind = /^[a-z_]{1,32}$/.test(m.archetype ?? "") ? m.archetype : "none";
-      const stage = /^[a-z]{1,12}$/.test(m.stage ?? "") ? m.stage : "unknown";
-      const macro = m.macro && /^[a-z]{1,12}$/.test(m.macro.phase ?? "") ? ` macro:${m.macro.phase}/${Number(m.macro.round) || 0} field:${Array.isArray(m.macro.field) ? m.macro.field.length : 0} regions:${Number(m.macro.loaded) || 0}/${Number(m.macro.wanted) || 0} pregens:${Number(m.macro.pregens) || 0} restarts:${Number(m.macro.restarts) || 0}` : "";
-      console.log(`architect_giga=${r.status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0}${macro}`);
-    } catch {}
+  for (const { status, m } of rows) {
+    if (!/^(scouting|planning|building|complete|abandoned)$/.test(status)) continue;
+    const state = String(m.tiles?.state ?? ""), count = c => state.split(c).length - 1;
+    const kind = /^[a-z_]{1,32}$/.test(m.archetype ?? "") ? m.archetype : "none";
+    const kit = /^[a-z_]{1,32}$/.test(m.kit ?? "") ? m.kit : "none";
+    const stage = /^[a-z]{1,12}$/.test(m.stage ?? "") ? m.stage : "unknown";
+    const macro = m.macro && /^[a-z]{1,12}$/.test(m.macro.phase ?? "") ? ` macro:${m.macro.phase}/${Number(m.macro.round) || 0} field:${Array.isArray(m.macro.field) ? m.macro.field.length : 0} regions:${Number(m.macro.loaded) || 0}/${Number(m.macro.wanted) || 0} pregens:${Number(m.macro.pregens) || 0} restarts:${Number(m.macro.restarts) || 0}` : "";
+    console.log(`architect_giga=${status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} kit:${kit} radius:${Number(m.radius) || 0} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0} refused:${Number(m.stats?.refused) || 0}${m.mended ? " mended:1" : ""}${macro}`);
   }
 }
 if (has("design_reviews")) {
@@ -277,6 +280,8 @@ JS
     /Architect atlas unavailable$/ { atlas_unavailable++ }
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
+    /Architect gigabuild abandon reason \((clash|errors|search|tour|leg-start|leg-route)\)$/ { gabwhy[substr($NF, 2, length($NF) - 2)]++ }
+    /Architect gigabuild stamp denied \((allowlist|schema|invalid-state|unplaceable|interactive|duplicate|no-actor|data|other)\)$/ { gdenied[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild stamp failed \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)$/ { gstampfail[substr($NF, 2, length($NF) - 2)]++ }
     match($0, /Architect gigabuild (survey|stamping) unavailable \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)/) {
       k = substr($0, RSTART + 20, RLENGTH - 20); sub(/ unavailable \(/, "_", k); sub(/\)$/, "", k); gdown[k]++
@@ -321,7 +326,9 @@ JS
       for (c in reloc_why) printf "architect_bridge_relocation_denied_%s=%d\n", c, reloc_why[c]
       for (c in grej) printf "architect_giga_rejected_%s=%d\n", c, grej[c]
       for (c in gab) printf "architect_giga_abandoned_%s=%d\n", c, gab[c]
+      for (c in gabwhy) printf "architect_giga_abandon_%s=%d\n", c, gabwhy[c]
       for (c in gstampfail) printf "architect_giga_stamp_failed_%s=%d\n", c, gstampfail[c]
+      for (c in gdenied) printf "architect_giga_stamp_denied_%s=%d\n", c, gdenied[c]
       for (c in gdown) printf "architect_giga_unavailable_%s=%d\n", c, gdown[c]
       for (c in gstepfail) printf "architect_giga_step_failed_%s=%d\n", c, gstepfail[c]
       for (c in gwalk) printf "architect_giga_walk_%s=%d\n", c, gwalk[c]

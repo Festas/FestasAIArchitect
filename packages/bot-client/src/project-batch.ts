@@ -33,7 +33,8 @@ const SOIL = new Set(["grass_block", "dirt", "coarse_dirt", "rooted_dirt", "podz
 const MEADOW = /^(short_grass|tall_grass|fern|large_fern|short_dry_grass|tall_dry_grass|leaf_litter|pink_petals|wildflowers|bush|firefly_bush|dandelion|poppy|blue_orchid|allium|azure_bluet|red_tulip|orange_tulip|white_tulip|pink_tulip|oxeye_daisy|cornflower|lily_of_the_valley|moss_carpet)$/;
 
 // Mineflayer speaks 1.21.4 through ViaBackwards; the Paper registry renamed chain in 1.21.9.
-const paperState = (state:string) => state.replace(/^minecraft:chain(?=\[|$)/,"minecraft:iron_chain");
+/** A block state as the server names it; every request the bridge reads (apply, stamp) goes through this. */
+export const paperState = (state:string) => state.replace(/^minecraft:chain(?=\[|$)/,"minecraft:iron_chain");
 
 /**
  * Whether the observed block fulfils a target. Terrain targets are organic: any soil satisfies grass or dirt,

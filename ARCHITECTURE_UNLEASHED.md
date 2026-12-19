@@ -402,7 +402,10 @@ Ziel `gigabuild`. Aufbau, Zustandsmaschine, Grenzen: [`docs/GIGABUILD.md`](docs/
 (`masterplan/biome.ts`), und Sperrzonen (Heimatsiedlung, andere Werke) schließen Plätze aus (`giga/zones.ts`). Gebaut wird
 Kachel für Kachel mit **einer** Anfrage `build.stamp` (bis 120.000 Blöcke, einmal vorab geprüft, in Scheiben nach Server-MSPT
 gesetzt), statt Stand für Stand zu laufen. Planen darf lange dauern (mindestens drei Revisionsrunden), Bauen soll zügig
-gehen. Die Verträge stehen in [`docs/DATA_CONTRACTS.md`](docs/DATA_CONTRACTS.md) (`build.stamp` v4, `world.*` v1).
+gehen. Die Anfrage trägt die Blocknamen des Servers (`chain` → `iron_chain`): ein einziger der Bridge unbekannter
+Paletteneintrag ließe sie die ganze Kachel abweisen, und ein Test prüft jede Palette echter Pläne gegen ihre statischen
+Regeln. Abgewiesene Kacheln setzt ein fertiges Projekt in einer zweiten Runde nach (`GigaBuilder.reopen`). Die Verträge
+stehen in [`docs/DATA_CONTRACTS.md`](docs/DATA_CONTRACTS.md) (`build.stamp` v4, `world.*` v1).
 
 ## IPC, Ausführung und Abnahme
 

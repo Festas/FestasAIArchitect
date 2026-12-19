@@ -127,6 +127,8 @@ export interface GigaMeta {
   approvedScore?: number;
   lesson?: string;
   link?: { to: [number, number]; built: boolean };
+  /** When the tiles the bridge had turned away were reopened for a second pass (done at most once per project). */
+  mended?: number;
 }
 
 export const emptyMeta = (id: string, home: [number, number], seed: number): GigaMeta => ({

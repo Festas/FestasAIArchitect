@@ -15,7 +15,7 @@ import { buildPackage, makeTiles, pickTile, setTile, splitRect, tally, tileCente
 import { botReader, scanArea } from "./read.js";
 import { findRoute } from "./route.js";
 import { SEEK_DEFAULTS, SiteSeeker, type SeekConfig, type SeekResult } from "./seek.js";
-import { STAMP_SOFT_MAX, stampTile, tileSettled, type StampOutcome } from "./stamp.js";
+import { denialSlug, STAMP_SOFT_MAX, stampTile, tileSettled, type StampOutcome } from "./stamp.js";
 import { RegionCache, type WorldSurvey } from "./survey.js";
 import { emptyLessons, emptyMeta, parseMeta, TILE, type GigaLessons, type GigaMeta } from "./types.js";
 import { around, corridor, rectGap, touching, type Exclusion } from "./zones.js";
@@ -92,6 +92,8 @@ const codeOf = (error: unknown) => {
 
 export class GigaBuilder {
   private readonly loaded = new Map<string, Loaded>();
+  /** Finished projects already looked at for a second pass in this run. */
+  private readonly mendChecked = new Set<string>();
   private readonly seeker: SiteSeeker;
   /** The bridge could not answer a survey or a stamp: the physical way is used until then. */
   private surveyDownUntil = 0;
@@ -179,14 +181,43 @@ export class GigaBuilder {
   /**
    * What the director needs to know before it picks a goal. An active project always keeps the goal, even while it
    * waits for the free quota: the bot stands still instead of improvising ordinary houses on the project site.
+   * `stamping` tells whether the bridge can stamp; only then is a finished project's turned-away tiles reopened.
    */
-  want(info: { works: number; now: number }) {
+  want(info: { works: number; now: number; stamping?: boolean }) {
+    if (info.stamping && info.now >= this.stampDownUntil && !this.head()) this.reopen(info.now);
     const h = this.head();
     if (!h) {
       const next = Number(this.db.getArchitectMeta(this.scope + NEXT) ?? 0);
       return { active: false, ready: info.works >= this.cfg.minWorks && info.now >= next, planning: false };
     }
     return { active: true, ready: true, planning: h.status === "planning" };
+  }
+
+  /**
+   * Gives a finished project a second pass over the tiles that were left partial, once. Tiles the bridge turned away as a
+   * whole (a block in them its allowlist did not know) were skipped without a trace; a stamp is idempotent, so laying them
+   * again is safe, and the project then closes quietly: no new Fernweg, no new cooldown, no second chronicle entry.
+   * Only a project whose style fits its ground is finished (the test of the overlap check), and each is looked at once.
+   */
+  private reopen(now: number): boolean {
+    for (const row of this.db.listGiga(this.scope)) {
+      if (row.status !== "complete" || this.mendChecked.has(row.id)) continue;
+      let meta: GigaMeta;
+      try { meta = parseMeta(row.meta); } catch { continue; }
+      if (meta.leg || meta.mended || !meta.tiles?.state.includes("p")) continue;
+      this.mendChecked.add(row.id);
+      const loaded = this.load(row.id);
+      if (!loaded?.hf || !loaded.plan || !loaded.raster) continue;
+      const shares = meta.kit ? siteShares(loaded.hf, meta.center, Math.max(30, meta.radius), 12) : undefined;
+      if (shares && kitFit(meta.kit!, shares) === 0) continue;
+      meta.mended = now;
+      meta.tiles = { ...meta.tiles, state: meta.tiles.state.replace(/p/g, ".") };
+      meta.stats.partial = 0;
+      meta.stage = "build"; meta.current = undefined; meta.failures = 0; meta.hops = 0;
+      this.saveMeta(meta, now);
+      return true;
+    }
+    return false;
   }
 
   private load(id: string): Loaded | undefined {
@@ -245,9 +276,9 @@ export class GigaBuilder {
       this.db.setGigaMeta(head.id, "abandoned", head.meta, now);
       return "giga-corrupt";
     }
-    if (!meta.leg) {
+    if (!meta.leg && !meta.mended) {
       const clash = this.clash(host, meta);
-      if (clash) return this.abandon(host, meta, clash);
+      if (clash) return this.abandon(host, meta, clash, "clash");
     }
     if (meta.stage !== "build" && meta.stage !== "scout" && meta.atelier.waitUntil > now) return "giga-waiting";
     try {
@@ -264,13 +295,14 @@ export class GigaBuilder {
     } catch (error) {
       meta.failures++;
       console.warn(`Architect gigabuild step failed (${meta.stage}): ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
-      if (meta.failures >= 8) return this.abandon(host, meta, "Die Arbeit hakt immer wieder; ich lasse das Projekt ruhen.");
+      if (meta.failures >= 8) return this.abandon(host, meta, "Die Arbeit hakt immer wieder; ich lasse das Projekt ruhen.", "errors");
       this.saveMeta(meta, now);
       return "giga-error";
     }
   }
 
-  private abandon(host: GigaHost, meta: GigaMeta, reason: string) {
+  /** `why` is the reason as one fixed word for the logs; `reason` is the German sentence for the chronicle. */
+  private abandon(host: GigaHost, meta: GigaMeta, reason: string, why: "clash" | "errors" | "search" | "tour" | "leg-start" | "leg-route") {
     const now = host.now();
     // A fruitless search for a site is retried sooner than a project that broke down while building.
     const wait = meta.stage === "scout" && !meta.leg ? Math.min(this.cfg.cooldownMs / 3, 20 * 60_000) : Math.max(this.cfg.cooldownMs / 3, 30 * 60_000);
@@ -278,6 +310,7 @@ export class GigaBuilder {
     this.saveMeta(meta, now, "abandoned");
     this.db.setArchitectMeta(this.scope + NEXT, String(now + wait));
     console.info(`Architect gigabuild abandoned (${wait < 30 * 60_000 ? "no-site" : "failed"})`);
+    console.info(`Architect gigabuild abandon reason (${why})`);
     host.note(`Projekt „${meta.name}“ aufgegeben: ${reason}`);
     return "giga-abandoned";
   }
@@ -396,7 +429,7 @@ export class GigaBuilder {
       console.warn(`Architect gigabuild survey unavailable (${codeOf(error)}): ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
       return undefined;
     }
-    if (result.kind === "none") return this.abandon(host, meta, result.reason);
+    if (result.kind === "none") return this.abandon(host, meta, result.reason, "search");
     if (result.kind === "chosen") {
       meta.center = result.center;
       return this.finishScout(host, meta, result.hf);
@@ -414,7 +447,7 @@ export class GigaBuilder {
     }
     if (!meta.scout.waypoints.length) {
       const pick = this.candidate(host, meta);
-      if (!pick || meta.scout.tries >= 6) return this.abandon(host, meta, "Ich finde keinen geeigneten Platz in Reichweite.");
+      if (!pick || meta.scout.tries >= 6) return this.abandon(host, meta, "Ich finde keinen geeigneten Platz in Reichweite.", "tour");
       meta.center = pick;
       meta.scout.waypoints = this.tour(pick, this.cfg.scanRadius - 20);
       meta.scout.next = 0; meta.scout.stuck = 0;
@@ -670,7 +703,7 @@ export class GigaBuilder {
     const p = host.bot.entity.position;
     if (meta.current?.queued && !this.hasJob(meta)) meta.current = undefined;
     const index = meta.current?.tile ?? pickTile(tiles, [p.x, p.z], meta.center);
-    if (index === undefined) return meta.leg ? this.legBuilt(host, meta) : this.complete(host, meta, loaded.plan);
+    if (index === undefined) return this.finished(host, meta, loaded.plan);
     const parts = meta.current?.parts ?? [tileRect(tiles, index)];
     const rect = parts[0]!;
     const cx = (rect.minX + rect.maxX + 1) / 2, cz = (rect.minZ + rect.maxZ + 1) / 2;
@@ -737,7 +770,7 @@ export class GigaBuilder {
       const index = meta.current?.tile ?? pickTile(meta.tiles!, meta.center, meta.center);
       if (index === undefined) {
         this.saveMeta(meta, host.now());
-        return meta.leg ? this.legBuilt(host, meta) : this.complete(host, meta, loaded.plan);
+        return this.finished(host, meta, loaded.plan);
       }
       const rect = tileRect(meta.tiles!, index);
       if (!meta.current) meta.current = { tile: index, startedAt: host.now(), blocks: 0, parts: [rect], queued: false };
@@ -787,7 +820,7 @@ export class GigaBuilder {
     if (mark === "p") meta.stats.partial++;
     meta.current = undefined; meta.failures = 0; this.stampErrors = 0;
     const t = tally(meta.tiles);
-    if ((t.done + t.partial) % 8 === 0) host.say(`„${meta.name}“: ${t.done + t.partial} von ${t.total - t.skipped} Abschnitten stehen.`);
+    if (!meta.mended && (t.done + t.partial) % 8 === 0) host.say(`„${meta.name}“: ${t.done + t.partial} von ${t.total - t.skipped} Abschnitten stehen.`);
   }
 
   /**
@@ -799,6 +832,7 @@ export class GigaBuilder {
     const code = outcome.failed!;
     const hold = (ms: number) => { meta.current = { ...meta.current!, retryAt: now + ms }; };
     console.info(`Architect gigabuild stamp failed (${code})`);
+    if (code === "DENIED") console.info(`Architect gigabuild stamp denied (${denialSlug(outcome.detail)})`);
     if (code === "PAUSED" || code === "TPS" || code === "LIMIT" || code === "PLAYER_PRESENT" || code === "CONFLICT" || code === "JOURNAL") {
       hold(code === "LIMIT" ? 60_000 : 20_000);
       return "giga-stamp-wait";
@@ -821,7 +855,7 @@ export class GigaBuilder {
       hold(5_000);
       return "giga-stamp-wait";
     }
-    host.note(`Abschnitt ${index + 1} wurde vom Server abgelehnt (${code}); ich lasse ihn aus.`);
+    host.note(`Abschnitt ${index + 1} wurde vom Server abgelehnt (${code}); ich lasse ihn aus.${outcome.detail ? ` Grund: ${outcome.detail.slice(0, 120)}` : ""}`);
     this.finishTile(host, meta, index, "p");
     return undefined;
   }
@@ -831,6 +865,20 @@ export class GigaBuilder {
     this.saveMeta(meta, host.now(), "complete");
     this.afterLeg(host, meta);
     return "giga-leg-built";
+  }
+
+  /** No tile is left: a road leg hands over to the next one, a project in its second pass closes quietly, any other one is completed. */
+  private finished(host: GigaHost, meta: GigaMeta, plan: MasterPlan) {
+    if (meta.leg) return this.legBuilt(host, meta);
+    return meta.mended ? this.mended(host, meta) : this.complete(host, meta, plan);
+  }
+
+  private mended(host: GigaHost, meta: GigaMeta) {
+    const t = tally(meta.tiles!);
+    meta.stage = "done";
+    this.saveMeta(meta, host.now(), "complete");
+    host.note(`„${meta.name}“ ist nachgebessert: ${t.done} Abschnitte stehen${t.partial ? `, ${t.partial} bleiben unvollständig` : ""}.`);
+    return "giga-mended";
   }
 
   private hasJob(meta: GigaMeta) {
@@ -865,7 +913,7 @@ export class GigaBuilder {
     const rect = meta.current.parts[0]!;
     this.advanceTile(host, meta, meta.current.tile, meta.current.parts, rect, complete ? "d" : "p", built);
     const t = tally(meta.tiles!);
-    if ((t.done + t.partial) % 8 === 0) host.say(`„${meta.name}“: ${t.done + t.partial} von ${t.total - t.skipped} Abschnitten stehen.`);
+    if (!meta.mended && (t.done + t.partial) % 8 === 0) host.say(`„${meta.name}“: ${t.done + t.partial} von ${t.total - t.skipped} Abschnitten stehen.`);
   }
 
   private complete(host: GigaHost, meta: GigaMeta, plan: MasterPlan) {
@@ -923,7 +971,7 @@ export class GigaBuilder {
     const remote = Boolean(host.survey) && now >= this.surveyDownUntil;
     if (!remote && planarDistance([p.x, p.z], meta.center) > 14) {
       const result = await host.travel(meta.center[0], meta.center[1]);
-      if (result === "failed" && ++meta.scout.stuck >= 6) return this.abandon(host, meta, "Der Weg zum Startpunkt ist versperrt.");
+      if (result === "failed" && ++meta.scout.stuck >= 6) return this.abandon(host, meta, "Der Weg zum Startpunkt ist versperrt.", "leg-start");
       this.saveMeta(meta, now);
       return "giga-leg-travel";
     }
@@ -956,7 +1004,7 @@ export class GigaBuilder {
       route = findRoute(hf, [Math.round(meta.center[0]), Math.round(meta.center[1])], candidate, { margin: 30 });
       if (route && route.length >= 2) { end = candidate; break; }
     }
-    if (!route || !end) return this.abandon(host, meta, "Kein gangbarer Weg durch dieses Gelände.");
+    if (!route || !end) return this.abandon(host, meta, "Kein gangbarer Weg durch dieses Gelände.", "leg-route");
     const path = route.map(([x, z]) => [Math.round(x), Math.round(z)] as V2);
     const plan = legPlan(meta, path, leg.kit);
     const fitted = fitPlan(plan, hf);
