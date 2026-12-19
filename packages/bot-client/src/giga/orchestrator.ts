@@ -316,10 +316,19 @@ export class GigaBuilder {
     if (meta.scout.next === 1) {
       const quick = hf.stats({ minX: meta.center[0] - 110, minZ: meta.center[1] - 110, maxX: meta.center[0] + 110, maxZ: meta.center[1] + 110 }, 3);
       console.info(`Architect gigabuild site quick wet ${Math.round(quick.wet * 100)} steep ${Math.round(quick.steep * 100)} samples ${quick.samples}`);
-      if (quick.samples < 400 || quick.wet > 0.6 || quick.steep > 0.45) {
+      if (quick.samples < 400 || quick.wet > 0.6 || quick.steep > 0.35) {
         return quick.wet > 0.6 ? this.rejectSite(host, meta, "Zu viel Wasser.", "wet")
-          : quick.steep > 0.45 ? this.rejectSite(host, meta, "Zu steil.", "steep")
+          : quick.steep > 0.35 ? this.rejectSite(host, meta, "Zu steil.", "steep")
           : this.rejectSite(host, meta, "Zu wenig zu sehen.", "unseen");
+      }
+    }
+    // Mid-tour verdict: when the known part is already hopeless there is no point in scanning the rest of the ring.
+    if (meta.scout.next >= 5 && meta.scout.next < meta.scout.waypoints.length) {
+      const early = scoreSite(hf, meta.center, 150);
+      const known = early.metrics.known ?? 0;
+      if (known >= 0.25 && early.score / (0.25 + 0.75 * known) < 0.2) {
+        console.info(`Architect gigabuild site early steep ${Math.round((early.metrics.steep ?? 0) * 100)} wet ${Math.round((early.metrics.wet ?? 0) * 100)} known ${Math.round(known * 100)}`);
+        return this.rejectSite(host, meta, `Gelände ungeeignet (${early.notes.slice(0, 2).join(", ") || "Wertung niedrig"}).`, "unsuitable");
       }
     }
     this.saveAll(meta, now, { hf });
@@ -340,7 +349,7 @@ export class GigaBuilder {
     const stats = hf.stats(area, 4);
     if (stats.samples < 2000) return this.rejectSite(host, meta, "Zu wenig Gelände erfasst.", "unseen");
     const site = scoreSite(hf, meta.center, 150);
-    console.info(`Architect gigabuild site score ${Math.round(site.score * 100)} wet ${Math.round(stats.wet * 100)} samples ${stats.samples}`);
+    console.info(`Architect gigabuild site score ${Math.round(site.score * 100)} wet ${Math.round(stats.wet * 100)} steep ${Math.round((site.metrics.steep ?? 0) * 100)} flat ${Math.round((site.metrics.flat ?? 0) * 100)} samples ${stats.samples}`);
     if (site.score < 0.28) return this.rejectSite(host, meta, `Gelände ungeeignet (${site.notes.slice(0, 2).join(", ") || "Wertung niedrig"}).`, "unsuitable");
     hf.fillUnknown();
     meta.y = Math.round(hf.groundAt(meta.center[0], meta.center[1]));

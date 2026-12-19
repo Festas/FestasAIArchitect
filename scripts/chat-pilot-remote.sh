@@ -275,7 +275,8 @@ JS
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
     match($0, /Architect gigabuild site quick wet [0-9]+ steep [0-9]+ samples [0-9]+$/) { gquick = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gquick) }
-    match($0, /Architect gigabuild site score [0-9]+ wet [0-9]+ samples [0-9]+$/) { gscore = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gscore) }
+    match($0, /Architect gigabuild site early steep [0-9]+ wet [0-9]+ known [0-9]+$/) { gearly = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gearly) }
+    match($0, /Architect gigabuild site score [0-9]+ wet [0-9]+ steep [0-9]+ flat [0-9]+ samples [0-9]+$/) { gscore = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gscore) }
     match($0, /Architect gigabuild package (complete|partial) [0-9]+\/[0-9]+$/) { k = substr($0, RSTART + 28); split(k, parts, " "); gpkg[parts[1]]++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ landmark [0-9]+\/[0-9]+$/) { alprog = substr($0, RSTART + 19, RLENGTH - 19); gsub(/ /, ":", alprog) }
     match($0, /Architect model [a-z]+ gemini-[0-9a-z.-]+( unavailable \([a-z-]+\))?$/) { k = substr($0, RSTART + 16, RLENGTH - 16); gsub(/[ ()]+/, "_", k); sub(/_$/, "", k); amodel[k]++ }
@@ -312,6 +313,7 @@ JS
       for (c in gpkg) printf "architect_giga_package_%s=%d\n", c, gpkg[c]
       if (gquick) printf "architect_giga_site_quick=%s\n", gquick
       if (gscore) printf "architect_giga_site_score=%s\n", gscore
+      if (gearly) printf "architect_giga_site_early=%s\n", gearly
       if (quarry_released) printf "architect_quarry_released=%d\n", quarry_released
       for (c in acode) printf "architect_code_%s=%d\n", c, acode[c]
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
