@@ -121,8 +121,8 @@ export interface GigaMeta {
   failures: number;
   /** Travel steps taken toward the current waypoint or tile; a runaway count skips the target. */
   hops: number;
-  /** Present on road legs: the Fernweg built piece by piece toward `to`; `retried` is when a stretch that gave up unplanned was given a second try, `why` what kept it from its goal and `wet` that it started in water. */
-  leg?: { to: [number, number]; parent: string; ordinal: number; kit: string; end?: [number, number]; retried?: number; why?: RouteBlocker; wet?: boolean };
+  /** Present on road legs: the Fernweg built piece by piece toward `to`; `retried` is when a stretch that gave up unplanned was given another try, `router` the router version of that try (absent: 1), `why` what kept it from its goal and `wet` that it started in water. */
+  leg?: { to: [number, number]; parent: string; ordinal: number; kit: string; end?: [number, number]; retried?: number; router?: number; why?: RouteBlocker; wet?: boolean };
   stats: { blocks: number; tiles: number; partial: number; roads: number; refused?: number };
   /** Plan quality at approval and the post-mortem written at completion. */
   approvedScore?: number;

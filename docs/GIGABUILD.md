@@ -221,6 +221,9 @@ Anfrage nicht kennt) schickt eine Etappe weiterhin zum Laufen.
 **Zweiter Versuch.** Eine Etappe, die aufgab, bevor sie je geplant wurde (`leg.end` fehlt), wird **einmal** wieder geöffnet
 (`GigaBuilder.resume`, `leg.retried`), sobald der Bot nichts anderes zu tun hat und die Bridge stempeln kann. Sie hat nichts
 gebaut, also ist nichts rückgängig zu machen. Eine geplante Etappe und eine, die ihren zweiten Versuch hatte, bleiben, wie sie sind.
+Lernt der Router etwas Neues, steigt `ROUTER_VERSION` (1 bis zum Umweg, 2 mit dem Viadukt), und eine Etappe, deren Versuch mit
+einem älteren Router gemacht wurde, bekommt einen weiteren (`leg.router` hält die Version des Versuchs fest; fehlt es, gilt 1).
+So erreicht eine Verbesserung auch Wege, die vorher endeten, aber nie öfter als einmal je Version.
 
 ### 5. Lernen (`GigaLessons`)
 
@@ -360,17 +363,21 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   (`architect_llm_studio_failed_http-server`). Nach dem Code zählt ein 5xx als kurzer Quotenfehler und pausiert den ganzen
   Schlüssel; dass allein das die Wartezeit erklärt, ist nicht bewiesen. Seither tritt das Studio beim Entwerfen zurück
   (siehe „2. Atelier“, Punkt 4); ob die Wartezeit dadurch kürzer wird, zeigt das nächste Projekt.
-* **Zwei Fernweg-Ketten enden mit demselben Bild:** die des Dschungelprojekts nach der ersten Etappe (Etappe 2, noch 1 831
-  Blöcke bis nach Hause) und die des Klosterprojekts bei Etappe 12 (noch 2 060 Blöcke), beide `leg-route` mit
-  `failures:0 stuck:0`. Es lag also weder an Fehlern noch am Weg zum Start, sondern an der Route: In den fünf Richtungen und
-  auch mit Umweg fand sich keine. Die Ursache (Wasser oder Hang) war nicht zu sehen; dafür gibt es jetzt `why:`, und gegen
-  breites Wasser das Viadukt.
+* **Die Fernweg-Ketten endeten mit demselben Bild, auch nach dem zweiten Versuch:** Die Kette des Dschungelprojekts nach
+  der ersten Etappe (Etappe 2, noch 1 831 Blöcke bis nach Hause) und die des Klosterprojekts bei Etappe 12 (noch 2 060
+  Blöcke) endeten als `leg-route` mit `failures:0 stuck:0`. Es lag also weder an Fehlern noch am Weg zum Start, sondern an der
+  Route: In den fünf Richtungen und auch mit Umweg fand sich keine. Der zweite Versuch (`retried:1`, #157) lief danach auf
+  dem echten Server: Die Kette des Klosters kam von Etappe 12 bis Etappe 21 (noch 1 298 Blöcke), die des Holzstadtprojekts
+  bis Etappe 14 (noch 1 719), die des Dschungels blieb bei Etappe 2 (noch 1 831), und alle drei endeten erneut. Die Ursache
+  (Wasser oder Hang) war nicht zu sehen, denn der alte Code speicherte sie nicht; dafür gibt es jetzt `why:`, gegen breites
+  Wasser das Viadukt, und `ROUTER_VERSION` gibt diesen drei Ketten mit dem neuen Router einen weiteren Versuch.
 * **Freikontingent:** Ein Tageslimit-429 vom frühen Morgen sperrte den Schlüssel 24 Stunden lang, obwohl das Kontingent um
   08:00 UTC (Mitternacht Pacific) neu beginnt. Seit der Korrektur sperrt ein Tageslimit nur bis zur nächsten Erneuerung.
   Live bestätigt: unmittelbar nach dem Einspielen `paused:0`, und die Aufrufe stiegen sofort wieder.
 * **Noch nicht live gesehen:** ein vollständig durchgelaufener Fernweg bis zur Heimat, ein Umweg oder ein Viadukt einer
-  Etappe (`architect_giga_leg_route_{around,viaduct}`), das Warten bei beschäftigtem Server (`architect_giga_leg_busy_*`), der
-  zweite Versuch einer aufgegebenen Etappe (`retried:1`), ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap
+  Etappe (`architect_giga_leg_route_{around,viaduct}`), das Warten bei beschäftigtem Server (`architect_giga_leg_busy_*`),
+  der Grund einer aufgegebenen Etappe (`why:`; erst Etappen, die mit dem neuen Router aufgeben, tragen ihn), ein
+  Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap
   (die Karte ist von der Build-Umgebung aus nicht erreichbar; belegt ist nur die Veröffentlichung über
   `architect_step_atlas-published`).
 
@@ -392,12 +399,14 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   Fernweg-Etappe um einen zu breiten See (trockener Endpunkt, Weg bleibt am Ufer), das Aufgeben ohne Ausweg, die Auswahl
   der Ausweichpunkte (seitlich oder kürzer, nie die geraden wiederholt, immer näher an der Heimat), das Warten bei
   vorübergehender Ablehnung der Vermessung (kein Laufen, keine Anfrage während der Pause, Aufgeben nach 30 Pausen), das unveränderte Laufen bei
-  `INTERNAL` und der einmalige zweite Versuch einer nie geplanten Etappe; ein 70 Blöcke breiter Kanal wird von einem
+  `INTERNAL` und der einmalige zweite Versuch einer nie geplanten Etappe (und ein weiterer, wenn der erste mit einem älteren
+  Router gemacht wurde, nie öfter je Version); ein 70 Blöcke breiter Kanal wird von einem
   Viadukt überbrückt (Fahrbahn über dem Wasser, Stützen im Wasser bis zum Grund, Endpunkt am trockenen Ufer, keine zweite
   Vermessung nötig), und eine aufgegebene Etappe nennt ihren Grund (`none` in der Grube, `water` auf der Insel).
 * `packages/bot-client/src/giga-stamp.test.ts`, `giga-survey.test.ts`: Stamp-Anfragen (Kompilierung gegen die
   Höhenkarte, Teilung, Ordnung, Blocknamen des Servers samt Prüfung jeder Palette echter Pläne gegen die statischen Regeln
-  der Bridge, Grundwort einer Abweisung) und der Anschluss an `world.*` (Fensterung innerhalb der Grenzen, Höhenkarte,
+  der Bridge, ein Viadukt über 109 Blöcke Wasser in jedem Baukasten mit Fahrbahn über dem Wasser und Stützen darin,
+  Grundwort einer Abweisung) und der Anschluss an `world.*` (Fensterung innerhalb der Grenzen, Höhenkarte,
   Fehlercodes, Takt, Wiederholung bei `LIMIT`).
 * `packages/masterplan/src/macro.test.ts`, `macro-view.test.ts`: Weltkarte, Ranking, Ansicht. Java: `StampDataTest`,
   `WorldMathTest` (Gradle `stampDataTest`, `worldMathTest`).
