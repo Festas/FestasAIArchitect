@@ -209,9 +209,12 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | Zeile | Bedeutung |
 | --- | --- |
 | `architect_goal=gigabuild` | der Weltdirektor hat das Großprojekt als Ziel gewählt |
+| `architect_giga_next_min=N` | Minuten, bis nach dem letzten Projekt (fertig oder aufgegeben) ein neues gegründet werden darf |
 | `architect_giga_projects=N`, `architect_giga=<status> stage:… archetype:… round:… best:… tiles_done:… partial:… todo:… blocks:… macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner); der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
 | `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-stamped`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
 | `architect_giga_stamp_failed_<code>` | Anfragen `build.stamp`, die der Server mit diesem Fehlercode beantwortet hat (`TPS`, `LIMIT`, `PAUSED`, `PLAYER_PRESENT`, `UNLOADED`, `TIMEOUT` …) |
+| `architect_giga_unavailable_{survey,stamping}_<code>` | `world.*`-Abfragen bzw. Stempel, die der Server gar nicht annahm (älteres Plugin, Neustart, Limit); der Bot weicht dann 15 Minuten auf Laufen und Einzelblöcke aus |
+| `architect_giga_step_failed_<stufe>` | Fehlschläge je Abschnitt (`scout`, `concept`, `revise`, `verify`, `fit`, `build`); nach acht Fehlschlägen wird das Projekt aufgegeben |
 | `architect_giga_rejected_{wet,steep,unseen,unreachable,unsuitable}` | warum Plätze verworfen wurden; `architect_giga_site_quick`/`_score` zeigen die zuletzt gemessenen Prozentwerte (`_early` = Zwischenurteil mit Steilheit, Wasser und bekanntem Anteil) |
 | `architect_giga_abandoned_{no-site,failed}`, `architect_giga_package_{complete,partial}` | abgebrochene Projekte, fertige und teilweise Pakete |
 | `architect_bridge_relocation_denied_<code>` | warum der Server einen Sprung (Teleport zu einem geprüften Standplatz) abgelehnt hat (`BOUNDS`, `UNLOADED`, `CLAIMS_UNKNOWN`, `refused` …); abgelehnte Plätze kosten keine Wartezeit, der Kundschafter bietet bis zu vier Alternativen an |

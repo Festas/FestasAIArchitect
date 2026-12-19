@@ -108,7 +108,7 @@ const quota = meta("gemini-router-v1");
 if (quota) {
   const now = Date.now(), recent = quota.free.events.filter(([at]) => now - at < 60000);
   const today = quota.paid.day === day;
-  console.log(`llm_free=rpm:${recent.length} tpm:${recent.reduce((n,e) => n+Number(e[1]),0)} rpd:${quota.free.events.filter(([at]) => now-at<86400000).length} paused:${Number(quota.free.blockedUntil>now)}`);
+  console.log(`llm_free=rpm:${recent.length} tpm:${recent.reduce((n,e) => n+Number(e[1]),0)} rpd:${quota.free.events.filter(([at]) => now-at<86400000).length} paused:${Number(quota.free.blockedUntil>now)} blocked_min:${Math.max(0, Math.ceil((Number(quota.free.blockedUntil)-now)/60000)) || 0} strikes:${Number(quota.free.strikes) || 0}`);
   const carried = today ? quota.paid.carried : undefined;
   console.log(`llm_paid=requests:${today ? quota.paid.requests-Number(carried?.requests ?? 0) : 0} reserved_tokens:${today ? quota.paid.tokens-Number(carried?.tokens ?? 0) : 0} prior_requests:${Number(carried?.requests ?? 0)} prior_tokens:${Number(carried?.tokens ?? 0)}`);
 }
@@ -116,6 +116,8 @@ const goal = meta("world-brain-last-decision-v1");
 if (/^(survey|infrastructure|seed-build|critique|renewal|lore|gigabuild)$/.test(goal?.goal)) {
   console.log(`architect_goal=${goal.goal} mode:${goal.productiveMode === "cpu" ? "cpu" : "llm"}`);
 }
+const gigaNext = Number(db.prepare("SELECT value FROM architect_meta WHERE key LIKE '%gigaNext' ORDER BY rowid DESC LIMIT 1").get()?.value);
+if (Number.isFinite(gigaNext) && gigaNext > 0) console.log(`architect_giga_next_min=${Math.max(0, Math.ceil((gigaNext - Date.now()) / 60000))}`);
 console.log(`architect_skills=${Number(meta("world-skills-v1")?.entries?.length ?? 0)}`);
 for (const r of db.prepare("SELECT key, value FROM architect_meta WHERE key LIKE 'town:%:landmarkCount' OR key LIKE 'town:%:landmark'").all()) {
   if (r.key.endsWith("landmarkCount")) console.log(`architect_landmarks_built=${Number(r.value) || 0}`);
@@ -276,6 +278,10 @@ JS
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild stamp failed \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)$/ { gstampfail[substr($NF, 2, length($NF) - 2)]++ }
+    match($0, /Architect gigabuild (survey|stamping) unavailable \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)/) {
+      k = substr($0, RSTART + 20, RLENGTH - 20); sub(/ unavailable \(/, "_", k); sub(/\)$/, "", k); gdown[k]++
+    }
+    match($0, /Architect gigabuild step failed \([a-z]+\)/) { gstepfail[substr($0, RSTART + 33, RLENGTH - 34)]++ }
     /Architect gigabuild walk (unreachable|failed)$/ { gwalk[$NF]++ }
     /Architect gigabuild hop (none-unloaded|none-blocked|cooling|detour|refused)$/ { ghop[$NF]++ }
     /Architect gigabuild stance blocked [a-z_]+$/ && length($NF) <= 40 { gstance[$NF]++ }
@@ -316,6 +322,8 @@ JS
       for (c in grej) printf "architect_giga_rejected_%s=%d\n", c, grej[c]
       for (c in gab) printf "architect_giga_abandoned_%s=%d\n", c, gab[c]
       for (c in gstampfail) printf "architect_giga_stamp_failed_%s=%d\n", c, gstampfail[c]
+      for (c in gdown) printf "architect_giga_unavailable_%s=%d\n", c, gdown[c]
+      for (c in gstepfail) printf "architect_giga_step_failed_%s=%d\n", c, gstepfail[c]
       for (c in gwalk) printf "architect_giga_walk_%s=%d\n", c, gwalk[c]
       for (c in ghop) printf "architect_giga_hop_%s=%d\n", c, ghop[c]
       for (c in gstance) printf "architect_giga_stance_blocked_%s=%d\n", c, gstance[c]

@@ -123,6 +123,8 @@ function validateRemoteStatus(home) {
     INSERT INTO world_surveys VALUES (918281);
     CREATE TABLE world_renewals (id TEXT);
     INSERT INTO world_renewals VALUES ('FIXTURE-PRIVATE');
+    CREATE TABLE giga_projects (id TEXT, status TEXT, meta TEXT, updated_at INTEGER);
+    INSERT INTO giga_projects VALUES ('g1', 'scouting', '{"stage":"scout","archetype":"terraced_hill_town","atelier":{"round":2,"bestScore":7.5},"tiles":{"state":"dp.."},"stats":{"blocks":1234},"macro":{"phase":"rank","round":2,"field":[1,2],"loaded":3,"wanted":12,"pregens":1,"restarts":0}}', 1);
     INSERT INTO architect_meta VALUES ('town:a:details','{"details":[{"title":"FIXTURE-STORY"}]}'),
       ('town:a:orders','[{"name":"FIXTURE-PRIVATE"}]'), ('town:b:details',''), ('unrelated','not JSON'),
       ('world-brain-last-decision-v1','{"goal":"renewal","productiveMode":"cpu"}');`);
@@ -130,6 +132,7 @@ function validateRemoteStatus(home) {
     free: { events: [[Date.now(), 123, 1]], blockedUntil: 0 },
     paid: { day: new Date().toISOString().slice(0, 10), requests: 4, tokens: 50100, carried: { requests: 3, tokens: 30100 } }
   }));
+  db.prepare("INSERT INTO architect_meta VALUES (?, ?)").run("town:a:gigaNext", String(Date.now() + 61 * 60_000));
   db.prepare("INSERT INTO architect_meta VALUES (?, ?)").run("survival:v1", JSON.stringify({
     grove: [{ root: [918281, 65, 918281] }], quarries: [{ cursor: 3 }], crafting_table: [918281, 65, 918281]
   }));
@@ -158,6 +161,11 @@ bot-1 | Architect bridge confirmed 3
 bot-1 | Architect step bridge-reconciled
 bot-1 | Architect garden deferred (bed)
 bot-1 | Architect garden deferred (recipe) FIXTURE-PAYLOAD
+bot-1 | Architect gigabuild survey unavailable (INTERNAL): world.macro: FIXTURE-PAYLOAD
+bot-1 | Architect gigabuild survey unavailable (LIMIT): FIXTURE-PAYLOAD
+bot-1 | Architect gigabuild stamping unavailable (INTERNAL): FIXTURE-PAYLOAD
+bot-1 | Architect gigabuild stamp failed (LIMIT)
+bot-1 | Architect gigabuild step failed (plan): FIXTURE-PAYLOAD
 bot-1 | Architect bridge confirmed 20
 bot-1 | failed with private payload FIXTURE-PAYLOAD
 LOGS
@@ -198,7 +206,15 @@ esac
   assert.match(stdout, /^architect_details=1$/m);
   assert.match(stdout, /^architect_visionQueue=0$/m);
   assert.match(stdout, /^architect_goal=renewal mode:cpu$/m);
-  assert.match(stdout, /^llm_free=rpm:1 tpm:123 rpd:1 paused:0$/m);
+  assert.match(stdout, /^llm_free=rpm:1 tpm:123 rpd:1 paused:0 blocked_min:0 strikes:0$/m);
+  assert.match(stdout, /^architect_giga_next_min=6[01]$/m);
+  assert.match(stdout, /^architect_giga_projects=1$/m);
+  assert.match(stdout, /^architect_giga=scouting stage:scout archetype:terraced_hill_town round:2 best:7[.]5 tiles_done:1 partial:1 todo:2 blocks:1234 macro:rank\/2 field:2 regions:3\/12 pregens:1 restarts:0$/m);
+  assert.match(stdout, /^architect_giga_unavailable_survey_INTERNAL=1$/m);
+  assert.match(stdout, /^architect_giga_unavailable_survey_LIMIT=1$/m);
+  assert.match(stdout, /^architect_giga_unavailable_stamping_INTERNAL=1$/m);
+  assert.match(stdout, /^architect_giga_stamp_failed_LIMIT=1$/m);
+  assert.match(stdout, /^architect_giga_step_failed_plan=1$/m);
   assert.match(stdout, /^llm_paid=requests:1 reserved_tokens:20000 prior_requests:3 prior_tokens:30100$/m);
   assert.doesNotMatch(stdout, /FIXTURE-|fixture[.]invalid|microsoft[.]com|918281/);
 }
