@@ -148,6 +148,8 @@ export class GigaBuilder {
   }
   projects() { return this.db.listGiga(this.scope).map(r => ({ ...r, meta: (() => { try { return parseMeta(r.meta); } catch { return undefined; } })() })); }
   active() { const h = this.head(); return h ? { id: h.id, status: h.status, name: h.name } : undefined; }
+  /** True while a project is designing: concept, revision rounds and the look from above all live on the free key's calls. */
+  designing() { return this.db.hasGiga(this.scope, "planning"); }
 
   /**
    * Map outlines for the atlas: a ring around each planned site and a line along each Fernweg. While a project is still
