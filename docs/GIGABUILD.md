@@ -381,11 +381,25 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
 * **Freikontingent:** Ein Tageslimit-429 vom frühen Morgen sperrte den Schlüssel 24 Stunden lang, obwohl das Kontingent um
   08:00 UTC (Mitternacht Pacific) neu beginnt. Seit der Korrektur sperrt ein Tageslimit nur bis zur nächsten Erneuerung.
   Live bestätigt: unmittelbar nach dem Einspielen `paused:0`, und die Aufrufe stiegen sofort wieder.
+* **Freie Modelle reihen sich auf (`freeLadder`, #161):** Das Tageslimit des Freikontingents gilt je Modell, der Router sperrte
+  aber den ganzen Schlüssel, und fast alle Aufrufe liefen über ein Modell (`gemini-3.5-flash-lite`: 597 von 600 des Tages).
+  Um 18:47 UTC stand der Schlüssel deshalb für weitere rund 13 Stunden still (`paused:1 blocked_min:795`), und das neue
+  Projekt wartete im Konzept (`giga-waiting=42`, `architect_llm_studio_failed_quota=1`). Nach dem Einspielen
+  (`release=872c12e`, 19:12 UTC) zeigte der Status `llm_free … paused:0 blocked_min:0 strikes:0`; die Sperre stand nur noch
+  auf dem Planer-Modell (`llm_free_model_gemini-3.5-flash-lite_blocked_min=768`), die Migration beim Start hat sie also
+  verschoben. Um 19:20 UTC waren es 14 abgerechnete Aufrufe mehr als sechs Minuten davor (581 → 595), ohne
+  `architect_llm_*_failed_*`, während die Sperre des Planer-Modells weiterlief; die Aufrufe wurden also von den anderen
+  freien Modellen bedient. Das wartende Projekt (`ruined_realm`, Kit `terracotta_mesa`) lief nach dem Neustart in rund zwei
+  Minuten von Konzept über Revisionen (`giga-revised=2`, `giga-revised-final=1`), Prüfung und 9 Stempel bis `complete`
+  (`plan_min:38.7 build_min:0.4`, 18 Kacheln, 43 383 Blöcke, `partial:0`); die Wegkette danach baut
+  (`architect_giga_leg_route_direct=14`). Nicht zu sehen: ob dieses Projekt sein Konzept vom Modell oder aus der
+  Regel-Rückfallebene bekam, und welches Modell welchen Aufruf bediente (das Ledger bucht unter dem angeforderten Modell).
 * **Noch nicht live gesehen:** ein vollständig durchgelaufener Fernweg bis zur Heimat, ein Umweg oder ein Viadukt einer
   Etappe (`architect_giga_leg_route_{around,viaduct}`), das Warten bei beschäftigtem Server (`architect_giga_leg_busy_*`),
-  ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap
+  ein Chunky-Vorladen (`giga-pregen`), der Blick auf die BlueMap
   (die Karte ist von der Build-Umgebung aus nicht erreichbar; belegt ist nur die Veröffentlichung über
-  `architect_step_atlas-published`).
+  `architect_step_atlas-published`), ein zweites freies Modell, das sein Tageslimit erreicht (mehr als eine
+  `llm_free_model_*`-Zeile), und die Erneuerung um 08:00 UTC. Die tatsächlichen Tageslimits je Modell sind unbekannt.
 
 ## Tests
 
