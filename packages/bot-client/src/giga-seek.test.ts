@@ -5,7 +5,7 @@ import { AtlasDocumentSchema, type StampBlock } from "@festas/shared";
 import { buildAtlas } from "@festas/world-brain";
 import { BotDatabase } from "./database.js";
 import { makeTiles } from "./giga/packages.js";
-import { GIGA_DEFAULTS, GigaBuilder, LEG_PROGRESS, legEnds, legFallbackEnds, packPlan, STAMP_TILE, unpackPlan, type GigaHost } from "./giga/orchestrator.js";
+import { GIGA_DEFAULTS, GigaBuilder, LEG_PROGRESS, legEnds, legFallbackEnds, packPlan, ROUTER_VERSION, STAMP_TILE, unpackPlan, type GigaHost } from "./giga/orchestrator.js";
 import { borderExclusions, SEEK_DEFAULTS, SiteSeeker, type SeekHost, type SeekResult } from "./giga/seek.js";
 import { packRegion, RegionCache, unpackRegion, WorldQueryError, type ColumnStep, type WorldIndex, type WorldSurvey } from "./giga/survey.js";
 import { emptyMeta, parseMeta, type GigaMeta } from "./giga/types.js";
@@ -741,7 +741,7 @@ test("a road stretch that gave up before it was planned is tried once more, and 
   const db = new BotDatabase(":memory:");
   const unplanned = abandonedLeg(db, "second", "unplanned", {});
   const planned = abandonedLeg(db, "second", "planned", { end: [150, 0] });
-  const retried = abandonedLeg(db, "second", "retried", { retried: 1_600_000_000_000 });
+  const retried = abandonedLeg(db, "second", "retried", { retried: 1_600_000_000_000, router: ROUTER_VERSION });
   const clock = { now: 1_700_000_000_000 };
   const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
   const giga = new GigaBuilder(db, "second", GIGA_DEFAULTS);
@@ -751,6 +751,7 @@ test("a road stretch that gave up before it was planned is tried once more, and 
   assert.equal(row.status, "scouting");
   assert.equal(meta.stage, "scout");
   assert.equal(meta.leg!.retried, clock.now);
+  assert.equal(meta.leg!.router, ROUTER_VERSION, "and the router that made the try is noted");
   assert.equal(db.getGiga(planned)!.status, "abandoned", "a stretch that was planned stays as it is");
   assert.equal(db.getGiga(retried)!.status, "abandoned", "so does one that has had its second try");
   assert.equal(await giga.step(stampingHost(syntheticWorld(10_000, { ground: PLAINS }), clock, log), 12), "giga-leg-planned");
@@ -763,6 +764,31 @@ test("a road stretch that gave up before it was planned is tried once more, and 
   const fresh = new GigaBuilder(db, "second", GIGA_DEFAULTS);
   assert.equal(fresh.want({ works: 12, now: clock.now + 2, stamping: true }).active, false);
   for (const id of [unplanned, planned, retried]) assert.equal(db.getGiga(id)!.status, "abandoned");
+});
+
+test("a road stretch whose second try was made with an older router gets one more, and one tried with this router does not", async () => {
+  const db = new BotDatabase(":memory:");
+  const older = abandonedLeg(db, "router", "older", { retried: 1_600_000_000_000 });
+  const stale = abandonedLeg(db, "router", "stale", { retried: 1_600_000_000_000, router: ROUTER_VERSION - 1 });
+  const current = abandonedLeg(db, "router", "current", { retried: 1_600_000_000_000, router: ROUTER_VERSION });
+  const now = 1_700_000_000_000;
+  const reopened: string[] = [];
+  for (let round = 0; round < 3; round++) {
+    const giga = new GigaBuilder(db, "router", GIGA_DEFAULTS);
+    const active = giga.want({ works: 12, now: now + round * 10, stamping: true }).active;
+    const head = [older, stale, current].find(id => db.getGiga(id)!.status === "scouting");
+    if (!active || !head) break;
+    reopened.push(head);
+    const meta = parseMeta(db.getGiga(head)!.meta);
+    assert.equal(meta.leg!.router, ROUTER_VERSION, "the try is noted with the router that made it");
+    assert.equal(meta.leg!.retried, now + round * 10);
+    // It gives up again unplanned.
+    db.setGigaMeta(head, "abandoned", JSON.stringify({ ...meta, stage: "done" }), now + round * 10 + 1);
+  }
+  assert.deepEqual([...reopened].sort(), [older, stale].sort(), "each of the two older tries is opened once");
+  assert.equal(db.getGiga(current)!.status, "abandoned", "a stretch tried with this router is left alone");
+  const fresh = new GigaBuilder(db, "router", GIGA_DEFAULTS);
+  assert.equal(fresh.want({ works: 12, now: now + 1_000, stamping: true }).active, false, "and none is opened again, not even by a fresh process");
 });
 
 test("the live map shows the candidates of the search, then the chosen site, in a form the atlas accepts", () => {

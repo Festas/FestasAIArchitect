@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { validateState } from "@festas/city-planner";
-import { ALLOWED_MATERIALS, ARCHETYPE_IDS, fitPlan, generatePlan, Heightfield } from "@festas/masterplan";
+import { ALLOWED_MATERIALS, ARCHETYPE_IDS, fitPlan, generatePlan, Heightfield, KIT_IDS, SEA_LEVEL } from "@festas/masterplan";
 import { decodeStamp } from "@festas/shared";
 import { scanColumn } from "./giga/read.js";
+import { legPlan, STAMP_TILE } from "./giga/orchestrator.js";
 import { makeTiles, pickTile, tileRect } from "./giga/packages.js";
 import { denialSlug, stampRequest, stampTile, terrainReader, tileSettled } from "./giga/stamp.js";
+import { emptyMeta } from "./giga/types.js";
 import { paperState } from "./project-batch.js";
 
 const terrain = (preset: "hills" | "coast" | "flat" | "forest", size = 320, seed = 7) =>
@@ -154,6 +156,37 @@ test("a stamp speaks the server's block names: chain is iron_chain, and nothing 
     }
   }
   assert.ok(chains >= 3 && tiles >= 40, `${chains} of ${tiles} tiles carry a chain`);
+});
+
+test("a viaduct of the longest span is laid in every kit from blocks the bridge accepts, with a deck above the water and supports below", () => {
+  const surface = SEA_LEVEL - 1, edges = { west: 30, east: 140 };
+  // Flat land at 70 cut by a channel 109 blocks wide, a few blocks short of the longest span a stretch bridges.
+  const hf = new Heightfield(-60, -60, 300, 120);
+  for (let x = hf.minX; x <= hf.maxX; x++) for (let z = hf.minZ; z <= hf.maxZ; z++) {
+    if (x > edges.west && x < edges.east) hf.set(x, z, 57, surface, "minecraft:river");
+    else hf.set(x, z, 70, undefined, "minecraft:plains");
+  }
+  assert.ok(KIT_IDS.length >= 10);
+  for (const kit of KIT_IDS) {
+    const meta = emptyMeta(`leg-${kit}`, [3_000, 0], 9);
+    Object.assign(meta, { name: "Fernweg", archetype: "fernweg", center: [0, 0], kit });
+    const { plan, raster } = fitPlan(legPlan(meta, [[-40, 0], [170, 0]], kit), hf);
+    const grid = makeTiles(raster, STAMP_TILE);
+    let deck = 0, supports = 0;
+    for (let index = 0; index < grid.state.length; index++) {
+      if (grid.state[index] === "s") continue;
+      const tile = stampTile({ plan, raster, hf, rect: tileRect(grid, index) });
+      if (tile.kind !== "ready") continue;
+      for (const state of stampRequest("world", tile.blocks, 1_700_000_000_000).palette) assert.equal(bridgeRefusal(state), undefined, `${kit}: ${state}`);
+      for (const b of tile.blocks) {
+        if (b.position[0] <= edges.west || b.position[0] >= edges.east || b.state === "minecraft:air" || b.state.startsWith("minecraft:water")) continue;
+        if (b.position[1] > surface) deck++;
+        else if (b.position[1] < surface - 2) supports++;
+      }
+    }
+    assert.ok(deck >= 3 * (edges.east - edges.west - 1), `${kit}: a deck stands over the whole channel (${deck} blocks)`);
+    assert.ok(supports > 0, `${kit}: supports reach into the water`);
+  }
 });
 
 test("the bridge's reason for turning a stamp away becomes one fixed word", () => {

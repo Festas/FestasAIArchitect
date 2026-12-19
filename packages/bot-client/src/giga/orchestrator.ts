@@ -80,6 +80,11 @@ const LEG_SIDE_FAN = [1.05, -1.05, 1.4, -1.4] as const;
 export const LEG_PROGRESS = 10;
 /** Longest open water a last-resort stretch bridges in one go, in blocks; beyond that the road is given up. */
 export const LEG_VIADUCT = 120;
+/**
+ * Version of the road router: 1 before the viaduct, 2 with it. Raise it when the router learns to get past something it
+ * could not before; a stretch that gave up unplanned under an older version is then tried once more (see `resume`).
+ */
+export const ROUTER_VERSION = 2;
 
 /** Points `reach` blocks from `from`, each `turn` radians off the straight line to `to`. */
 export function legEnds(from: V2, to: V2, turns: readonly number[], reaches: readonly number[]): V2[] {
@@ -264,9 +269,11 @@ export class GigaBuilder {
   }
 
   /**
-   * Gives a road stretch that gave up before it was ever planned one more try, once. A refusal of the server used to send
-   * the bot walking to a start far beyond its loaded chunks, which ended the whole road for good; such a stretch never got
-   * a route, so nothing stands there to be undone. A stretch that was planned, or has had its second try, stays as it is.
+   * Gives a road stretch that gave up before it was ever planned one more try, once per router version. A refusal of the
+   * server used to send the bot walking to a start far beyond its loaded chunks, which ended the whole road for good, and
+   * water or a cliff across the way used to end it too; such a stretch never got a route, so nothing stands there to be
+   * undone. A stretch that was planned, or has had its try with the current router, stays as it is. A second try made
+   * before routers were versioned counts as version 1.
    */
   private resume(now: number): boolean {
     for (const row of this.db.listGiga(this.scope)) {
@@ -274,8 +281,9 @@ export class GigaBuilder {
       let meta: GigaMeta;
       try { meta = parseMeta(row.meta); } catch { continue; }
       this.mendChecked.add(row.id);
-      if (!meta.leg || meta.leg.end || meta.leg.retried) continue;
+      if (!meta.leg || meta.leg.end || (meta.leg.retried && (meta.leg.router ?? 1) >= ROUTER_VERSION)) continue;
       meta.leg.retried = now;
+      meta.leg.router = ROUTER_VERSION;
       meta.stage = "scout"; meta.failures = 0; meta.hops = 0; meta.scout.stuck = 0; meta.atelier.waitUntil = 0;
       this.saveMeta(meta, now);
       return true;
