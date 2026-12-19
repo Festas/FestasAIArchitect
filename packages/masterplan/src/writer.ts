@@ -65,6 +65,34 @@ export class VoxelWriter {
     return out.sort((a, b) => LAYERS.indexOf(a.layer) - LAYERS.indexOf(b.layer) || a.y - b.y || a.x - b.x || a.z - b.z);
   }
 
+  /**
+   * Make the buffer something the game keeps: Paper refuses a dirt path or farmland under a solid block and a candle, torch
+   * or lantern on a bottom slab. Paths and farmland under such a block become dirt, the slab under a standing light turns
+   * into a top slab. Only vertical neighbours are looked at, so the result does not depend on the compile window.
+   */
+  settle(): number {
+    const NOT_SOLID = /(^|_)(short_grass|tall_grass|fern|large_fern|dead_bush|vine|snow|carpet|torch|candle|lantern|button|pressure_plate|sign|banner|flower_pot|sapling|petals|wheat|carrots|potatoes|beetroots|sweet_berry_bush|lily_pad|rail|ladder|string|lever|cobweb|mushroom|sunflower|lilac|rose_bush|peony|poppy|dandelion|cornflower|oxeye_daisy|azure_bluet|allium|lily_of_the_valley|orchid|tulip|torchflower|leaf_litter|wildflowers|bush|firefly_bush|gate|chain|end_rod)$/;
+    const bare = (state: string) => state.replace(/^minecraft:/, "").replace(/\[.*$/, "");
+    const replace = (x: number, y: number, z: number, state: string) => {
+      const k = this.key(x, y, z), v = this.cells.get(k);
+      if (v !== undefined) this.cells.set(k, this.id(state) * 4 + v % 4);
+    };
+    let changed = 0;
+    for (const op of this.ops()) {
+      const name = bare(op.state);
+      if (name === "dirt_path" || name === "farmland") {
+        const above = this.get(op.x, op.y + 1, op.z);
+        if (above && above !== AIR && !NOT_SOLID.test(bare(above))) { replace(op.x, op.y, op.z, "minecraft:dirt"); changed++; }
+      } else if (/(^|_)candle$|^(soul_)?lantern$|^(soul_|redstone_)?torch$/.test(name) && !/hanging=true/.test(op.state)) {
+        const below = this.get(op.x, op.y - 1, op.z);
+        if (below && bare(below).endsWith("_slab") && /type=bottom/.test(below)) {
+          replace(op.x, op.y - 1, op.z, below.replace("type=bottom", "type=top")); changed++;
+        }
+      }
+    }
+    return changed;
+  }
+
   /** Derive vanilla stair shapes and fence/wall/pane connections from the neighbours inside this buffer. */
   connect(): void {
     const parse = (state: string) => {

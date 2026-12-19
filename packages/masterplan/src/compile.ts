@@ -47,5 +47,6 @@ export function compileWindow(plan: MasterPlan, raster: PlanRaster, hf: Heightfi
     }
   }
   w.connect();
+  w.settle();
   return w;
 }
