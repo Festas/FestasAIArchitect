@@ -36,6 +36,12 @@ export interface GeminiRouterOptions {
   store: QuotaPersistence;
   freeModel: string;
   freeAlternates?: readonly string[];
+  /**
+   * Free models that stand in for each other on plain (not search-grounded) requests, the preferred one first. Free-tier
+   * daily quotas are counted per model: when one is used up, its work moves to the next model of the list, and only when
+   * every one is used up does the free key wait for the refill. Every entry must be a free model; the paid key is never a stand-in.
+   */
+  freeLadder?: readonly string[];
   paidModel: string;
   freeLimits: { rpm: number; tpm: number; rpd: number };
   paidLimits: { maxRequestsPerUtcDay: number; maxTokensPerUtcDay: number };
@@ -52,6 +58,8 @@ const stateSchema = z.object({
     // Compact [time, tokens, sequence] tuples fit a full rolling day in architect_meta.
     events: z.array(z.tuple([count, count, count])).max(1_000),
     blockedUntil: count, searchUntil: count, strikes: count,
+    // Free models whose daily quota is used up, with the refill time; the other models of the ladder keep working.
+    models: z.record(z.string().max(96), count).optional(),
     at: count, requestsLeft: z.number().nonnegative(), tokensLeft: z.number()
   }).strict(),
   paid: z.object({ day: z.iso.date(), requests: count, tokens: count, blockedUntil: count,
@@ -102,6 +110,9 @@ export class QuotaDeferredError extends Error {
   }
 }
 
+/** Internal: a free model's daily quota ran out and another model of the ladder can take the same request. */
+class ModelSwitch extends Error {}
+
 function estimateTokens(request: LLMTextRequest) {
   const bytes = Buffer.byteLength(request.systemPrompt) + Buffer.byteLength(request.userMessage) + Buffer.byteLength(request.model);
   const input = request.grounding ? Math.max(32_000, bytes + 1_024) : bytes + 1_024;
@@ -122,15 +133,18 @@ export class GeminiQuotaRouter implements LLMProvider {
   private readonly now: () => number;
   private readonly queue: QueuedCall[] = [];
   private readonly freeModels: Set<string>;
+  private readonly ladder: readonly string[];
   private inFlight = 0;
   private wake?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly options: GeminiRouterOptions) {
     this.now = options.now ?? Date.now;
     this.freeModels = new Set([options.freeModel, ...(options.freeAlternates ?? [])]);
+    this.ladder = [...new Set(options.freeLadder ?? [])];
     const { rpm, tpm, rpd } = options.freeLimits;
     if (!options.store || !options.freeProvider || options.freeProvider === options.paidProvider ||
         !modelName(options.paidModel) || [...this.freeModels].some(model => !modelName(model) || model === options.paidModel) ||
+        this.ladder.length > 8 || this.ladder.some(model => !this.freeModels.has(model)) ||
         !positive(rpm, 10_000) || !positive(tpm, 10_000_000) || !positive(rpd, 1_000) ||
         !positive(options.maxInFlight ?? 1, 16) ||
         !Object.values(options.paidLimits).every(limit => Number.isSafeInteger(limit) && limit >= 0 && limit <= 10_000_000)) {
@@ -164,6 +178,23 @@ export class GeminiQuotaRouter implements LLMProvider {
     return changed;
   }
 
+  /**
+   * Before the free models took turns, one used-up daily quota stopped the whole key until the refill. A block of that kind
+   * still stored at the first start with a ladder belongs to the model all calls went to; it moves onto that model, so the
+   * others can take over. Returns whether a block was moved.
+   */
+  moveDailyBlock(model: string): boolean {
+    const now = this.now();
+    const state = this.read(now);
+    const f = state.free;
+    if (!this.ladder.includes(model) || f.blockedUntil - now <= 2 * HOUR) return false;
+    f.models = { ...f.models, [model]: Math.max(f.models?.[model] ?? 0, f.blockedUntil) };
+    f.blockedUntil = 0;
+    f.strikes = 0;
+    this.write(state);
+    return true;
+  }
+
   generateText(request: LLMTextRequest) {
     return this.requestFree(request, request.grounding ? "low" : request.responseFormat === "json" || request.images ? "normal" : "high");
   }
@@ -186,9 +217,10 @@ export class GeminiQuotaRouter implements LLMProvider {
     return this.enqueue("paid", request, "high", reserve);
   }
 
-  nextReadyAt(reservation = 1): number {
+  /** When a request for the preferred model of the ladder (or `model`) could run; the other models count only once all are used up. */
+  nextReadyAt(reservation = 1, model: string | undefined = this.ladder[0]): number {
     const now = this.now();
-    return this.readyAt(this.read(now).free, now, reservation);
+    return this.readyAt(this.read(now).free, now, reservation, model);
   }
 
   /** Space speculative work across a rolling day; urgent work can still burst at the RPM ceiling. */
@@ -214,6 +246,10 @@ export class GeminiQuotaRouter implements LLMProvider {
     if (state.paid.day < day) state.paid = { day, requests: 0, tokens: 0, blockedUntil: state.paid.blockedUntil };
     const f = state.free;
     f.events = f.events.filter(([at]) => now - at < DAY);
+    if (f.models) {
+      for (const [model, until] of Object.entries(f.models)) if (until <= now) delete f.models[model];
+      if (Object.keys(f.models).length === 0) delete f.models;
+    }
     const elapsed = Math.max(0, now - f.at) / MINUTE;
     f.requestsLeft = Math.min(rpm, f.requestsLeft + elapsed * rpm);
     f.tokensLeft = Math.min(tpm, f.tokensLeft + elapsed * tpm);
@@ -225,11 +261,21 @@ export class GeminiQuotaRouter implements LLMProvider {
     this.options.store.set(STATE_KEY, JSON.stringify(state));
   }
 
-  private readyAt(f: RouterState["free"], now: number, reservation: number): number {
+  /** The model a plain free request runs on: its own, or the first of the ladder whose daily quota is not used up (none: all are). */
+  private standIn(f: RouterState["free"], model: string, now: number): string | undefined {
+    const open = (candidate: string) => (f.models?.[candidate] ?? 0) <= now;
+    if (!this.ladder.includes(model)) return model;
+    return open(model) ? model : this.ladder.find(open);
+  }
+
+  private readyAt(f: RouterState["free"], now: number, reservation: number, model?: string): number {
     const { rpm, tpm, rpd } = this.options.freeLimits;
     let ready = Math.max(now, f.blockedUntil,
       now + Math.ceil((1 - f.requestsLeft) * MINUTE / rpm),
       now + Math.ceil((reservation - f.tokensLeft) * MINUTE / tpm));
+    if (model !== undefined && this.standIn(f, model, now) === undefined) {
+      ready = Math.max(ready, Math.min(...this.ladder.map(candidate => f.models?.[candidate] ?? 0)));
+    }
     if (f.events.length >= rpd) ready = Math.max(ready, f.events[f.events.length - rpd][0] + DAY);
     const recent = f.events.filter(([at]) => now - at < MINUTE);
     let tokens = recent.reduce((sum, [, used]) => sum + used, reservation);
@@ -280,12 +326,14 @@ export class GeminiQuotaRouter implements LLMProvider {
         const state = this.read(now);
         const f = state.free;
         if (job.tier === "free") {
-          const ready = Math.max(this.readyAt(f, now, job.reservation), job.request.grounding ? f.searchUntil : 0);
+          const plain = !job.request.grounding;
+          const ready = Math.max(this.readyAt(f, now, job.reservation, plain ? job.request.model : undefined), job.request.grounding ? f.searchUntil : 0);
           if (ready > now) {
             if (job.priority !== "low" || ready >= job.deadline) throw new QuotaDeferredError("free", ready);
             wakeAt = Math.min(wakeAt, ready);
             continue;
           }
+          if (plain) job.request = { ...job.request, model: this.standIn(f, job.request.model, now) ?? job.request.model };
           f.events.push([now, job.reservation, ++state.sequence]);
           f.requestsLeft -= 1;
           f.tokensLeft -= job.reservation;
@@ -300,10 +348,12 @@ export class GeminiQuotaRouter implements LLMProvider {
         this.write(state);
         this.inFlight++;
         const provider = job.tier === "free" ? this.options.freeProvider : this.options.paidProvider!;
-        void this.dispatch(job, provider, state.sequence, job.deadline - now).then(job.resolve, job.reject).finally(() => {
-          this.inFlight--;
-          this.pump();
-        });
+        void this.dispatch(job, provider, state.sequence, job.deadline - now)
+          .then(job.resolve, error => { if (error instanceof ModelSwitch) this.queue.push(job); else job.reject(error); })
+          .finally(() => {
+            this.inFlight--;
+            this.pump();
+          });
       } catch (error) {
         job.reject(error);
       }
@@ -348,6 +398,15 @@ export class GeminiQuotaRouter implements LLMProvider {
         if (job.tier === "paid") state.paid.blockedUntil = Math.max(state.paid.blockedUntil, now + delay);
         else if (job.request.grounding) f.searchUntil = Math.max(f.searchUntil, now + delay);
         else {
+          const model = job.request.model;
+          if (typeof error === "object" && error !== null && "scope" in error && error.scope === "daily" && this.ladder.includes(model)) {
+            // Daily quotas are counted per model: this one is used up, the next of the ladder may not be.
+            f.models = { ...f.models, [model]: Math.max(f.models?.[model] ?? 0, now + delay) };
+            if (this.standIn(f, model, now) !== undefined) {
+              this.write(state);
+              throw new ModelSwitch();
+            }
+          }
           f.strikes++;
           f.blockedUntil = Math.max(f.blockedUntil, now + delay);
         }

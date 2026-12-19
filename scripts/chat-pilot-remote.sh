@@ -109,6 +109,10 @@ if (quota) {
   const now = Date.now(), recent = quota.free.events.filter(([at]) => now - at < 60000);
   const today = quota.paid.day === day;
   console.log(`llm_free=rpm:${recent.length} tpm:${recent.reduce((n,e) => n+Number(e[1]),0)} rpd:${quota.free.events.filter(([at]) => now-at<86400000).length} paused:${Number(quota.free.blockedUntil>now)} blocked_min:${Math.max(0, Math.ceil((Number(quota.free.blockedUntil)-now)/60000)) || 0} strikes:${Number(quota.free.strikes) || 0}`);
+  // Models whose daily quota is used up (the other free models carry on); only a plain model name is ever printed.
+  for (const [model, until] of Object.entries(quota.free.models ?? {}))
+    if (/^gemini-[0-9a-z.-]{1,40}$/.test(model) && Number(until) > now)
+      console.log(`llm_free_model_${model}_blocked_min=${Math.ceil((Number(until)-now)/60000)}`);
   const carried = today ? quota.paid.carried : undefined;
   console.log(`llm_paid=requests:${today ? quota.paid.requests-Number(carried?.requests ?? 0) : 0} reserved_tokens:${today ? quota.paid.tokens-Number(carried?.tokens ?? 0) : 0} prior_requests:${Number(carried?.requests ?? 0)} prior_tokens:${Number(carried?.tokens ?? 0)}`);
 }
