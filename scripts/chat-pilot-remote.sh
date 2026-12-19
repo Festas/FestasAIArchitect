@@ -275,7 +275,7 @@ JS
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild walk (unreachable|failed)$/ { gwalk[$NF]++ }
-    /Architect gigabuild hop (none-unloaded|none-blocked|cooling|refused)$/ { ghop[$NF]++ }
+    /Architect gigabuild hop (none-unloaded|none-blocked|cooling|detour|refused)$/ { ghop[$NF]++ }
     /Architect gigabuild stance blocked [a-z_]+$/ && length($NF) <= 40 { gstance[$NF]++ }
     match($0, /Architect gigabuild site quick wet [0-9]+ steep [0-9]+ samples [0-9]+$/) { gquick = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gquick) }
     match($0, /Architect gigabuild site early steep [0-9]+ wet [0-9]+ known [0-9]+$/) { gearly = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gearly) }
