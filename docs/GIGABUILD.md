@@ -107,7 +107,13 @@ Bot für 15 Minuten auf die Erkundung zu Fuß zurück:
    Jede Runde steht als Satz im Chronicle („Runde 3: 7,4/10 …“).
 4. **Sichtprüfung.** Der Plan wird als Draufsicht gerendert (`planview.ts`, keine Engine nötig) und, wenn das Bildmodell
    verfügbar ist, einmal bewertet. Bei Note ≤ 5 wird mit den genannten Mängeln nachgebessert, sofern die Regelnote nicht
-   sinkt. Die Bildprüfung läuft über den freien Schlüssel (`see` → `primary`), nie über den bezahlten.
+   sinkt. Die Bildprüfung läuft über den freien Schlüssel (`see` → `primary`), nie über den bezahlten. Bis der Schlüssel sie
+   zulässt, wartet der Bot je 150 Sekunden (zusammen mit den Wartezeiten der Revision höchstens zwölfmal je Projekt, dann
+   geht es ohne Bildprüfung weiter). **Das Design-Studio tritt dabei zurück:** Es erzeugt im Hintergrund einzelne
+   Gebäudeentwürfe, teilt sich aber Schlüssel und Bildfenster mit dem Atelier, und seine großen Anfragen scheiterten live
+   oft mit Serverfehlern (`Architect llm studio failed (http-server)`), die den ganzen Schlüssel jeweils ein bis zwei
+   Minuten pausierten. Solange ein Projekt entwirft (Status `planning`), startet das Studio daher nichts
+   (`GigaBuilder.designing`, geprüft in `SettlementLoop.studioTick`); ein Projekt, das sucht oder baut, hält es nicht zurück.
 5. **Anpassung ans Gelände (`fit.ts`).** Der Plan wird auf den Höhen platziert; Straßen bekommen Längsneigung und
    Brücken über Wasser, Gebäude und Plätze werden terrassiert, Böschungen und Wälle laufen verrundet aus. Das Ergebnis
    ist ein `FitReport {earthworks, gradedColumns, moved, dropped, notes}`. Elemente, die nicht passen, werden verschoben
@@ -176,17 +182,33 @@ Der ältere Weg (Rückfall, und für alle Werke ohne Frontier):
 
 Ist ein Projekt fertig, entsteht ein Weg zurück zum Ausgangspunkt: ein A\*-Pfad über das vermessene Gelände. Steigung
 (quadratisch), Wasser und dichter Wald verteuern ihn, zu steile Schritte sind gesperrt, und eine Brücke über offenes
-Wasser darf höchstens `maxSpan` Blöcke lang sein (die Brückenplatte bleibt eben). Der Weg wird in Etappen gebaut; seine
+Wasser darf höchstens `maxSpan` Blöcke lang sein (die Brückenplatte bleibt eben; als letzter Ausweg gilt ein Viadukt bis zu
+120 Blöcken, siehe unten). Der Weg wird in Etappen gebaut; seine
 Oberfläche folgt dem Baukasten. Er erscheint als Linie in der BlueMap („Fernweg“).
 
 **Umweg.** Eine Etappe zielt zuerst in fünf Richtungen (0°, ±20°, ±40° neben der Linie nach Hause, 150 Blöcke weit). Findet
 sich dort keine Route – ein See oder eine Bucht ist breiter als `maxSpan`, oder ein Steilhang versperrt den Weg –, gibt der
-Bot den Fernweg nicht sofort auf. Mit der Weltkarte des Servers liest er ein zweites, größeres Fenster und prüft weitere
+Bot den Fernweg nicht sofort auf. Mit der Weltkarte des Servers versucht er zuerst ein **Viadukt** (nächster Absatz); gelingt
+das nicht, liest er ein zweites, größeres Fenster und prüft weitere
 Endpunkte: bis ±80° zur Seite und kürzer (65 % und 40 % der Reichweite). Gewählt wird der **trockene** Endpunkt, der der
 Heimat am nächsten liegt und von dem aus es mindestens `LEG_PROGRESS` (10) Blöcke näher an die Heimat geht (`legFallbackEnds`).
 Damit dreht eine Straße nie um, und keine Etappe endet auf einem Steg im offenen Wasser. Erst wenn auch das scheitert, wird
-der Fernweg mit `leg-route` aufgegeben. Beim Laufen ohne Weltkarte bleibt es bei den fünf Richtungen. Ob eine Etappe gerade
-oder mit Umweg geplant wurde, zeigt der Zähler `architect_giga_leg_route_{direct,around}`.
+der Fernweg mit `leg-route` aufgegeben. Beim Laufen ohne Weltkarte bleibt es bei den fünf Richtungen. Wie eine Etappe geplant
+wurde, zeigt der Zähler `architect_giga_leg_route_{direct,viaduct,around}`.
+
+**Viadukt.** Ist das Wasser breiter als die gewöhnliche Brücke (`maxSpan` 36), aber nicht breiter als `LEG_VIADUCT` (120
+Blöcke), und liegt hinter ihm trockenes Land, überbrückt die Etappe es in einem Zug (`legViaductEnds`: geradeaus und leicht
+seitlich, bei voller Reichweite und einem Fünftel kürzer; der Endpunkt muss trocken sein). Das Wasser verteuert die Route
+weiterhin stark, ein trockener Weg im Korridor hat also Vorrang. Den Bau übernimmt der Brückengenerator des Gewebes
+(`masterplan/fabric/bridge.ts`: Bogen, Balken, Bock oder Hängebrücke mit Pfeilern bis zum Grund). Im Test entsteht über einen
+70 Blöcke breiten Kanal ein hölzerner Bock mit Fundamenten auf dem Flussgrund, Fahrbahn und Laternen (995 Blöcke im Kanal).
+
+**Warum ein Weg endet.** Findet keine Variante einen Weg, wiederholt der Bot die Suche in dieselbe Richtung mit freier
+Brückenlänge (bis 250 Blöcke), mit steilerem Gelände (Steigung bis 4 statt 1,25) und mit beidem (`routeBlocker`). Daraus
+wird `water` (mit längerer Brücke ginge es), `cliff` (mit steilerem Gelände ginge es), `both` (nur mit beidem) oder `none`
+(der Start ist eingeschlossen). Die Antwort steht an der Etappe (`leg.why`, dazu `leg.wet`, wenn der Start im Wasser lag),
+erscheint im Status als `why:…` und `start:wet` und wird gelöscht, sobald die Etappe doch geplant wird. So lässt sich eine
+Kette, die endet, von einer unterscheiden, die nie möglich war.
 
 **Ein beschäftigter Server beendet den Weg nicht mehr.** Lehnt der Server die Vermessung einer Etappe vorübergehend ab
 (`LIMIT`, etwa weil die TPS niedrig sind, `TIMEOUT`, `UNLOADED`, `PAUSED`), hält der Bot die Etappe 60 Sekunden an und fragt
@@ -260,12 +282,12 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | --- | --- |
 | `architect_goal=gigabuild` | der Weltdirektor hat das Großprojekt als Ziel gewählt |
 | `architect_giga_next_min=N` | Minuten, bis nach dem letzten Projekt (fertig oder aufgegeben) ein neues gegründet werden darf |
-| `architect_giga_projects=N`, `architect_giga=<status> stage:… [leg] archetype:… kit:… radius:… round:… best:… tiles_done:… partial:… todo:… blocks:… refused:… [mended:1] [plan_min:… build_min:…] [leg:N togo:N failures:N stuck:N [retried:1] \| failures:N] [macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N]` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner): die drei neuesten großen Projekte zuerst, danach die drei neuesten Fernweg-Etappen (`leg`). `refused` zählt die von der Bridge verweigerten Blöcke, `mended:1` zeigt, dass die Nachbesserung gelaufen ist. `plan_min` ist die Zeit von der Gründung bis zum freigegebenen Plan, `build_min` die Zeit vom Plan bis zur letzten Kachel (Minuten; nur Projekte, die danach vollendet wurden). Bei einer Etappe nennt `leg:` ihre Nummer in der Kette, `togo:` die Blöcke bis nach Hause und `failures:` die fehlgeschlagenen Schritte in Folge und `stuck:` die gescheiterten Wege zum Start. Eine aufgegebene Etappe mit `stuck:6` sollte zum Start laufen (`leg-start`), mit `failures:8` brach sie an Fehlern ab, und mit beidem `0` fand sie keinen gangbaren Weg (`leg-route`); `retried:1` zeigt den zweiten Versuch. Der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
+| `architect_giga_projects=N`, `architect_giga=<status> stage:… [leg] archetype:… kit:… radius:… round:… best:… tiles_done:… partial:… todo:… blocks:… refused:… [mended:1] [plan_min:… build_min:…] [leg:N togo:N failures:N stuck:N [retried:1] [why:water\|cliff\|both\|none] [start:wet] \| failures:N] [macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N]` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner): die drei neuesten großen Projekte zuerst, danach die drei neuesten Fernweg-Etappen (`leg`). `refused` zählt die von der Bridge verweigerten Blöcke, `mended:1` zeigt, dass die Nachbesserung gelaufen ist. `plan_min` ist die Zeit von der Gründung bis zum freigegebenen Plan, `build_min` die Zeit vom Plan bis zur letzten Kachel (Minuten; nur Projekte, die danach vollendet wurden). Bei einer Etappe nennt `leg:` ihre Nummer in der Kette, `togo:` die Blöcke bis nach Hause und `failures:` die fehlgeschlagenen Schritte in Folge und `stuck:` die gescheiterten Wege zum Start. Eine aufgegebene Etappe mit `stuck:6` sollte zum Start laufen (`leg-start`), mit `failures:8` brach sie an Fehlern ab, und mit beidem `0` fand sie keinen gangbaren Weg (`leg-route`); `retried:1` zeigt den zweiten Versuch, `why:` was sie dort aufhielt (`water` Wasser breiter als jede Brücke, `cliff` zu steile Hänge, `both` beides, `none` eingeschlossen) und `start:wet`, dass ihr Start im Wasser lag. Der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
 | `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-stamped`, `giga-mended`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
 | `architect_giga_stamp_failed_<code>` | Anfragen `build.stamp`, die der Server mit diesem Fehlercode beantwortet hat (`TPS`, `LIMIT`, `PAUSED`, `PLAYER_PRESENT`, `UNLOADED`, `TIMEOUT` …) |
 | `architect_giga_stamp_denied_<wort>` | warum der Server eine Kachel mit `DENIED` abgewiesen hat: `allowlist` (ein Block fehlt in der Zulassungsliste, der häufigste Fall), `invalid-state`, `unplaceable`, `interactive`, `duplicate`, `schema`, `data`, `no-actor`, `other` |
 | `architect_giga_abandon_<grund>` | warum ein Projekt oder eine Etappe aufgegeben wurde: `clash` (Platz überschneidet Bestehendes), `errors` (acht Fehlschläge), `search` (die Kartensuche fand nichts), `tour` (Rundgang ohne Treffer), `leg-start` (Startpunkt des Fernwegs nicht erreichbar), `leg-route` (kein gangbarer Weg durch das Gelände, auch nicht mit Umweg) |
-| `architect_giga_leg_route_{direct,around}` | wie eine Fernweg-Etappe geplant wurde: `direct` in den fünf geraden Richtungen, `around` mit Umweg (seitlich oder kürzer, trockener Endpunkt, mindestens 10 Blöcke näher an der Heimat) |
+| `architect_giga_leg_route_{direct,viaduct,around}` | wie eine Fernweg-Etappe geplant wurde: `direct` in den fünf geraden Richtungen, `viaduct` mit einer langen Brücke über breites Wasser (bis 120 Blöcke, trockener Endpunkt), `around` mit Umweg (seitlich oder kürzer, trockener Endpunkt, mindestens 10 Blöcke näher an der Heimat) |
 | `architect_giga_leg_busy_{LIMIT,TIMEOUT,UNLOADED,PAUSED}` | wie oft der Server die Vermessung einer Etappe vorübergehend ablehnte und die Etappe 60 Sekunden wartete |
 | `architect_giga_unavailable_{survey,stamping}_<code>` | `world.*`-Abfragen bzw. Stempel, die der Server gar nicht annahm (älteres Plugin, Neustart, Limit); der Bot weicht dann 15 Minuten auf Laufen und Einzelblöcke aus |
 | `architect_giga_step_failed_<stufe>` | Fehlschläge je Abschnitt (`scout`, `concept`, `revise`, `verify`, `fit`, `build`); nach acht Fehlschlägen wird das Projekt aufgegeben |
@@ -327,24 +349,42 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   Zeilen. Beide bisher aufgegebenen Ketten haben dasselbe Zeilenbild (nie geplant, Radius noch 150). Wahrscheinlichste Ursache
   nach dem Code: eine vorübergehende Ablehnung der Vermessung schickte die Etappe zum Laufen (siehe „Ein beschäftigter Server
   beendet den Weg nicht mehr“); bewiesen ist das nicht, deshalb deckt die Änderung auch den Umweg und den zweiten Versuch ab.
+* **Ein drittes Projekt mit gemessener Zeit:** Nach dem Einspielen von #157 (`release=c69004a`) gründete der Bot ein Projekt auf
+  einem Dschungelplatz (`fortress_stronghold`, Baukasten `jungle_ruin`, Radius 138, Platzwertung 59, Standortsuche über 320
+  Regionen in vier Runden): 21 Kacheln, `partial:0 todo:0`, 138 485 Blöcke, 37 vom Server verweigerte Einzelblöcke, kein
+  `DENIED`. Der Status zeigt `plan_min:38.1 build_min:0.4`: Standortsuche und Planung dauerten gut 38 Minuten, das Stempeln
+  aller Kacheln unter einer halben Minute (`giga-stamped=8`); der Server setzt die Blöcke danach in seinen Tick-Budgets
+  weiter. Mindestens 13 dieser 38 Minuten stand das Projekt in der Stufe `verify` und wartete auf das Bildfenster des freien
+  Schlüssels (um 16:09, 16:15 und 16:22 UTC noch dort). Der Schlüssel war zwischen 15:56 und 16:22 UTC bei vier von fünf
+  Statusabfragen pausiert (`paused:1`, `strikes:1–2`), während die Serverfehler des Design-Studios von 1 auf 12 stiegen
+  (`architect_llm_studio_failed_http-server`). Nach dem Code zählt ein 5xx als kurzer Quotenfehler und pausiert den ganzen
+  Schlüssel; dass allein das die Wartezeit erklärt, ist nicht bewiesen. Seither tritt das Studio beim Entwerfen zurück
+  (siehe „2. Atelier“, Punkt 4); ob die Wartezeit dadurch kürzer wird, zeigt das nächste Projekt.
+* **Zwei Fernweg-Ketten enden mit demselben Bild:** die des Dschungelprojekts nach der ersten Etappe (Etappe 2, noch 1 831
+  Blöcke bis nach Hause) und die des Klosterprojekts bei Etappe 12 (noch 2 060 Blöcke), beide `leg-route` mit
+  `failures:0 stuck:0`. Es lag also weder an Fehlern noch am Weg zum Start, sondern an der Route: In den fünf Richtungen und
+  auch mit Umweg fand sich keine. Die Ursache (Wasser oder Hang) war nicht zu sehen; dafür gibt es jetzt `why:`, und gegen
+  breites Wasser das Viadukt.
 * **Freikontingent:** Ein Tageslimit-429 vom frühen Morgen sperrte den Schlüssel 24 Stunden lang, obwohl das Kontingent um
   08:00 UTC (Mitternacht Pacific) neu beginnt. Seit der Korrektur sperrt ein Tageslimit nur bis zur nächsten Erneuerung.
   Live bestätigt: unmittelbar nach dem Einspielen `paused:0`, und die Aufrufe stiegen sofort wieder.
-* **Noch nicht live gesehen:** ein vollständig durchgelaufener Fernweg bis zur Heimat, ein Umweg einer Etappe
-  (`architect_giga_leg_route_around`), das Warten bei beschäftigtem Server (`architect_giga_leg_busy_*`), der zweite Versuch
-  einer aufgegebenen Etappe (`retried:1`), ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap (die Karte ist von
-  der Build-Umgebung aus nicht erreichbar; belegt ist nur die Veröffentlichung über `architect_step_atlas-published`). Die Zeit
-  für Planung und Bau (`plan_min`, `build_min`) liegt erst für Projekte vor, die nach dieser Änderung gegründet werden.
+* **Noch nicht live gesehen:** ein vollständig durchgelaufener Fernweg bis zur Heimat, ein Umweg oder ein Viadukt einer
+  Etappe (`architect_giga_leg_route_{around,viaduct}`), das Warten bei beschäftigtem Server (`architect_giga_leg_busy_*`), der
+  zweite Versuch einer aufgegebenen Etappe (`retried:1`), ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap
+  (die Karte ist von der Build-Umgebung aus nicht erreichbar; belegt ist nur die Veröffentlichung über
+  `architect_step_atlas-published`).
 
 ## Tests
 
 * `packages/masterplan`: Fundament (Heightfield, Terraforming, Materialien), je Archetyp ein Plan auf Testgelände,
   Gebäude- und Gewebe-Generatoren, Wahrzeichen.
 * `packages/bot-client/src/giga.test.ts`: Zustandsmaschine mit simulierter Welt (Gründung, Erkundung, Konzept, Revision,
-  Anpassung, erstes Paket, Fertigstellung, Lektion, Fernweg), A\*-Routen, Kacheln, Paket-Idempotenz, Atelier mit
+  Anpassung, erstes Paket, Fertigstellung, Lektion, Fernweg), A\*-Routen (auch mit freier Brückenlänge und Steigung und die
+  Einordnung, was eine Route verhindert: `water`, `cliff`, `both`, `none`), Kacheln, Paket-Idempotenz, Atelier mit
   kaputten Modellantworten.
 * `packages/bot-client/src/survival.test.ts`: ein Paket läuft durch die echte Schleife (Entwurf bis `giga-package-done`),
-  mit Neustart nach jedem Schritt, Platzwechsel des Bots und unveränderter Zellentabelle der Stadt.
+  mit Neustart nach jedem Schritt, Platzwechsel des Bots und unveränderter Zellentabelle der Stadt; das Design-Studio wird
+  nicht einmal gefragt, solange ein Projekt entwirft, und danach wieder.
 * `packages/bot-client/src/giga-seek.test.ts`: die vier Runden der Standortsuche auf einer synthetischen Welt (Ozean,
   Gebirge, Wüste, Grünland, Heimatsiedlung), Verwerfen und Nachrücken, Chunky-Pfad, Regionsspeicher samt Gültigkeit,
   ein ganzes Projekt auf dem Stamp-Pfad samt Fernwegen, Verhalten bei `TPS`, `DENIED` und `INTERNAL`, Grund einer
@@ -352,7 +392,9 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   Fernweg-Etappe um einen zu breiten See (trockener Endpunkt, Weg bleibt am Ufer), das Aufgeben ohne Ausweg, die Auswahl
   der Ausweichpunkte (seitlich oder kürzer, nie die geraden wiederholt, immer näher an der Heimat), das Warten bei
   vorübergehender Ablehnung der Vermessung (kein Laufen, keine Anfrage während der Pause, Aufgeben nach 30 Pausen), das unveränderte Laufen bei
-  `INTERNAL` und der einmalige zweite Versuch einer nie geplanten Etappe.
+  `INTERNAL` und der einmalige zweite Versuch einer nie geplanten Etappe; ein 70 Blöcke breiter Kanal wird von einem
+  Viadukt überbrückt (Fahrbahn über dem Wasser, Stützen im Wasser bis zum Grund, Endpunkt am trockenen Ufer, keine zweite
+  Vermessung nötig), und eine aufgegebene Etappe nennt ihren Grund (`none` in der Grube, `water` auf der Insel).
 * `packages/bot-client/src/giga-stamp.test.ts`, `giga-survey.test.ts`: Stamp-Anfragen (Kompilierung gegen die
   Höhenkarte, Teilung, Ordnung, Blocknamen des Servers samt Prüfung jeder Palette echter Pläne gegen die statischen Regeln
   der Bridge, Grundwort einer Abweisung) und der Anschluss an `world.*` (Fensterung innerhalb der Grenzen, Höhenkarte,
@@ -373,9 +415,11 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
 * **Die Standortwahl ist regelbasiert.** Die Karte liefert Höhe, Wasser, Rauheit, Bäume, Bebauung und Biom je 32 × 32
   Blöcke; Aussicht, Gestein unter der Oberfläche und Höhlen sieht erst die Feinvermessung (Säulen). Eine
   Bildbewertung der Weltkarte gibt es nicht.
-* **Live nur teilweise belegt** (siehe „Live-Nachweis“): Platzsuche über die Weltkarte, Planung, Stempelbau, ein ganzes
-  Projekt und die Nachbesserung liefen auf dem echten Server; ein bis zur Heimat durchgebauter Fernweg, ein Umweg und das
-  Vorladen mit Chunky wurden live noch nicht gesehen.
+* **Live nur teilweise belegt** (siehe „Live-Nachweis“): Platzsuche über die Weltkarte, Planung, Stempelbau, ganze
+  Projekte und die Nachbesserung liefen auf dem echten Server; ein bis zur Heimat durchgebauter Fernweg, ein Umweg, ein
+  Viadukt und das Vorladen mit Chunky wurden live noch nicht gesehen. Das Viadukt ist nur auf einem synthetischen Kanal
+  belegt; Wasser breiter als 120 Blöcke, ohne trockenen Landepunkt in Reichweite, beendet einen Fernweg weiterhin, und zu
+  steile Hänge (`cliff`) werden nicht überwunden. Ob das die Ketten beendet, zeigt künftig `why:`.
 * `mining_town` (Bergbaustadt) ist als Archetyp **nicht** umgesetzt; `ruined_realm` hat teils große Mauerlücken, die
   Pilgerstadt des Tempelkomplexes ist dünn besiedelt.
 * Dächer in ungewöhnlichen Winkeln (z. B. 37°, 133°) sehen unruhiger aus als in 0°/45°/90°; Höfe können Nachbargrundstücke

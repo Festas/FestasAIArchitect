@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { validateState } from "@festas/city-planner";
 import { ARCHETYPE_IDS, fitPlan, generatePlan, Heightfield, PlanRaster, type MasterPlan } from "@festas/masterplan";
 import { BotDatabase } from "./database.js";
-import { findRoute, simplify } from "./giga/route.js";
+import { findRoute, routeBlocker, simplify } from "./giga/route.js";
 import { findStance, sameState, scanArea, scanColumn, stanceVerdict, type WorldReader } from "./giga/read.js";
 import { buildPackage, makeTiles, pickTile, setTile, splitRect, tally, tileRect, writable } from "./giga/packages.js";
 import { emptyMeta, parseMeta, TILE } from "./giga/types.js";
@@ -110,6 +110,39 @@ test("routes cross a river at its narrowest bridgeable span and never over very 
   const narrow = findRoute(channel(24), [-120, 0], [120, 0], { maxSpan: 36 });
   assert.ok(narrow && narrow.length >= 2 && Math.hypot(narrow.at(-1)![0] - 120, narrow.at(-1)![1]) < 3, "a 24 block channel is crossed");
   assert.deepEqual(simplify([[0, 0], [5, 0.2], [10, 0], [10, 10]], 1), [[0, 0], [10, 0], [10, 10]]);
+});
+
+test("a road that finds no way can say whether water, slopes, both or nothing held it back", () => {
+  type Ground = (x: number, z: number) => { ground: number; wet?: boolean };
+  const world = (ground: Ground) => {
+    const hf = new Heightfield(-150, -150, 300, 300);
+    for (let x = -150; x < 150; x++) for (let z = -150; z < 150; z++) {
+      const { ground: y, wet } = ground(x, z);
+      hf.set(x, z, y, wet ? 63 : undefined, "minecraft:plains");
+    }
+    return hf;
+  };
+  const from: [number, number] = [-120, 0], to: [number, number] = [120, 0];
+  const flat = (): { ground: number; wet?: boolean } => ({ ground: 70 });
+  // 2 blocks of rise per block of run: steeper than the usual 1.25, still climbable when that limit is lifted.
+  const ramp = (x: number, from: number) => Math.min(80, Math.max(0, (x - from) * 2));
+  const channel = (x: number, half: number) => Math.abs(x) < half;
+
+  const wide = world(x => channel(x, 40) ? { ground: 58, wet: true } : flat());
+  assert.equal(findRoute(wide, from, to, {}), undefined, "an 80 block channel is too wide for the usual span");
+  assert.ok(findRoute(wide, from, to, { maxSpan: 100 }), "a longer span crosses it");
+  assert.equal(routeBlocker(wide, from, [to]), "water");
+
+  const steep = world(x => ({ ground: 70 + ramp(x, -10) }));
+  assert.equal(findRoute(steep, from, to, {}), undefined, "a slope of 2 is too steep for the usual grade");
+  assert.ok(findRoute(steep, from, to, { maxGrade: 3 }), "a steeper grade climbs it");
+  assert.equal(routeBlocker(steep, from, [to]), "cliff");
+
+  const both = world(x => channel(x + 60, 25) ? { ground: 58, wet: true } : { ground: 70 + ramp(x, 30) });
+  assert.equal(routeBlocker(both, from, [to]), "both");
+
+  const pit = world((x, z) => ({ ground: Math.hypot(x + 120, z) < 20 ? 70 : 150 }));
+  assert.equal(routeBlocker(pit, from, [to]), "none", "walled in: nothing helps");
 });
 
 test("tiles are picked core first, are never picked twice and split along their long side", () => {

@@ -398,8 +398,9 @@ CREATE INDEX giga_projects_scope ON giga_projects (scope, status);
 `GigaMeta` (`v:1`) hält Stufe (`scout, concept, revise, verify, fit, build, done`), Heimat, Zentrum, Seed, Archetyp, Baukasten,
 Erkundungsfortschritt (`scout.waypoints/next/rejected/tries`), Atelier (`round, rounds[], bestScore, step, llmCalls, paid,
 waitUntil, waits, knobs, thoughts`), Kachelzustand (`tiles.state`: je Zeichen `.` offen, `d` fertig, `p` teilweise, `s`
-nichts zu bauen), die laufende Kachel (`current`), bei Fernwegen `leg` (`to, parent, ordinal, kit, end, retried`: Ziel, Elternprojekt,
-Nummer in der Kette, Baukasten, Endpunkt der geplanten Etappe und der Zeitpunkt des einmaligen zweiten Versuchs) und bei großen
+nichts zu bauen), die laufende Kachel (`current`), bei Fernwegen `leg` (`to, parent, ordinal, kit, end, retried, why, wet`: Ziel, Elternprojekt,
+Nummer in der Kette, Baukasten, Endpunkt der geplanten Etappe, der Zeitpunkt des einmaligen zweiten Versuchs, was eine
+aufgegebene Etappe aufhielt – `water`, `cliff`, `both` oder `none` – und ob ihr Start im Wasser lag; beides wird gelöscht, sobald die Etappe geplant ist) und bei großen
 Projekten `timing` (`planned`, `done` in Millisekunden: wann der Plan freigegeben und wann die letzte Kachel gesetzt wurde; die
 Gründung ist `created_at` der Zeile). `parseMeta` lehnt unbekannte Fassungen ab; ein
 beschädigter Zustand beendet das Projekt als `abandoned`, nie die Schleife.

@@ -1,5 +1,6 @@
 /** Persistent state of a gigabuild project. The heavy blobs (plan, terrain, raster) live in their own table columns. */
 import type { Bounds } from "@festas/masterplan";
+import type { RouteBlocker } from "./route.js";
 export const TILE = 40;
 export type GigaStatus = "scouting" | "planning" | "building" | "complete" | "abandoned";
 export type GigaStage = "scout" | "concept" | "layout" | "revise" | "verify" | "fit" | "build" | "done";
@@ -120,8 +121,8 @@ export interface GigaMeta {
   failures: number;
   /** Travel steps taken toward the current waypoint or tile; a runaway count skips the target. */
   hops: number;
-  /** Present on road legs: the Fernweg built piece by piece toward `to`; `retried` is when a stretch that gave up unplanned was given a second try. */
-  leg?: { to: [number, number]; parent: string; ordinal: number; kit: string; end?: [number, number]; retried?: number };
+  /** Present on road legs: the Fernweg built piece by piece toward `to`; `retried` is when a stretch that gave up unplanned was given a second try, `why` what kept it from its goal and `wet` that it started in water. */
+  leg?: { to: [number, number]; parent: string; ordinal: number; kit: string; end?: [number, number]; retried?: number; why?: RouteBlocker; wet?: boolean };
   stats: { blocks: number; tiles: number; partial: number; roads: number; refused?: number };
   /** Plan quality at approval and the post-mortem written at completion. */
   approvedScore?: number;
