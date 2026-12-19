@@ -114,12 +114,30 @@ export class GigaBuilder {
   projects() { return this.db.listGiga(this.scope).map(r => ({ ...r, meta: (() => { try { return parseMeta(r.meta); } catch { return undefined; } })() })); }
   active() { const h = this.head(); return h ? { id: h.id, status: h.status, name: h.name } : undefined; }
 
-  /** Map outlines for the atlas: a ring around each planned site and a line along each Fernweg. */
+  /**
+   * Map outlines for the atlas: a ring around each planned site and a line along each Fernweg. While a project is still
+   * searching, its best candidates show as "Entwurf" rings, and once a site is chosen the planned site does until the first block.
+   */
   footprints(): ConstructFootprint[] {
     const out: ConstructFootprint[] = [];
+    const ring = (cx: number, cz: number, r: number) => Array.from({ length: 16 }, (_, k) =>
+      [Math.round(cx + Math.cos(k / 16 * Math.PI * 2) * r), Math.round(cz + Math.sin(k / 16 * Math.PI * 2) * r)] as [number, number]);
     for (const row of this.projects()) {
       const m = row.meta;
-      if (!m || row.status === "abandoned" || !["build", "done"].includes(m.stage)) continue;
+      if (!m || row.status === "abandoned") continue;
+      if (m.stage === "scout") {
+        const field = m.macro?.field ?? [];
+        field.slice(0, 4).forEach((pick, k) => {
+          const [px, pz] = pick.at ?? [pick.x, pick.z], r = Math.max(40, Math.min(m.radius, 260));
+          const story = [`Runde ${m.macro?.round ?? 1} der Standortsuche.`, ...pick.notes.slice(0, 2), pick.archetype ? `Passende Bauart: ${pick.archetype}.` : ""].filter(Boolean).join(" ");
+          out.push({ scope: this.scope, id: `${m.id}:c${k}`, regionId: `giga:${m.id}:c${k}`, i: Math.floor(px / CELL_SIZE), j: Math.floor(pz / CELL_SIZE), baseY: 64,
+            version: "masterplan-1", builtAt: row.createdAt, score: Math.max(0, Math.min(10, pick.total * 10)), disposition: "partial",
+            kind: "design", title: `Kandidat ${k + 1}: ${pick.biome.replace(/^minecraft:/, "").replace(/_/g, " ")}`.slice(0, 60), story,
+            footprint: { y0: 62, y1: 90, blocks: 0, materials: [], x0: Math.round(px - r), x1: Math.round(px + r), z0: Math.round(pz - r), z1: Math.round(pz + r), hull: ring(px, pz, r), centre: [] } });
+        });
+        continue;
+      }
+      const planning = m.stage !== "build" && m.stage !== "done";
       const y = m.y ?? 64, [cx, cz] = m.center;
       const header = {
         scope: this.scope, id: m.id, regionId: `giga:${m.id}`, i: Math.floor(cx / CELL_SIZE), j: Math.floor(cz / CELL_SIZE), baseY: y,
@@ -128,6 +146,7 @@ export class GigaBuilder {
       };
       const common = { y0: y - 2, y1: y + 24, blocks: m.stats.blocks, materials: [] as [string, number][] };
       if (m.leg) {
+        if (planning) continue;
         const [ex, ez] = m.leg.end ?? m.leg.to;
         const half = 2;
         out.push({ ...header, kind: "fernweg", title: m.name, story: "Ein Weg, den der Architekt zwischen zwei Orten angelegt hat.",
@@ -137,7 +156,12 @@ export class GigaBuilder {
         continue;
       }
       const r = Math.max(30, m.radius);
-      const hull = Array.from({ length: 16 }, (_, k) => [Math.round(cx + Math.cos(k / 16 * Math.PI * 2) * r), Math.round(cz + Math.sin(k / 16 * Math.PI * 2) * r)] as [number, number]);
+      const hull = ring(cx, cz, r);
+      if (planning) {
+        out.push({ ...header, kind: "design", title: m.name, story: `Gewählter Platz. ${m.concept ?? ""} Entwurfsrunde ${Math.max(1, m.atelier.round - 1)}.`.trim(),
+          footprint: { ...common, x0: Math.round(cx - r), x1: Math.round(cx + r), z0: Math.round(cz - r), z1: Math.round(cz + r), hull, centre: [] } });
+        continue;
+      }
       const t = m.tiles ? tally(m.tiles) : undefined;
       const story = [m.concept ?? "", t ? `${t.done + t.partial} von ${t.total - t.skipped} Abschnitten stehen.` : "", m.lesson ?? ""].filter(Boolean).join(" ");
       out.push({ ...header, kind: "giga", title: m.name, story,

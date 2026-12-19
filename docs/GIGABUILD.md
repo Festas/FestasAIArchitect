@@ -187,7 +187,9 @@ Blöcke**, Determinismus und Kachel-Unabhängigkeit (zwei Fenster ergeben diesel
 
 Auf der BlueMap erscheinen Gigaprojekte als Fläche „Großprojekt“ (Titel, Geschichte, Archetyp, Fortschritt in Kacheln) und
 Fernwege als Linie (`ConstructFootprint.title/story` sind optionale Erweiterungen, siehe `docs/DATA_CONTRACTS.md`).
-Jede Idee, Revisionsrunde und Lektion steht zusätzlich im Chronicle (`director.note`).
+Auch die Planung ist sichtbar: Während der Standortsuche zeigt die Karte die besten vier Kandidaten als „Entwurf“-Ringe
+(„Kandidat 1: …“, Runde, Biom und Bauart in der Geschichte), nach der Wahl den gewählten Platz bis zum ersten Block
+(`GigaBuilder.footprints`). Jede Idee, Revisionsrunde und Lektion steht zusätzlich im Chronicle (`director.note`).
 
 ## Betrieb
 
@@ -208,7 +210,7 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | --- | --- |
 | `architect_goal=gigabuild` | der Weltdirektor hat das Großprojekt als Ziel gewählt |
 | `architect_giga_projects=N`, `architect_giga=<status> stage:… archetype:… round:… best:… tiles_done:… partial:… todo:… blocks:… macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner); der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
-| `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
+| `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-stamped`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
 | `architect_giga_stamp_failed_<code>` | Anfragen `build.stamp`, die der Server mit diesem Fehlercode beantwortet hat (`TPS`, `LIMIT`, `PAUSED`, `PLAYER_PRESENT`, `UNLOADED`, `TIMEOUT` …) |
 | `architect_giga_rejected_{wet,steep,unseen,unreachable,unsuitable}` | warum Plätze verworfen wurden; `architect_giga_site_quick`/`_score` zeigen die zuletzt gemessenen Prozentwerte (`_early` = Zwischenurteil mit Steilheit, Wasser und bekanntem Anteil) |
 | `architect_giga_abandoned_{no-site,failed}`, `architect_giga_package_{complete,partial}` | abgebrochene Projekte, fertige und teilweise Pakete |

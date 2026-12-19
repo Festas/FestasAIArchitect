@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fbm, generatePlan, fitPlan, Heightfield, ridged, scoreSite, SEA_LEVEL, smoothstep, ARCHETYPE_IDS, type MacroRegionData } from "@festas/masterplan";
-import type { StampBlock } from "@festas/shared";
+import { AtlasDocumentSchema, type StampBlock } from "@festas/shared";
+import { buildAtlas } from "@festas/world-brain";
 import { BotDatabase } from "./database.js";
 import { makeTiles } from "./giga/packages.js";
 import { GIGA_DEFAULTS, GigaBuilder, packPlan, STAMP_TILE, type GigaHost } from "./giga/orchestrator.js";
@@ -209,6 +210,60 @@ test("a surveyed region is kept between runs, a changed region file is read agai
   assert.deepEqual(borderExclusions(0, 400), [], "no border, nothing to keep clear of");
 });
 
+test("a region the server only partly reached is asked for again, and stays out of the store while it is incomplete", async () => {
+  const stored = new Map<string, string>();
+  const cache = new RegionCache({ get: k => stored.get(k), set: (k, v) => stored.set(k, v) }, "p:");
+  const world = syntheticWorld(1_800);
+  const clock = { now: 1_700_000_000_000 };
+  // Every first answer for a region lacks half of its cells (the server ran into its deadline); a second look completes it.
+  const seen = new Map<string, number>();
+  const alwaysPartial = new Set<string>();
+  const survey: WorldSurvey = {
+    ...world.survey,
+    async macro(rx, rz) {
+      const key = `${rx},${rz}`, n = (seen.get(key) ?? 0) + 1;
+      seen.set(key, n);
+      const full = await world.survey.macro(rx, rz);
+      if (n === 1 || alwaysPartial.has(key)) {
+        const gen = Uint8Array.from(full.gen as ArrayLike<number>, (g, k) => g === 1 && k % 2 === 0 ? 2 : g);
+        return { ...full, gen };
+      }
+      return full;
+    }
+  };
+  const host: SeekHost = { survey, now: () => clock.now, note: () => undefined, exclusions: () => [HOME] };
+  const meta = emptyMeta("pa", [0, 0], 1);
+  const seeker = new SiteSeeker(cache, SMALL);
+  for (let tick = 0; tick < 80; tick++) { await seeker.step(host, meta, exp); if (meta.macro!.phase !== "survey") break; }
+  assert.ok(meta.macro!.loaded > 10);
+  assert.ok([...seen.values()].every(n => n === 2), "each region was read twice");
+  assert.equal(stored.size, meta.macro!.loaded, "the completed regions were stored");
+
+  // A region that stays incomplete is used for this search but is not stored for the next one.
+  const [stuckRx, stuckRz] = [...seen.keys()][0]!.split(",").map(Number) as [number, number];
+  stored.clear(); seen.clear(); alwaysPartial.add(`${stuckRx},${stuckRz}`);
+  const again = new SiteSeeker(cache, SMALL), meta2 = emptyMeta("pb", [0, 0], 1);
+  for (let tick = 0; tick < 80; tick++) { await again.step(host, meta2, exp); if (meta2.macro!.phase !== "survey") break; }
+  assert.equal(stored.size, meta2.macro!.loaded - 1, "only the stuck region is missing from the store");
+  assert.ok(!stored.has(`p:${stuckRx},${stuckRz}`));
+});
+
+test("a restart between the survey and the ranking reloads the map and goes on instead of finding nothing", async () => {
+  const stored = new Map<string, string>();
+  const cache = new RegionCache({ get: k => stored.get(k), set: (k, v) => stored.set(k, v) }, "r:");
+  const world = syntheticWorld(4_200);
+  const clock = { now: 1_700_000_000_000 };
+  const host: SeekHost = { survey: world.survey, now: () => clock.now, note: () => undefined, exclusions: () => [HOME] };
+  const meta = emptyMeta("rs", [0, 0], 4242);
+  const first = new SiteSeeker(cache, SMALL);
+  for (let tick = 0; tick < 200 && meta.macro?.phase !== "rank"; tick++) { await first.step(host, meta, exp); clock.now += 5_000; }
+  assert.equal(meta.macro!.phase, "rank");
+  const reads = world.survey.calls.macro;
+  const { result } = await runSeeker(new SiteSeeker(cache, SMALL), host, meta, clock);
+  assert.equal(result.kind, "chosen", "the new process found a site on the reloaded map");
+  assert.equal(world.survey.calls.macro, reads, "the regions came from the store, not from the server");
+});
+
 test("a region survives the trip through the key-value store unchanged and garbage reads as nothing", () => {
   const region: MacroRegionData = {
     rx: -3, rz: 7, stamp: 1_760_000_000, palette: ["minecraft:plains", "minecraft:river"],
@@ -355,4 +410,34 @@ test("a bridge that does not know stamps makes the architect fall back to the wa
   assert.ok(next === "giga-travel" || next === "giga-error" || next === "giga-unloaded", `the walking builder took over: ${next}`);
   assert.equal(asked, 2, "no more stamps while the fallback lasts");
   assert.equal(parseMeta(db.getGiga(id)!.meta).stats.blocks, 0);
+});
+
+test("the live map shows the candidates of the search, then the chosen site, in a form the atlas accepts", () => {
+  const db = new BotDatabase(":memory:");
+  const meta = emptyMeta("proj-map", [0, 0], 3);
+  const pick = (x: number, z: number, total: number) => ({ x, z, macro: total, family: "plains", biome: "minecraft:windswept_forest", notes: ["flaches Land, Fluss in der Nähe"],
+    at: [x + 40, z - 20] as [number, number], site: total, archetype: "citadel_city", total });
+  Object.assign(meta, { name: "Probe", stage: "scout", radius: 250 });
+  meta.macro = { phase: "refine", round: 2, field: [pick(1500, 900, 0.74), pick(-2100, 300, 0.61)], cursor: 0, slice: 0, loaded: 4, wanted: 8, pregens: 0, restarts: 0 };
+  db.putGiga({ id: meta.id, scope: "map", status: "scouting", name: "Probe", meta: JSON.stringify(meta), plan: "", terrain: "", raster: "", createdAt: 1, updatedAt: 1 });
+  const giga = new GigaBuilder(db, "map", GIGA_DEFAULTS);
+
+  const candidates = giga.footprints();
+  assert.deepEqual(candidates.map(f => f.kind), ["design", "design"]);
+  assert.ok(candidates[0]!.title!.startsWith("Kandidat 1: windswept forest"));
+  assert.match(candidates[0]!.story!, /Runde 2 der Standortsuche/);
+  const onMap = (items: typeof candidates) => AtlasDocumentSchema.parse(buildAtlas({ world: "world", settlement: "Probe", constructs: items, regions: [], chronicle: [] }));
+  assert.ok(onMap(candidates).sets.some(set => set.markers.length >= 2), "the atlas builder accepts the candidates");
+
+  Object.assign(meta, { stage: "revise", center: [1540, 880], concept: "Eine Burgstadt am Fluss." });
+  db.putGiga({ id: meta.id, scope: "map", status: "planning", name: "Probe", meta: JSON.stringify(meta), plan: "", terrain: "", raster: "", createdAt: 1, updatedAt: 2 });
+  const planned = giga.footprints();
+  assert.equal(planned.length, 1);
+  assert.equal(planned[0]!.kind, "design");
+  assert.match(planned[0]!.story!, /Gewählter Platz/);
+  assert.ok(onMap(planned).sets.length >= 1);
+
+  Object.assign(meta, { stage: "build" });
+  db.putGiga({ id: meta.id, scope: "map", status: "building", name: "Probe", meta: JSON.stringify(meta), plan: "", terrain: "", raster: "", createdAt: 1, updatedAt: 3 });
+  assert.equal(giga.footprints()[0]!.kind, "giga", "a project under construction is a Großprojekt as before");
 });

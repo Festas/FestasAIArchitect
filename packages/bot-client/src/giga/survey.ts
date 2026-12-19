@@ -140,12 +140,22 @@ export function bridgeSurvey(options: BridgeSurveyOptions): WorldSurvey {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const gap = options.gapMs ?? 1_100;
   let last = Number.NEGATIVE_INFINITY;
+  // Requests of concurrent callers queue up here, so the gap holds between any two of them.
+  let turn: Promise<void> = Promise.resolve();
 
-  async function ask<Op extends WorldOperation>(operation: Op, body: Record<string, unknown>): Promise<Reply<Op>> {
-    for (let attempt = 0; ; attempt++) {
+  const paced = (): Promise<void> => {
+    const mine = turn.then(async () => {
       const wait = last + gap - now();
       if (wait > 0) await sleep(wait);
       last = now();
+    });
+    turn = mine.catch(() => undefined);
+    return mine;
+  };
+
+  async function ask<Op extends WorldOperation>(operation: Op, body: Record<string, unknown>): Promise<Reply<Op>> {
+    for (let attempt = 0; ; attempt++) {
+      await paced();
       let reply: WorldResult;
       try {
         reply = await options.query({ schemaVersion: 1, requestId: randomUUID(), deadline: new Date(now() + REPLY_WAIT_MS).toISOString(), world: options.world, operation, ...body });

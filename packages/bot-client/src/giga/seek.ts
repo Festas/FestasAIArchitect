@@ -1,6 +1,6 @@
 import {
   fitPlan, frontierSpots, Heightfield, MACRO_CELL, MacroMap, rankArchetypes, rankMacroSites, scoreSite, siteShares, describeShares,
-  type MacroCandidate, type V2
+  type MacroCandidate, type MacroRegionData, type V2
 } from "@festas/masterplan";
 import { conceive, type Experience } from "./atelier.js";
 import type { RegionCache, RegionEntry, WorldIndex, WorldSurvey } from "./survey.js";
@@ -48,11 +48,28 @@ const MAX_COARSE = 4;
 const MAX_UNKNOWN = 0.03;
 const PREGEN_WAIT_MS = 25 * 60_000;
 const PREGEN_POLL_MS = 75_000;
+/** Cells the server may leave unreached (deadline) in a region that is still kept for later searches. */
+const UNREACHED_OK = 8;
 
 const clamp01 = (v: number) => v < 0 ? 0 : v > 1 ? 1 : v;
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
 const keyOf = (r: RegionEntry) => `${r.rx},${r.rz}`;
 const REGION_BLOCKS = MACRO_CELL * 16;
+const unreached = (region: MacroRegionData) => { let n = 0; for (let k = 0; k < region.gen.length; k++) if (region.gen[k] === 2) n++; return n; };
+
+/**
+ * A region as the server sees it. Cells the server did not get to before its deadline are asked for once more (the chunks
+ * it already read are still warm); a region that stays incomplete is used now but not stored for later searches.
+ */
+async function fetchRegion(host: SeekHost, entry: RegionEntry): Promise<{ region: MacroRegionData; complete: boolean }> {
+  let best = await host.survey.macro(entry.rx, entry.rz);
+  let missed = unreached(best);
+  if (missed > UNREACHED_OK) {
+    const again = await host.survey.macro(entry.rx, entry.rz);
+    if (unreached(again) < missed) { best = again; missed = unreached(again); }
+  }
+  return { region: { ...best, stamp: entry.stamp }, complete: missed <= UNREACHED_OK };
+}
 
 function regionGap(r: RegionEntry, x: number, z: number) {
   const x0 = r.rx * REGION_BLOCKS, z0 = r.rz * REGION_BLOCKS;
@@ -88,6 +105,8 @@ export class SiteSeeker {
   private known?: { at: number; index: WorldIndex };
   private readonly coarse = new Map<string, Heightfield>();
   private fine?: { key: string; hf: Heightfield };
+  /** The map lives in memory only; after a restart a persisted "rank" phase first reloads it (from the region cache, cheaply). */
+  private mapReady = false;
 
   constructor(private readonly cache: RegionCache | undefined, private readonly cfg: SeekConfig = SEEK_DEFAULTS) {}
 
@@ -98,7 +117,7 @@ export class SiteSeeker {
     const m = (meta.macro ??= newMacro());
     switch (m.phase) {
       case "survey": return this.loadRegions(host, meta, m);
-      case "rank": return this.rankMap(host, meta, m);
+      case "rank": return this.mapReady ? this.rankMap(host, meta, m) : this.loadRegions(host, meta, m);
       case "refine": return this.refine(host, meta, m);
       case "trial": return this.trial(host, meta, m, exp);
       case "detail": return this.detail(host, meta, m);
@@ -152,8 +171,9 @@ export class SiteSeeker {
         try {
           let region = this.cache?.get(entry.rx, entry.rz, entry.stamp);
           if (!region) {
-            region = { ...(await host.survey.macro(entry.rx, entry.rz)), stamp: entry.stamp };
-            this.cache?.put(region);
+            const fetched = await fetchRegion(host, entry);
+            region = fetched.region;
+            if (fetched.complete) this.cache?.put(region);
           }
           this.map.addRegion(region);
           this.regionStamps.set(keyOf(entry), entry.stamp);
@@ -170,6 +190,7 @@ export class SiteSeeker {
     m.loaded = this.map.regionCount;
     if (stale.length > batch.length || failed > 0) return { kind: "working", outcome: "giga-macro-survey" };
     m.phase = "rank";
+    this.mapReady = true;
     return { kind: "working", outcome: "giga-macro-survey" };
   }
 

@@ -99,6 +99,16 @@ test("requests are spaced by the configured gap and a LIMIT answer is retried af
   assert.ok(slept.some(ms => ms > 0 && ms <= 1_100), "consecutive requests keep the gap");
 });
 
+test("concurrent callers still keep the gap between requests", async () => {
+  let clock = 0;
+  const starts: number[] = [];
+  const world = server();
+  const query = async (input: unknown) => { starts.push(clock); return world.query(input); };
+  const survey = bridgeSurvey({ world: "world", query, now: () => clock, sleep: async ms => { clock += ms; }, gapMs: 1_000 });
+  await Promise.all([survey.macro(0, 0), survey.macro(1, 0), survey.macro(0, 1)]);
+  assert.deepEqual(starts, [0, 1_000, 2_000]);
+});
+
 test("a window outside the world border counts as missing, other errors are thrown", async () => {
   const outside = server({ fail: request => request.operation === "world.columns" ? failure(request, "BOUNDS") : undefined });
   const hf = new Heightfield(0, 0, 40, 40);

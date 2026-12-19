@@ -31,8 +31,9 @@ const ROUTE_VERIFICATION_TIMEOUT_MS = 15_000;
  * successor can follow at once. Waits for the model, the server or Chunky keep the slower rhythm.
  */
 const GIGA_BRISK = new Set([
-  "giga-tile-done", "giga-leg-built", "giga-macro-survey", "giga-macro-ranked", "giga-macro-refined", "giga-macro-profile",
-  "giga-macro-trial", "giga-macro-draft", "giga-macro-detail", "giga-site-rejected"
+  "giga-stamped", "giga-tile-done", "giga-leg-built", "giga-leg-planned", "giga-planned", "giga-macro-survey", "giga-macro-ranked",
+  "giga-macro-refined", "giga-macro-profile", "giga-macro-trial", "giga-macro-draft", "giga-macro-detail", "giga-macro-frontier",
+  "giga-macro-restart", "giga-site-rejected"
 ]);
 
 function redisClient(config: ArchitectConfig): RespClient {
