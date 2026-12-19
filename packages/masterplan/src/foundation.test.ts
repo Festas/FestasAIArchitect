@@ -68,6 +68,29 @@ test("unmeasured columns inherit the nearest measurement but stay flagged as unk
   assert.ok(!hf.isKnown(6, 6) && hf.isKnown(5, 5));
 });
 
+test("settling keeps what Paper would refuse out of the buffer: no paths under solid blocks, no candles on bottom slabs", () => {
+  const w = new VoxelWriter({ minX: 0, minZ: 0, maxX: 15, maxZ: 15 });
+  w.layer = "fabric";
+  w.set(1, 70, 1, "dirt_path"); w.set(1, 71, 1, stair("cobblestone_stairs", "east", "bottom"));
+  w.set(2, 70, 1, "dirt_path"); w.set(2, 71, 1, "oak_fence_gate[facing=north,open=false,in_wall=false,powered=false]");
+  w.set(3, 70, 1, "farmland[moisture=7]"); w.set(3, 71, 1, "wheat[age=7]");
+  w.set(4, 70, 1, "farmland[moisture=7]"); w.set(4, 71, 1, "stone_bricks");
+  w.layer = "structure";
+  w.set(6, 70, 6, slab("spruce_slab", "bottom")); w.set(6, 71, 6, "candle[candles=1,lit=false,waterlogged=false]");
+  w.set(7, 70, 6, slab("spruce_slab", "top")); w.set(7, 71, 6, "candle[candles=1,lit=false,waterlogged=false]");
+  w.set(8, 70, 6, slab("spruce_slab", "bottom")); w.set(8, 71, 6, "lantern[hanging=true,waterlogged=false]");
+  assert.equal(w.settle(), 3);
+  assert.equal(w.get(1, 70, 1), "minecraft:dirt", "a path under stairs cannot exist");
+  assert.equal(w.get(2, 70, 1), "minecraft:dirt_path", "a fence gate is allowed above a path");
+  assert.match(w.get(3, 70, 1)!, /^minecraft:farmland/, "crops are not solid");
+  assert.equal(w.get(4, 70, 1), "minecraft:dirt", "farmland under stone bricks cannot exist");
+  assert.match(w.get(6, 70, 6)!, /type=top/, "the slab under a candle becomes a top slab");
+  assert.match(w.get(7, 70, 6)!, /type=top/);
+  assert.match(w.get(8, 70, 6)!, /type=bottom/, "a hanging lantern does not stand on the slab");
+  assert.equal(w.ops().find(o => o.x === 6 && o.y === 70)!.layer, "structure", "the layer is kept");
+  assert.equal(w.settle(), 0, "settling is idempotent");
+});
+
 test("the writer clips to its window, respects keep and derives stair shapes and fence links", () => {
   const w = new VoxelWriter({ minX: 0, minZ: 0, maxX: 15, maxZ: 15 });
   assert.equal(w.set(-1, 70, 3, "stone"), false);
