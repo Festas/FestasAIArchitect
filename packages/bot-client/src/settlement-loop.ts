@@ -42,6 +42,7 @@ import {
 import { GigaBuilder, type GigaHost } from "./giga/orchestrator.js";
 import type { AtelierLLM } from "./giga/atelier.js";
 import { botReader, stanceVerdict } from "./giga/read.js";
+import type { Exclusion } from "./giga/zones.js";
 
 /** Cells that carry streets, plazas, parks or a running demolition rather than a building. */
 const INFRASTRUCTURE = new Set(["landmark", "street", "plaza", "park", "bridge", "demolition", "skipped"]);
@@ -111,6 +112,8 @@ export function designViewKey(scope: string, schematic: string) {
 
 export class SettlementLoop {
   private readonly bounds: SnapshotBounds;
+  /** The configured home zone; unlike `bounds` it stays the settlement's own ground when the frontier opens the whole world. */
+  private readonly home: { minX: number; minZ: number; maxX: number; maxZ: number };
   private readonly state;
   private readonly key: string;
   private readonly studio?: DesignStudio;
@@ -137,6 +140,7 @@ export class SettlementLoop {
     path: string, private readonly model: string, private readonly planner: Planner,
     private readonly publish?: (payload: string) => Promise<void>) {
     const { minX, maxX, minZ, maxZ } = cfg.zone;
+    this.home = { minX, minZ, maxX, maxZ };
     this.bounds = { world: cfg.world, min: [minX,cfg.minY,minZ], max: [maxX,cfg.maxY,maxZ] };
     const scope = createHash("sha256").update(JSON.stringify(this.bounds)).digest("hex").slice(0, 32);
     this.frontier = cfg.frontier === true;
@@ -2333,10 +2337,27 @@ export class SettlementLoop {
       travel: (x, z) => walker ? this.gigaTravel(bot, walker, x, z) : Promise.resolve("failed"),
       queue: (state, chunks) => this.queueGiga(state, chunks),
       llm: this.gigaLlm(),
+      zones: () => this.gigaZones(),
       note: summary => this.director.note("build", summary),
       say: text => this.say(bot, text),
       now: () => Date.now()
     };
+  }
+
+  /**
+   * Ground a new gigabuild site must keep clear of: the home settlement and the outline of every other work outside it.
+   * Without the frontier the home zone is the only ground the architect may build on, so nothing is reserved there.
+   */
+  private gigaZones(): Exclusion[] {
+    if (!this.frontier) return [];
+    const home = this.home;
+    const zones: Exclusion[] = [{ ...home, reason: "die Heimatsiedlung" }];
+    for (const construct of this.db.world.footprints(this.key)) {
+      const f = construct.footprint;
+      if (f.x0 >= home.minX && f.x1 <= home.maxX && f.z0 >= home.minZ && f.z1 <= home.maxZ) continue;
+      zones.push({ minX: f.x0 - 24, minZ: f.z0 - 24, maxX: f.x1 + 24, maxZ: f.z1 + 24, reason: `das Werk „${(construct.title ?? construct.kind).slice(0, 40)}“` });
+    }
+    return zones;
   }
 
   private async gigaStep(bot: Bot, valid: () => boolean, walker: SurvivalActions, works: number) {

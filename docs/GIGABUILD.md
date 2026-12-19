@@ -33,7 +33,10 @@ keinen neuen Port, keinen neuen Befehl und keine Kommandos auf dem Server.
 * Gegründet wird erst nach mindestens sechs gewöhnlichen Bauten der Heimatsiedlung und einer Abkühlzeit von 3 Stunden
   (`GIGA_DEFAULTS`: `minWorks 6`, `cooldownMs`, Abstand 380–900 Blöcke, Scanradius 270).
 * Der Bot wählt Kandidaten, die mindestens 420 Blöcke von Heimat, verworfenen Orten und früheren Projekten entfernt
-  sind, und läuft ein Sechseckgitter von Aussichtspunkten ab (relokalisiert bis 110 Blöcke weit über die Bridge, sonst zu
+  sind **und** mindestens Scanradius + 70 Blöcke von jeder Sperrzone (`giga/zones.ts`): Heimatzone, Umrisse anderer
+  Werke außerhalb davon (+24), fertige oder begonnene Projekte (Radius + 60) und Fernwege (Korridor). Findet ein Ring
+  keinen freien Platz, sucht er weiter draußen. Gerät ein laufendes Projekt in eine Sperrzone (etwa weil es vor dieser
+  Regel gegründet wurde), bricht der Bot es ab, bevor er weiterbaut. Dann läuft er ein Sechseckgitter von Aussichtspunkten ab (relokalisiert bis 110 Blöcke weit über die Bridge, sonst zu
   Fuß). An jedem Punkt liest er Höhen, Wasseroberfläche, Biom und Felsigkeit (`scanColumn`, `scanArea`) in ein
   `Heightfield` (Boden, Wasser, Biom je Säule).
 * Schon der erste Blick kann den Platz verwerfen (zu viel Wasser, zu steil ab 35 % Steilhang, zu wenig sichtbar), und nach
@@ -53,6 +56,15 @@ keinen neuen Port, keinen neuen Befehl und keine Kommandos auf dem Server.
    Tagesgrenzen und fällt bei Sperre nicht auf den bezahlten Schlüssel zurück. Ohne Modell (Kontingent erschöpft, kein
    gültiges JSON) entwirft ein regelbasierter Entwurfsgeber dieselben Kandidaten, passend zu Gelände und
    bisherigen Projekten (kein Archetyp/Baukasten doppelt hintereinander, `Experience.signatures`).
+   **Der Stil folgt dem Biom** (`masterplan/biome.ts`, `biome-site.ts`): Aus den Biomen des Platzes entstehen Familienanteile
+   (Ebene, Wald, Taiga, Schnee, Wüste, Badlands, Dschungel, Savanne, Sumpf, Gebirge, Küste, Kirschhain, Ozean, Pilz).
+   Klimabaukästen haben ein hartes Tor: `sunlit_sandstone` und `terracotta_mesa` brauchen mindestens 40 % Wüste/Badlands/Savanne
+   und mehr davon als Grünland, `jungle_ruin` mindestens 30 % Dschungel/Sumpf, `bamboo_grove` mindestens 25 % Dschungel oder
+   50 % Wald/Kirschhain, `prismarine_deep` mindestens 35 % Ozean/Küste und `sakura_shrine` mindestens 50 %
+   Kirschhain/Wald/Ebene. Ein gesperrter Baukasten wird weder angeboten (Prompt, `kitsFor`) noch übernommen: Antworten des
+   Modells werden ersetzt, Zweitgedanken verworfen, Bezirks-, Gebäude- und Begleitbaukästen ebenso (`gateKits`, in den
+   Generatoren `Builder.allowed`), und der Kritiker meldet `style_mismatch` (Schwere 3). Vor dem ersten Block prüft `fit`
+   noch einmal.
 2. **Kritik.** `reviewPlan` ist deterministisch und kostet keine Tokens. Sie prüft unter anderem: Gitterlook
    (`orthogonal`: Anteil der Straßenlänge und der Gebäude auf den 0°/90°-Achsen), Straßenhierarchie, Türen zur Straße
    (`isolated`, `back_door`), Sackgassen, Überlappungen, Bauen auf Wasser oder Steilhang, Erdarbeiten je Säule, Straßen über

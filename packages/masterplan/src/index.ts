@@ -15,6 +15,8 @@ export * from "./monuments/index.js";
 export * from "./archetypes/index.js";
 export { reviewPlan } from "./review.js";
 export { revisePlan } from "./revise.js";
+export * from "./biome.js";
+export * from "./biome-site.js";
 export { renderPlanPng, summarizePlan, type PlanLayer, type PlanViewOptions } from "./planview.js";
 export { Namer } from "./archetypes/names.js";
 export { scoreSite, rankArchetypes, pickSites, type SiteScore, type ArchetypeRank } from "./site.js";

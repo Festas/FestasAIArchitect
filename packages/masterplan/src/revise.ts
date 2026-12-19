@@ -1,4 +1,5 @@
 import { type V2, add, boundsOf, dist, lerp2, mul, norm, perp, pointInPolygon, sub } from "./geo.js";
+import { gateKits, siteShares } from "./biome-site.js";
 import { MasterPlanSchema, type BuildingEl, type Element, type MasterPlan, type MonumentEl, type PlanReview, type RoadEl } from "./plan.js";
 import { Rng, hash } from "./rng.js";
 import type { Heightfield } from "./terrain.js";
@@ -30,7 +31,8 @@ const keepNote = (chronicle: string[], note: string) => {
 
 /**
  * Apply deterministic repairs for the defects of `review` (move or drop overlapping elements, add connecting lanes,
- * re-roll monotone buildings, turn doors towards streets, clear water and steep plots ...) and return a new plan with
+ * re-roll monotone buildings, turn doors towards streets, clear water and steep plots, restyle a kit of another climate ...)
+ * and return a new plan with
  * `revision + 1`. `step` varies the strategy between rounds: later rounds nudge further, drop sooner and re-roll more.
  */
 export function revisePlan(plan: MasterPlan, review: PlanReview, hf: Heightfield, step: number): MasterPlan {
@@ -284,6 +286,14 @@ export function revisePlan(plan: MasterPlan, review: PlanReview, hf: Heightfield
   }
 
   const elements = els.filter((e): e is Element => e !== null).slice(0, 2500);
+  // A kit of another climate is swapped for the best kit the site's biomes allow, in the plan, its districts and its buildings.
+  const repaired: MasterPlan = { ...plan, elements };
+  let restyled = repaired;
+  if (codes.has("style_mismatch")) {
+    restyled = gateKits(repaired, siteShares(hf, C, Math.max(24, R), 10));
+    if (restyled.kit !== plan.kit) notes.push(`restyled ${plan.kit} as ${restyled.kit}`);
+    else if (restyled !== repaired) notes.push("restyled districts and buildings");
+  }
   const note = `Revision ${plan.revision + 1}: ${notes.length ? notes.join("; ") : "no repair applicable"}.`.replace(/[^\p{L}\p{M}\p{N} .,:;!?'’()\-–/&]/gu, " ");
-  return MasterPlanSchema.parse({ ...plan, elements, revision: plan.revision + 1, chronicle: keepNote(plan.chronicle, note), review: undefined });
+  return MasterPlanSchema.parse({ ...plan, kit: restyled.kit, districts: restyled.districts, elements: restyled.elements, revision: plan.revision + 1, chronicle: keepNote(plan.chronicle, note), review: undefined });
 }

@@ -7,8 +7,9 @@ import { findRoute, simplify } from "./giga/route.js";
 import { findStance, sameState, scanArea, scanColumn, stanceVerdict, type WorldReader } from "./giga/read.js";
 import { buildPackage, makeTiles, pickTile, setTile, splitRect, tally, tileRect, writable } from "./giga/packages.js";
 import { emptyMeta, parseMeta, TILE } from "./giga/types.js";
-import { conceive, parseConcepts, parseReflection, ruleConcepts, type AtelierLLM } from "./giga/atelier.js";
+import { conceive, conceptPrompt, kitsFor, parseConcepts, parseReflection, ruleConcepts, type AtelierLLM } from "./giga/atelier.js";
 import { GIGA_DEFAULTS, GigaBuilder, packPlan, unpackPlan, type GigaHost } from "./giga/orchestrator.js";
+import { rectGap, type Exclusion } from "./giga/zones.js";
 import { encodeSite, decodeSite } from "./landmark.js";
 
 /** A world made from a heightfield; writes land in an overlay so tests can apply a package and look again. */
@@ -350,4 +351,101 @@ test("the gigabuild state machine founds a project, scouts, plans and queues a f
   const footprints = giga.footprints();
   assert.ok(footprints.some(f => f.kind === "giga" && f.disposition === "active"));
   assert.ok(footprints.some(f => f.kind === "fernweg"));
+});
+
+const relabel = (hf: Heightfield, biome: string) => {
+  for (let x = hf.minX; x <= hf.maxX; x++) for (let z = hf.minZ; z <= hf.maxZ; z++) hf.set(x, z, hf.groundAt(x, z), hf.waterAt(x, z), biome, hf.canopyAt(x, z));
+  return hf;
+};
+const ARID_KITS = ["sunlit_sandstone", "terracotta_mesa"];
+const noExperience = { archetypes: [], kits: [], signatures: [], lessons: { v: 1 as const, history: [], defects: {}, notes: [], best: {} } };
+
+test("the style follows the biome: no sandstone on green land, from the rules, the model or the prompt, and sandstone in the desert", async () => {
+  const green = relabel(terrain("hills", 360, 4), "minecraft:plains");
+  for (let seed = 1; seed < 30; seed++) {
+    const kits = kitsFor(green, [0, 0], 200, seed);
+    assert.ok(kits.length >= 3 && ARID_KITS.every(k => !kits.includes(k)), `seed ${seed}: ${kits.join()}`);
+  }
+  assert.ok(ruleConcepts(green, [0, 0], 200, 9, noExperience).every(c => !ARID_KITS.includes(c.kit)));
+  const asked = parseConcepts({ candidates: [{ archetype: ARCHETYPE_IDS[0], kit: "sunlit_sandstone", name: "Sandburg", concept: "Eine Stadt aus Sandstein.", radius: 120 }] }, green, [0, 0], 200);
+  assert.equal(asked.length, 1);
+  assert.ok(!ARID_KITS.includes(asked[0]!.kit), "the model's forbidden kit is replaced");
+  const made = await conceive({ hf: green, center: [0, 0], maxRadius: 200, seed: 3, exp: noExperience, llm: {
+    ready: () => true, visionReady: () => false, see: async () => undefined,
+    json: async () => ({ candidates: [{ archetype: ARCHETYPE_IDS[0], kit: "terracotta_mesa", name: "Lehmburg", concept: "Eine Stadt aus Lehm.", radius: 120 }] })
+  } });
+  assert.ok(made.drafts.length >= 1 && made.drafts.every(d => !ARID_KITS.includes(d.plan.kit) && d.plan.districts.every(x => !ARID_KITS.includes(x.kit))));
+  const prompt = conceptPrompt("brief", noExperience, { plains: 1 });
+  assert.ok(!prompt.system.includes("sunlit_sandstone") && prompt.system.includes("timber_town"), "the prompt lists only the kits the land allows");
+
+  const desert = relabel(terrain("hills", 360, 4), "minecraft:desert");
+  assert.ok(kitsFor(desert, [0, 0], 200, 5).slice(0, 2).some(k => ARID_KITS.includes(k)), "arid kits lead in the desert");
+  assert.ok(conceptPrompt("brief", noExperience, { desert: 1 }).system.includes("sunlit_sandstone"));
+});
+
+/** Drive a project on 1100x1100 hills until the predicate holds for its meta; returns the pieces the tests need. */
+async function driveUntil(stop: (meta: ReturnType<typeof parseMeta>) => boolean, zones: () => Exclusion[] = () => []) {
+  const db = new BotDatabase(":memory:");
+  const hf = terrain("hills", 1100, 5);
+  const world = new FakeWorld(hf);
+  const { bot, move } = fakeBot(world, [0, hf.groundAt(0, 0) + 1, 0]);
+  let clock = 1_700_000_000_000;
+  const notes: string[] = [];
+  const host: GigaHost = {
+    bot, alive: () => true, now: () => clock, zones: () => zones(),
+    travel: async (x, z) => { move(Math.round(x), Math.round(z)); return "moved"; },
+    queue: () => undefined, note: s => notes.push(s), say: () => undefined
+  };
+  const giga = new GigaBuilder(db, "site", { ...GIGA_DEFAULTS, minDistance: 300, maxDistance: 400 });
+  const outcomes: string[] = [];
+  for (let tick = 0; tick < 400; tick++) {
+    outcomes.push((await giga.step(host, 12))!);
+    clock += 60_000;
+    const active = giga.active();
+    if (active && stop(parseMeta(db.getGiga(active.id)!.meta))) break;
+  }
+  return { db, giga, host, notes, outcomes, hf, tick: () => { clock += 60_000; } };
+}
+
+test("a new site keeps clear of the home settlement, other works and finished projects", async () => {
+  const home: Exclusion = { minX: -300, minZ: -300, maxX: 300, maxZ: 300, reason: "die Heimatsiedlung" };
+  const run = await driveUntil(m => m.scout.waypoints.length > 0, () => [home]);
+  const meta = parseMeta(run.db.getGiga(run.giga.active()!.id)!.meta);
+  assert.ok(meta.scout.waypoints.length > 0, run.outcomes.slice(-4).join());
+  assert.ok(rectGap(meta.center[0], meta.center[1], home) >= GIGA_DEFAULTS.scanRadius + 70, `site ${meta.center} lies ${rectGap(meta.center[0], meta.center[1], home)} blocks off the settlement`);
+
+  // A finished project and a road reserve their ground too; an abandoned try that built nothing does not.
+  const finished = emptyMeta("done-1", [0, 0], 1);
+  Object.assign(finished, { name: "Alt-Eichenfurt", stage: "done", center: [900, 900], radius: 200, stats: { blocks: 9000, tiles: 30, partial: 0, roads: 0 } });
+  run.db.putGiga({ id: "done-1", scope: "site", status: "complete", name: "Alt-Eichenfurt", meta: JSON.stringify(finished), plan: "", terrain: "", raster: "", createdAt: 1, updatedAt: 1 });
+  const road = emptyMeta("road-1", [0, 0], 2);
+  Object.assign(road, { name: "Fernweg 1", stage: "done", center: [1500, 0], leg: { to: [2500, 0], parent: "done-1", ordinal: 1, kit: "timber_town", end: [2000, 0] }, stats: { blocks: 400, tiles: 5, partial: 0, roads: 0 } });
+  run.db.putGiga({ id: "road-1", scope: "site", status: "complete", name: "Fernweg 1", meta: JSON.stringify(road), plan: "", terrain: "", raster: "", createdAt: 2, updatedAt: 2 });
+  const nothing = emptyMeta("none-1", [0, 0], 3);
+  Object.assign(nothing, { name: "Nichts", stage: "done", center: [-900, -900], radius: 200 });
+  run.db.putGiga({ id: "none-1", scope: "site", status: "abandoned", name: "Nichts", meta: JSON.stringify(nothing), plan: "", terrain: "", raster: "", createdAt: 3, updatedAt: 3 });
+  const zones = run.giga.exclusions(run.host);
+  assert.ok(zones.some(z => z.reason.includes("Alt-Eichenfurt") && rectGap(900, 900, z) === 0 && rectGap(900 + 260, 900, z) === 0));
+  assert.ok(zones.some(z => z.reason.includes("Fernweg 1") && rectGap(1750, 0, z) < 25), "the whole road is reserved, not only its ends");
+  assert.ok(!zones.some(z => rectGap(-900, -900, z) === 0), "an abandoned attempt reserves nothing");
+});
+
+test("a project whose site reaches the settlement is abandoned, and a forbidden style that is already being built stops the project", async () => {
+  let zones: Exclusion[] = [];
+  const run = await driveUntil(m => m.stage === "revise" || m.stage === "verify", () => zones);
+  const id = run.giga.active()!.id;
+  const meta = parseMeta(run.db.getGiga(id)!.meta);
+  assert.ok(meta.stage === "revise" || meta.stage === "verify", run.outcomes.slice(-3).join());
+
+  // Style: sandstone with blocks already placed on green land.
+  run.db.setGigaMeta(id, "building", JSON.stringify({ ...meta, stage: "build", kit: "sunlit_sandstone", stats: { ...meta.stats, blocks: 800 } }), 2);
+  assert.equal(await run.giga.step(run.host, 12), "giga-abandoned");
+  assert.ok(run.notes.some(n => n.includes("Baustil")), run.notes.slice(-2).join());
+
+  // Settlement: the same kind of project, but now the home zone covers its centre (what happened to project #8).
+  run.db.setGigaMeta(id, "planning", JSON.stringify({ ...meta, stage: "revise", stats: { ...meta.stats } }), 3);
+  zones = [{ minX: meta.center[0] - 60, minZ: meta.center[1] - 60, maxX: meta.center[0] + 60, maxZ: meta.center[1] + 60, reason: "die Heimatsiedlung" }];
+  assert.equal(await run.giga.step(run.host, 12), "giga-abandoned");
+  assert.equal(run.db.getGiga(id)!.status, "abandoned");
+  assert.ok(run.notes.some(n => n.includes("überschneidet die Heimatsiedlung")), run.notes.slice(-2).join());
 });

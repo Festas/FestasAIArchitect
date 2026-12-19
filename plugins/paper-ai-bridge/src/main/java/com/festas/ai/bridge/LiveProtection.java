@@ -41,10 +41,12 @@ final class LiveProtection {
                 spawn.getBlockX(), spawn.getBlockZ(), Math.max(Bukkit.getSpawnRadius(), config.spawnProtectionRadius()));
     }
 
+    /** The dedicated architect account. Operator status is refused unless the owner enabled build.allow-operator-bot. */
     static Player bot(World world, BridgeConfig config) {
         Player player = Bukkit.getPlayer(BOT);
         if (!BOT.equals(config.claimBotId()) || player == null || !player.isOnline() || !player.isValid()
-                || player.isDead() || player.isOp() || player.getGameMode() != GameMode.SURVIVAL
+                || player.isDead() || (player.isOp() && !config.allowOperatorBot())
+                || player.getGameMode() != GameMode.SURVIVAL
                 || player.getWorld() != world) return null;
         return player;
     }
