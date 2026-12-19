@@ -42,6 +42,7 @@ record BridgeConfig(
         boolean replaceOwnBuilds,
         boolean displaceWater,
         boolean livingDetails,
+        boolean allowOperatorBot,
         int buildReach,
         BridgeZone architectZone,
         boolean atlasEnabled,
@@ -101,6 +102,7 @@ record BridgeConfig(
                 config.getBoolean("build.replace-own-builds", false),
                 config.getBoolean("build.displace-water", false),
                 config.getBoolean("build.living-details", false),
+                config.getBoolean("build.allow-operator-bot", false),
                 config.getInt("build.reach", 6),
                 new BridgeZone(
                         config.getString("architect.zone.world", config.getString("settlementBounds.world", "")),

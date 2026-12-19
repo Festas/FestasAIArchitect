@@ -1,4 +1,6 @@
 import { buildingSignature } from "./buildings/index.js";
+import { kitFit, kitMismatch } from "./biome.js";
+import { siteShares } from "./biome-site.js";
 import { type V2, boundsOf, boundsOverlap, cellKey, dist, pointInPolygon, polygonArea, polygonCentroid, polygonsOverlap, signedDistance } from "./geo.js";
 import { type BuildingEl, type Element, type MasterPlan, type MonumentEl, type PlanReview, type PlazaEl, type RoadEl } from "./plan.js";
 import type { Heightfield } from "./terrain.js";
@@ -53,7 +55,7 @@ const sev = (value: number, lo: number, mid: number, hi: number) => value >= hi 
  * variety, non-orthogonality, hierarchy, connectivity, terrain fit, earthworks, density gradient, focal point,
  * green/farm ratio, overlap and access. Defect codes: orthogonal, flat_hierarchy, isolated, dead_end, back_door,
  * overlap, wet_plot, steep_plot, earthworks, wet_road, no_focus, flat_density, sparse, monotone, repetition, outside,
- * no_gates, no_districts.
+ * no_gates, no_districts, style_mismatch.
  */
 export function reviewPlan(plan: MasterPlan, hf: Heightfield): PlanReview {
   const defects: Defect[] = [], strengths: string[] = [], metrics: Record<string, number> = {};
@@ -321,10 +323,19 @@ export function reviewPlan(plan: MasterPlan, hf: Heightfield): PlanReview {
   metrics.gates = plan.gates.length;
   metrics.area_blocks = Math.round(discArea);
 
+  // Style: a kit of another climate (sandstone in green land) is never acceptable, however well the layout works.
+  const shares = siteShares(hf, C, Math.max(24, R), 10);
+  const kits = [plan.kit, ...plan.districts.map(d => d.kit)];
+  const worst = kits.reduce((m, k) => Math.min(m, kitFit(k, shares)), 1);
+  metrics.kit_fit = r2(kitFit(plan.kit, shares));
+  const mismatch = kits.map(k => kitMismatch(k, shares)).find(m => m !== undefined);
+  if (mismatch) add("style_mismatch", worst === 0 ? 3 : 1, mismatch);
+
   // Score.
   const weight: Record<string, number> = {
     orthogonal: 1.1, flat_hierarchy: 0.3, isolated: 0.9, dead_end: 0.3, back_door: 0.4, overlap: 0.9, wet_plot: 0.6, steep_plot: 0.35, earthworks: 0.45,
-    wet_road: 0.4, no_focus: 0.8, flat_density: 0.3, sparse: 0.7, monotone: 0.6, repetition: 0.45, outside: 0.6, no_gates: 0.3, no_districts: 0.3
+    wet_road: 0.4, no_focus: 0.8, flat_density: 0.3, sparse: 0.7, monotone: 0.6, repetition: 0.45, outside: 0.6, no_gates: 0.3, no_districts: 0.3,
+    style_mismatch: 1.4
   };
   let score = 10;
   for (const d of defects) score -= d.severity * (weight[d.code] ?? 0.4);

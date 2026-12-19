@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { deflateSync, inflateSync } from "node:zlib";
 import type { Bot } from "mineflayer";
 import {
-  fitPlan, Heightfield, MasterPlanSchema, planBounds, PlanRaster, reviewPlan, revisePlan, scoreSite, type Bounds, type FitReport, type MasterPlan, type V2
+  fitPlan, gateKits, Heightfield, kitFit, MasterPlanSchema, planBounds, PlanRaster, reviewPlan, revisePlan, scoreSite, siteShares, describeShares,
+  type Bounds, type FitReport, type MasterPlan, type V2
 } from "@festas/masterplan";
 import type { Position } from "@festas/shared";
 import type { ConstructFootprint } from "@festas/world-brain";
@@ -14,6 +15,7 @@ import { buildPackage, makeTiles, pickTile, setTile, splitRect, tally, tileCente
 import { botReader, scanArea } from "./read.js";
 import { findRoute } from "./route.js";
 import { emptyLessons, emptyMeta, parseMeta, TILE, type GigaLessons, type GigaMeta } from "./types.js";
+import { around, corridor, rectGap, touching, type Exclusion } from "./zones.js";
 
 export interface GigaConfig {
   /** Settlement works that must exist before the first gigabuild is founded. */
@@ -36,6 +38,8 @@ export interface GigaHost {
   /** Make a prepared package the current physical job. */
   queue(state: LandmarkState, chunks: string[]): void;
   llm?: AtelierLLM;
+  /** Ground that belongs to something else (the home settlement, works built elsewhere): sites keep clear of it. */
+  zones?(): Exclusion[];
   note(summary: string): void;
   say(text: string): void;
   now(): number;
@@ -183,6 +187,10 @@ export class GigaBuilder {
       this.db.setGigaMeta(head.id, "abandoned", head.meta, now);
       return "giga-corrupt";
     }
+    if (!meta.leg) {
+      const clash = this.clash(host, meta);
+      if (clash) return this.abandon(host, meta, clash);
+    }
     if (meta.stage !== "build" && meta.stage !== "scout" && meta.atelier.waitUntil > now) return "giga-waiting";
     try {
       if (meta.leg) return await this.legStep(host, meta);
@@ -229,22 +237,65 @@ export class GigaBuilder {
 
   // ---- scouting ------------------------------------------------------------------------------------------------
 
-  private candidate(meta: GigaMeta): V2 | undefined {
+  /** Everything a site must keep clear of: what the host reports plus every project that stands or has begun to stand. */
+  exclusions(host: GigaHost, except?: string): Exclusion[] {
+    const out = [...(host.zones?.() ?? [])];
+    for (const project of this.projects()) {
+      const m = project.meta;
+      if (!m || project.id === except) continue;
+      const stands = m.stats.blocks > 0 || m.stage === "build" || project.status === "complete";
+      if (!stands) continue;
+      if (m.leg) out.push(...corridor(m.center, m.leg.end ?? m.leg.to, 22, `der Fernweg „${m.name}“`));
+      else out.push(around(m.center, Math.max(60, m.radius) + 60, `das Projekt „${m.name}“`));
+    }
+    return out;
+  }
+
+  /**
+   * Why a project may not go on: its site reaches ground that belongs to something else (the home settlement, a finished
+   * project, a road), or a kit from another climate is already being built there. Undefined when all is well.
+   */
+  private clash(host: GigaHost, meta: GigaMeta): string | undefined {
+    if (meta.stage === "scout" && !meta.scout.waypoints.length) return undefined;
+    try {
+      const radius = meta.stage === "scout" ? this.cfg.scanRadius - 20 : Math.max(30, meta.radius);
+      const zone = touching(this.exclusions(host, meta.id), meta.center[0], meta.center[1], radius, 10);
+      if (zone) return `Der Platz überschneidet ${zone.reason}.`;
+      if (meta.stage === "build" && meta.kit && meta.stats.blocks > 0) {
+        const hf = this.load(meta.id)?.hf;
+        const shares = hf ? siteShares(hf, meta.center, Math.max(30, meta.radius), 12) : undefined;
+        if (shares && kitFit(meta.kit, shares) === 0) return `Der Baustil passt nicht zum Biom (${describeShares(shares)}).`;
+      }
+    } catch (error) {
+      console.warn(`Architect gigabuild site check failed: ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+    }
+    return undefined;
+  }
+
+  private candidate(host: GigaHost, meta: GigaMeta): V2 | undefined {
+    const zones = this.exclusions(host, meta.id);
+    const need = this.cfg.scanRadius + 70;
     const others: V2[] = [meta.home, ...meta.scout.rejected];
     for (const project of this.projects()) {
       if (!project.meta || project.id === meta.id) continue;
       others.push(project.meta.center, ...project.meta.scout.rejected);
     }
     const rng = (n: number) => { const x = Math.sin((meta.seed + meta.scout.tries * 131 + n * 17.17) * 12.9898) * 43758.5453; return x - Math.floor(x); };
-    let best: { p: V2; clearance: number } | undefined;
-    for (let n = 0; n < 48; n++) {
-      const angle = rng(n) * Math.PI * 2, d = this.cfg.minDistance + rng(n + 100) * (this.cfg.maxDistance - this.cfg.minDistance);
-      const p: V2 = [Math.round(meta.home[0] + Math.cos(angle) * d), Math.round(meta.home[1] + Math.sin(angle) * d)];
-      const clearance = Math.min(...others.map(o => planarDistance(o, p)));
-      if (clearance >= 420) return p;
-      if (!best || clearance > best.clearance) best = { p, clearance };
+    // Every failed try, and every ring without a free spot, looks farther out, so a crowded home area never traps the search.
+    for (let widen = 0; widen < 4; widen++) {
+      const reach = 1 + 0.4 * meta.scout.tries + 0.6 * widen;
+      let best: { p: V2; clearance: number } | undefined;
+      for (let n = 0; n < 96; n++) {
+        const angle = rng(n + widen * 7) * Math.PI * 2, d = (this.cfg.minDistance + rng(n + 100 + widen * 7) * (this.cfg.maxDistance - this.cfg.minDistance)) * reach;
+        const p: V2 = [Math.round(meta.home[0] + Math.cos(angle) * d), Math.round(meta.home[1] + Math.sin(angle) * d)];
+        if (zones.some(z => rectGap(p[0], p[1], z) < need)) continue;
+        const clearance = Math.min(...others.map(o => planarDistance(o, p)));
+        if (clearance >= 420) return p;
+        if (!best || clearance > best.clearance) best = { p, clearance };
+      }
+      if (best) return best.p;
     }
-    return best?.p;
+    return undefined;
   }
 
   /** Viewpoints for a terrain survey: the centre first, then a hexagonal lattice around it, nearest first. */
@@ -272,7 +323,7 @@ export class GigaBuilder {
     const now = host.now();
     const bot = host.bot;
     if (!meta.scout.waypoints.length) {
-      const pick = this.candidate(meta);
+      const pick = this.candidate(host, meta);
       if (!pick || meta.scout.tries >= 6) return this.abandon(host, meta, "Ich finde keinen geeigneten Platz in Reichweite.");
       meta.center = pick;
       meta.scout.waypoints = this.tour(pick, this.cfg.scanRadius - 20);
@@ -483,7 +534,14 @@ export class GigaBuilder {
         }
       } catch { /* keep the first fit */ }
     }
-    const fitted = result.plan;
+    // Last guard before the first block: a kit the biomes forbid never reaches the world, whatever the earlier rounds decided.
+    const shares = siteShares(loaded.hf, meta.center, Math.max(30, result.plan.radius), 10);
+    const fitted = gateKits(result.plan, shares);
+    if (fitted.kit !== result.plan.kit) {
+      meta.kit = fitted.kit;
+      meta.atelier.thoughts.push(`Der Stil „${result.plan.kit}“ passt nicht zum Biom (${describeShares(shares)}); ich baue in „${fitted.kit}“.`.slice(0, 280));
+      host.note(`Stilwechsel: „${result.plan.kit}“ passt nicht zum Gelände (${describeShares(shares)}), gebaut wird in „${fitted.kit}“.`);
+    }
     const review = reviewPlan(fitted, loaded.hf);
     const tiles = { ...makeTiles(result.raster, TILE), order: [] as number[] };
     const stats = tally(tiles);

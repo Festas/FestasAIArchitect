@@ -1463,7 +1463,7 @@ test("a gigabuild package goes through the physical pipeline, resumes after ever
   const meta = parseMeta(row.meta);
   const ground = new Heightfield(-270,-270,541,541);
   for (let x=-270;x<=270;x++) for (let z=-270;z<=270;z++) ground.set(x,z,64,undefined,"minecraft:plains");
-  Object.assign(meta,{center:[0,0],y:64,stage:"concept",seed:31337});
+  Object.assign(meta,{center:[0,0],y:64,stage:"concept",seed:31338});
   meta.atelier.waits = 12;
   db.putGiga({...row,meta:JSON.stringify(meta),terrain:ground.serialize()});
 
