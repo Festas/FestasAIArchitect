@@ -127,6 +127,30 @@ teilweise; zweimal `INTERNAL` (etwa eine alte Bridge ohne `build.stamp`) schalte
 Bot baut mit dem Läufer-Pfad unten weiter. Die Kachel wird gegen die Höhenkarte als Welt kompiliert (`terrainReader`),
 deshalb stimmen Luftblöcke, Erdarbeiten und Pflanzenabräumung.
 
+**Die Zustände gehen unter den Namen des Servers hinaus** (`paperState` in `project-batch.ts`, im Stempel wie im älteren
+Pfad). Die Bridge prüft die Palette einer Anfrage vorab, und **ein einziger** Eintrag außerhalb ihrer Zulassungsliste
+lässt sie die ganze Kachel mit `DENIED` abweisen. Genau das passierte live: Der Planer kennt `minecraft:chain` (Registry
+1.21.4), Paper 26.x heißt den Block `iron_chain`, und die Liste kennt nur diesen Namen. Jede Kachel mit einem Kronleuchter,
+einem Glockenseil oder Takelage fiel komplett aus (im Lauf 6 von 20 Stempeln). Offline reproduziert: über alle acht
+Archetypen × 15 Stile × 3 Geländetypen enthielten 1 438 von 15 478 Kacheln (9,3 %) eine Kette, und das war der **einzige**
+Zustand, den die statischen Regeln der Bridge (Zulassungsliste, Behälter, verbotene und interaktive Blöcke, Wasserstand)
+ablehnen. `giga-stamp.test.ts` spiegelt diese Regeln und prüft jede Palette echter Pläne; ein Unterschied zwischen Planer
+und Server fällt so in der CI auf, nicht erst nach Stunden im Betrieb. Dass die Registry des Planers (1.21.4) und die des
+Servers sonst übereinstimmen, wurde gegen `minecraft-data` 26.1 geprüft: von den 485 zugelassenen Materialien fehlt nur
+`chain`, und keines hat andere Zustandseigenschaften.
+
+**Nachbessern.** Ein fertiges Projekt mit teilweisen Kacheln (`p`) wird **einmal** wieder geöffnet (`GigaBuilder.reopen`,
+Merker `meta.mended`, nur bei einer Bridge mit `build.stamp`, sobald kein anderes Projekt läuft): Die Kacheln stehen
+wieder auf der Liste, der Stempel ist idempotent und setzt nur den Unterschied. Danach schließt das Projekt leise
+(`giga-mended`): kein neuer Fernweg, keine neue Pause, kein zweiter Eintrag in den Lektionen und kein Chat-Aufruf. Nur ein
+Projekt, dessen Stil zum Gelände passt (derselbe Test wie bei der Überschneidungsprüfung), wird weitergebaut; die
+Überschneidungsprüfung selbst entfällt in der zweiten Runde, denn das Projekt steht ja schon (sonst würden seine eigenen
+Fernwege es aufgeben lassen). Kacheln, die erneut verweigert werden, bleiben teilweise und werden nicht noch einmal versucht.
+
+**Warum eine Kachel abgewiesen wurde,** steht im Log (`Architect gigabuild stamp denied (<Wort>)`, Wörter: `allowlist`,
+`invalid-state`, `unplaceable`, `interactive`, `duplicate`, `schema`, `data`, `no-actor`, `other`) und in der Chronik
+(„Grund: …“, die feste Meldung der Bridge); die bestehende Zeile `stamp failed (DENIED)` bleibt unverändert.
+
 Der ältere Weg (Rückfall, und für alle Werke ohne Frontier):
 
 * Der Plan wird in **Kacheln von 40 × 40** zerlegt (`makeTiles`). Der Bot beginnt in der Mitte (Burg, Tempel) und arbeitet
@@ -210,9 +234,11 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | --- | --- |
 | `architect_goal=gigabuild` | der Weltdirektor hat das Großprojekt als Ziel gewählt |
 | `architect_giga_next_min=N` | Minuten, bis nach dem letzten Projekt (fertig oder aufgegeben) ein neues gegründet werden darf |
-| `architect_giga_projects=N`, `architect_giga=<status> stage:… archetype:… round:… best:… tiles_done:… partial:… todo:… blocks:… macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner); der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
-| `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-stamped`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
+| `architect_giga_projects=N`, `architect_giga=<status> stage:… [leg] archetype:… kit:… radius:… round:… best:… tiles_done:… partial:… todo:… blocks:… refused:… [mended:1] [macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N]` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner): die drei neuesten großen Projekte zuerst, danach die drei neuesten Fernweg-Etappen (`leg`). `refused` zählt die von der Bridge verweigerten Blöcke, `mended:1` zeigt, dass die Nachbesserung gelaufen ist; der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
+| `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-stamped`, `giga-mended`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
 | `architect_giga_stamp_failed_<code>` | Anfragen `build.stamp`, die der Server mit diesem Fehlercode beantwortet hat (`TPS`, `LIMIT`, `PAUSED`, `PLAYER_PRESENT`, `UNLOADED`, `TIMEOUT` …) |
+| `architect_giga_stamp_denied_<wort>` | warum der Server eine Kachel mit `DENIED` abgewiesen hat: `allowlist` (ein Block fehlt in der Zulassungsliste, der häufigste Fall), `invalid-state`, `unplaceable`, `interactive`, `duplicate`, `schema`, `data`, `no-actor`, `other` |
+| `architect_giga_abandon_<grund>` | warum ein Projekt oder eine Etappe aufgegeben wurde: `clash` (Platz überschneidet Bestehendes), `errors` (acht Fehlschläge), `search` (die Kartensuche fand nichts), `tour` (Rundgang ohne Treffer), `leg-start` (Startpunkt des Fernwegs nicht erreichbar), `leg-route` (kein gangbarer Weg durch das Gelände) |
 | `architect_giga_unavailable_{survey,stamping}_<code>` | `world.*`-Abfragen bzw. Stempel, die der Server gar nicht annahm (älteres Plugin, Neustart, Limit); der Bot weicht dann 15 Minuten auf Laufen und Einzelblöcke aus |
 | `architect_giga_step_failed_<stufe>` | Fehlschläge je Abschnitt (`scout`, `concept`, `revise`, `verify`, `fit`, `build`); nach acht Fehlschlägen wird das Projekt aufgegeben |
 | `architect_giga_rejected_{wet,steep,unseen,unreachable,unsuitable}` | warum Plätze verworfen wurden; `architect_giga_site_quick`/`_score` zeigen die zuletzt gemessenen Prozentwerte (`_early` = Zwischenurteil mit Steilheit, Wasser und bekanntem Anteil) |
@@ -242,8 +268,31 @@ Gemessen mit der `chat-pilot`-Aktion `status` (Zähler, keine Koordinaten):
 * Der Server lehnte einige Platzierungen ab (`unsupported-placement`: Pfade unter Treppen, Kerzen auf unteren Halbstufen).
   `VoxelWriter.settle()` erzeugt solche Blöcke nicht mehr. Abschnitte mit nicht platzierbaren Blöcken zählen als
   „unvollständig“ und werden nicht endlos wiederholt.
-* **Noch nicht live gesehen:** ein vollständig abgeschlossener Abschnitt (`tiles_done > 0`), ein Fernweg und ein fertig
-  gestelltes Projekt.
+
+### Der Stempelbau mit Kartensuche (Plugin 0.6.0, erster ganzer Lauf)
+
+Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `build.stamp`:
+
+* **Platzsuche:** 320 Regionen à 512 × 512 Blöcke wurden über `world.macro` gelesen (rund 44 Regionen je Minute, 54
+  Schritte `giga-macro-survey`), danach Rang → Profil (6 ×) → Verfeinerung → Probe → Entwurf (3 ×) → Detail (6 ×) und die
+  Feinvermessung mit 5 776 Stichproben. Das ist reine CPU-Arbeit ohne Token. Gewählt wurde ein Platz mit
+  `architect_giga_site_score=62:wet:6:steep:3:flat:47`: wenig Wasser, kaum Steilhang, viel flaches Land.
+* **Planung vor dem Bau:** Konzept `harbor_town`, drei Revisionsrunden (`giga-revised=2`, `giga-revised-final=1`), Prüfung,
+  Anpassung ans Gelände. Wo das Freikontingent kurz knapp war, wartete der Bot (`giga-waiting`), statt den bezahlten
+  Schlüssel zu nehmen.
+* **Bau:** 14 Stempel (`giga-stamped=14`), das Projekt war rund 17 Minuten nach der Gründung fertig (`giga-complete=1`),
+  ohne dass der Bot einen Schritt lief oder einen Block selbst setzte. Danach begannen die Fernweg-Etappen: drei wurden
+  fertig, eine wurde aufgegeben (`architect_giga_abandoned_failed=1`; den Grund zeigen erst die neuen Zähler
+  `architect_giga_abandon_*`).
+* **Ein echter Fehler, der erst live sichtbar war:** 6 Anfragen kamen mit `DENIED` zurück (`architect_giga_stamp_failed_DENIED=6`),
+  die Kacheln blieben leer. Ursache war der Blockname `chain` (siehe „3. Bauen“). Behoben durch die Namen des Servers im
+  Stempel, den Test über alle Paletten und die Nachbesserung, die die sechs Kacheln nachträglich setzt.
+* **Freikontingent:** Ein Tageslimit-429 vom frühen Morgen sperrte den Schlüssel 24 Stunden lang, obwohl das Kontingent um
+  08:00 UTC (Mitternacht Pacific) neu beginnt. Seit der Korrektur sperrt ein Tageslimit nur bis zur nächsten Erneuerung.
+  Live bestätigt: unmittelbar nach dem Einspielen `paused:0`, und die Aufrufe stiegen sofort wieder.
+* **Noch nicht live gesehen:** das Ergebnis der Nachbesserung, ein vollständig durchgelaufener Fernweg bis zur Heimat,
+  ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap (die Karte ist von der Build-Umgebung aus nicht
+  erreichbar; belegt ist nur die Veröffentlichung über `architect_step_atlas-published`).
 
 ## Tests
 
@@ -256,9 +305,11 @@ Gemessen mit der `chat-pilot`-Aktion `status` (Zähler, keine Koordinaten):
   mit Neustart nach jedem Schritt, Platzwechsel des Bots und unveränderter Zellentabelle der Stadt.
 * `packages/bot-client/src/giga-seek.test.ts`: die vier Runden der Standortsuche auf einer synthetischen Welt (Ozean,
   Gebirge, Wüste, Grünland, Heimatsiedlung), Verwerfen und Nachrücken, Chunky-Pfad, Regionsspeicher samt Gültigkeit,
-  ein ganzes Projekt auf dem Stamp-Pfad samt Fernwegen, Verhalten bei `TPS`, `DENIED` und `INTERNAL`.
+  ein ganzes Projekt auf dem Stamp-Pfad samt Fernwegen, Verhalten bei `TPS`, `DENIED` und `INTERNAL`, Grund einer
+  Abweisung in Log und Chronik, Nachbesserung (einmal, leise, mit Fernweg am Projekt, ohne Wiederholung).
 * `packages/bot-client/src/giga-stamp.test.ts`, `giga-survey.test.ts`: Stamp-Anfragen (Kompilierung gegen die
-  Höhenkarte, Teilung, Ordnung) und der Anschluss an `world.*` (Fensterung innerhalb der Grenzen, Höhenkarte,
+  Höhenkarte, Teilung, Ordnung, Blocknamen des Servers samt Prüfung jeder Palette echter Pläne gegen die statischen Regeln
+  der Bridge, Grundwort einer Abweisung) und der Anschluss an `world.*` (Fensterung innerhalb der Grenzen, Höhenkarte,
   Fehlercodes, Takt, Wiederholung bei `LIMIT`).
 * `packages/masterplan/src/macro.test.ts`, `macro-view.test.ts`: Weltkarte, Ranking, Ansicht. Java: `StampDataTest`,
   `WorldMathTest` (Gradle `stampDataTest`, `worldMathTest`).
@@ -276,8 +327,9 @@ Gemessen mit der `chat-pilot`-Aktion `status` (Zähler, keine Koordinaten):
 * **Die Standortwahl ist regelbasiert.** Die Karte liefert Höhe, Wasser, Rauheit, Bäume, Bebauung und Biom je 32 × 32
   Blöcke; Aussicht, Gestein unter der Oberfläche und Höhlen sieht erst die Feinvermessung (Säulen). Eine
   Bildbewertung der Weltkarte gibt es nicht.
-* **Live nur teilweise belegt** (siehe „Live-Nachweis“): Platzsuche, Entwurf und die ersten Pakete laufen auf dem echten
-  Server; Fernwege, vollständig abgeschlossene Abschnitte und ein fertiges Projekt wurden live noch nicht gesehen.
+* **Live nur teilweise belegt** (siehe „Live-Nachweis“): Platzsuche über die Weltkarte, Planung, Stempelbau und ein ganzes
+  Projekt liefen auf dem echten Server; die Nachbesserung, ein bis zur Heimat durchgebauter Fernweg und das Vorladen mit
+  Chunky wurden live noch nicht gesehen.
 * `mining_town` (Bergbaustadt) ist als Archetyp **nicht** umgesetzt; `ruined_realm` hat teils große Mauerlücken, die
   Pilgerstadt des Tempelkomplexes ist dünn besiedelt.
 * Dächer in ungewöhnlichen Winkeln (z. B. 37°, 133°) sehen unruhiger aus als in 0°/45°/90°; Höfe können Nachbargrundstücke
