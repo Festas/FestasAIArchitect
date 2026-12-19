@@ -205,7 +205,8 @@ weiterhin stark, ein trockener Weg im Korridor hat also Vorrang. Den Bau überni
 
 **Warum ein Weg endet.** Findet keine Variante einen Weg, wiederholt der Bot die Suche in dieselbe Richtung mit freier
 Brückenlänge (bis 250 Blöcke), mit steilerem Gelände (Steigung bis 4 statt 1,25) und mit beidem (`routeBlocker`). Daraus
-wird `water` (mit längerer Brücke ginge es), `cliff` (mit steilerem Gelände ginge es), `both` (nur mit beidem) oder `none`
+wird `water` (mit längerer Brücke käme die Suche an einen der Endpunkte; er kann selbst im Wasser liegen, `water` beweist also
+noch kein trockenes Ufer in Reichweite), `cliff` (mit steilerem Gelände ginge es), `both` (nur mit beidem) oder `none`
 (der Start ist eingeschlossen). Die Antwort steht an der Etappe (`leg.why`, dazu `leg.wet`, wenn der Start im Wasser lag),
 erscheint im Status als `why:…` und `start:wet` und wird gelöscht, sobald die Etappe doch geplant wird. So lässt sich eine
 Kette, die endet, von einer unterscheiden, die nie möglich war.
@@ -370,14 +371,19 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   dem echten Server: Die Kette des Klosters kam von Etappe 12 bis Etappe 21 (noch 1 298 Blöcke), die des Holzstadtprojekts
   bis Etappe 14 (noch 1 719), die des Dschungels blieb bei Etappe 2 (noch 1 831), und alle drei endeten erneut. Die Ursache
   (Wasser oder Hang) war nicht zu sehen, denn der alte Code speicherte sie nicht; dafür gibt es jetzt `why:`, gegen breites
-  Wasser das Viadukt, und `ROUTER_VERSION` gibt diesen drei Ketten mit dem neuen Router einen weiteren Versuch.
+  Wasser das Viadukt, und `ROUTER_VERSION` gab diesen drei Ketten mit dem neuen Router einen weiteren Versuch. Der lief nach
+  dem Einspielen von #159 (`release=6b89263`) binnen drei Minuten: alle drei Etappen (Kloster 21, Holzstadt 14, Dschungel 2,
+  noch 1 298, 1 719 und 1 831 Blöcke bis nach Hause) endeten erneut als `leg-route` (`architect_giga_abandon_leg-route=3`),
+  jetzt mit `why:water` und trockenem Start; `architect_giga_leg_route_viaduct` kam nicht vor, das Viadukt wurde also nicht
+  gebraucht. Nach dem Code heißt `why:water`: Mit freier Brückenlänge erreicht die Suche einen der Endpunkte, aber er kann im
+  Wasser liegen. Zusammen mit dem Fehlschlag des Viadukts (es braucht ein trockenes Ufer in Reichweite) spricht das für
+  Wasser, das breiter ist als die Reichweite von 150 Blöcken; die Breite selbst ist nicht gemessen.
 * **Freikontingent:** Ein Tageslimit-429 vom frühen Morgen sperrte den Schlüssel 24 Stunden lang, obwohl das Kontingent um
   08:00 UTC (Mitternacht Pacific) neu beginnt. Seit der Korrektur sperrt ein Tageslimit nur bis zur nächsten Erneuerung.
   Live bestätigt: unmittelbar nach dem Einspielen `paused:0`, und die Aufrufe stiegen sofort wieder.
 * **Noch nicht live gesehen:** ein vollständig durchgelaufener Fernweg bis zur Heimat, ein Umweg oder ein Viadukt einer
   Etappe (`architect_giga_leg_route_{around,viaduct}`), das Warten bei beschäftigtem Server (`architect_giga_leg_busy_*`),
-  der Grund einer aufgegebenen Etappe (`why:`; erst Etappen, die mit dem neuen Router aufgeben, tragen ihn), ein
-  Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap
+  ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap
   (die Karte ist von der Build-Umgebung aus nicht erreichbar; belegt ist nur die Veröffentlichung über
   `architect_step_atlas-published`).
 
@@ -426,9 +432,15 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   Bildbewertung der Weltkarte gibt es nicht.
 * **Live nur teilweise belegt** (siehe „Live-Nachweis“): Platzsuche über die Weltkarte, Planung, Stempelbau, ganze
   Projekte und die Nachbesserung liefen auf dem echten Server; ein bis zur Heimat durchgebauter Fernweg, ein Umweg, ein
-  Viadukt und das Vorladen mit Chunky wurden live noch nicht gesehen. Das Viadukt ist nur auf einem synthetischen Kanal
-  belegt; Wasser breiter als 120 Blöcke, ohne trockenen Landepunkt in Reichweite, beendet einen Fernweg weiterhin, und zu
-  steile Hänge (`cliff`) werden nicht überwunden. Ob das die Ketten beendet, zeigt künftig `why:`.
+  Viadukt und das Vorladen mit Chunky wurden live noch nicht gesehen. Das Viadukt ist nur auf synthetischem Gelände belegt
+  (ein 70 Blöcke breiter Kanal im Ablauf, ein 109 Blöcke breiter in jedem Baukasten für die Paletten).
+* **Fernwege über Meer und große Seen gibt es nicht.** Drei Ketten, die im Betrieb an Wasser endeten, blieben auch mit dem
+  Viadukt (bis 120 Blöcke Brücke, trockenes Ufer in 120 bis 150 Blöcken Reichweite) bei `why:water` hängen: Wasser, dessen
+  Ufer die Etappe nicht erreicht. Das ist plausibel offenes Meer oder ein großer See, aber nicht bewiesen. Eine Etappe
+  zielt immer geradewegs Richtung Heimat und kennt die Landverbindung nicht; sie folgt keiner Küste um ein Meer herum, und
+  die Standortwahl fragt nicht, ob der Platz über Land mit der Heimat zusammenhängt. Beides ließe sich mit der Weltkarte
+  lösen (Wasseranteil je 32 × 32 Blöcke, also eine grobe Landroute zur Heimat), ist aber nicht umgesetzt. Zu steile Hänge
+  (`cliff`) werden ebenfalls nicht überwunden; ob sie je eine Kette beendeten, zeigt `why:`.
 * `mining_town` (Bergbaustadt) ist als Archetyp **nicht** umgesetzt; `ruined_realm` hat teils große Mauerlücken, die
   Pilgerstadt des Tempelkomplexes ist dünn besiedelt.
 * Dächer in ungewöhnlichen Winkeln (z. B. 37°, 133°) sehen unruhiger aus als in 0°/45°/90°; Höfe können Nachbargrundstücke
