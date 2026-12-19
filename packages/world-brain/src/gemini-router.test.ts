@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { GeminiQuotaRouter, QuotaDeferredError } from "./index.js";
+import { GeminiQuotaRouter, nextQuotaReset, QUOTA_RESET_MARGIN_MS, QuotaDeferredError } from "./index.js";
 
 function fixture(options: { rpm?: number; tpm?: number; rpd?: number; paidRequests?: number; paidTokens?: number } = {}) {
   const meta = new Map<string, string>();
@@ -192,4 +192,77 @@ test("provider Retry-After blocks the free tier and never triggers paid usage", 
   now += 120_001;
   await assert.rejects(router.generateText(request), /quota/);
   assert.equal(calls.paid, 0);
+});
+
+test("the quota day ends at Pacific midnight, also on days with a clock change", () => {
+  const at = (iso: string) => Date.parse(iso);
+  assert.equal(nextQuotaReset(at("2026-12-19T12:00:00Z")), at("2026-12-20T08:00:00Z"));
+  assert.equal(nextQuotaReset(at("2026-07-01T12:00:00Z")), at("2026-07-02T07:00:00Z"));
+  assert.equal(nextQuotaReset(at("2026-12-19T08:00:00Z")), at("2026-12-20T08:00:00Z"));
+  assert.equal(nextQuotaReset(at("2026-12-19T07:59:59.999Z")), at("2026-12-19T08:00:00Z"));
+  // The 23-hour day (clocks go forward on 2026-03-08) and the 25-hour day (clocks go back on 2026-11-01).
+  assert.equal(nextQuotaReset(at("2026-03-08T05:00:00Z")), at("2026-03-08T08:00:00Z"));
+  assert.equal(nextQuotaReset(at("2026-03-08T09:00:00Z")), at("2026-03-09T07:00:00Z"));
+  assert.equal(nextQuotaReset(at("2026-11-01T06:00:00Z")), at("2026-11-01T07:00:00Z"));
+  assert.equal(nextQuotaReset(at("2026-11-01T08:00:00Z")), at("2026-11-02T08:00:00Z"));
+});
+
+function dailyFixture(start: number) {
+  let now = start;
+  const state = new Map<string, string>();
+  const calls = { free: 0, paid: 0 };
+  const router = new GeminiQuotaRouter({
+    freeProvider: { async generateText() {
+      calls.free++;
+      throw Object.assign(new Error("quota"), { scope: "daily" });
+    } },
+    paidProvider: { async generateText() { calls.paid++; return { text: "paid", inputTokens: 1, outputTokens: 1 }; } },
+    store: { get: key => state.get(key), set: (key, value) => state.set(key, value) },
+    freeModel: "flash", paidModel: "pro", freeLimits: { rpm: 10, tpm: 10_000, rpd: 100 },
+    paidLimits: { maxRequestsPerUtcDay: 10, maxTokensPerUtcDay: 10_000 }, now: () => now
+  });
+  return { router, state, calls, setNow: (value: number) => { now = value; } };
+}
+
+test("a used-up free day blocks until the next Pacific midnight instead of 24 hours, and never spills to paid", async () => {
+  const start = Date.UTC(2026, 11, 19, 12);
+  const { router, calls, setNow } = dailyFixture(start);
+  await assert.rejects(router.generateText(request), /quota/);
+  const refill = Date.UTC(2026, 11, 20, 8) + QUOTA_RESET_MARGIN_MS;
+  assert.equal(router.nextReadyAt(), refill);
+  assert.ok(refill < start + 86_400_000);
+  setNow(refill - 1);
+  await assert.rejects(router.generateText(request), QuotaDeferredError);
+  assert.equal(calls.free, 1);
+  setNow(refill);
+  await assert.rejects(router.generateText(request), /quota/);
+  assert.deepEqual(calls, { free: 2, paid: 0 });
+});
+
+test("a 24 hour daily block stored by an older release is cut back to the refill after the failing call, once", async () => {
+  const failedAt = Date.UTC(2026, 11, 19, 2, 24);
+  const { router, state, setNow } = dailyFixture(failedAt);
+  await assert.rejects(router.generateText(request), /quota/);
+  const legacy = (until: number, search = 0) => {
+    const stored = JSON.parse(state.get("gemini-router-v1")!);
+    stored.free.blockedUntil = until;
+    stored.free.searchUntil = search;
+    state.set("gemini-router-v1", JSON.stringify(stored));
+  };
+  // The refill at 08:00 UTC already passed when this runs at 12:51 UTC.
+  legacy(failedAt + 86_400_000, failedAt + 86_400_000);
+  setNow(Date.UTC(2026, 11, 19, 12, 51));
+  assert.equal(router.nextReadyAt(), failedAt + 86_400_000);
+  assert.equal(router.releaseLegacyDailyBlock(), true);
+  assert.ok(router.nextReadyAt() <= Date.UTC(2026, 11, 19, 12, 51));
+  assert.equal(router.releaseLegacyDailyBlock(), false);
+  // A call from 10:00 UTC is refilled only on the next day's 08:00 UTC; it is cut back to that, not released.
+  const later = Date.UTC(2026, 11, 19, 10);
+  legacy(later + 86_400_000);
+  assert.equal(router.releaseLegacyDailyBlock(), true);
+  assert.equal(router.nextReadyAt(), Date.UTC(2026, 11, 20, 8) + QUOTA_RESET_MARGIN_MS);
+  // Short blocks stay as they are.
+  legacy(Date.UTC(2026, 11, 19, 12, 51) + 32 * 60_000);
+  assert.equal(router.releaseLegacyDailyBlock(), false);
+  assert.equal(router.nextReadyAt(), Date.UTC(2026, 11, 19, 12, 51) + 32 * 60_000);
 });

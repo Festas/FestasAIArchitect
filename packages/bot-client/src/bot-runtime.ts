@@ -8,7 +8,7 @@ import { createServerRouteController } from "./server-routing.js";
 import { RedisBridgeClient } from "@festas/shared";
 import { CityArchitect, type ArchitectBridge } from "./architect-loop.js";
 import { RespClient } from "./architect-resp.js";
-import { FLAGSHIPS, plannerProvider, quotaLimited, RESEARCH_MODEL } from "./architect-provider.js";
+import { FLAGSHIPS, plannerProvider, quotaLimited, releaseLegacyDailyBlocks, RESEARCH_MODEL } from "./architect-provider.js";
 import { SettlementLoop } from "./settlement-loop.js";
 import { GeminiQuotaRouter } from "@festas/world-brain";
 import {
@@ -99,6 +99,7 @@ export function startBotClient(
     paidLimits: config.geminiPaidLimits
   });
   const provider = router && quotaLimited(db, router);
+  if (router && releaseLegacyDailyBlocks(db, router)) console.info("Gemini free-tier daily block cut back to the next refill");
   if (provider) console.info("Gemini free-tier key serves routine requests");
   const chat = new ChatService({
     db,

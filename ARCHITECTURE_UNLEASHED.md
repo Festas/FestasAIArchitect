@@ -343,8 +343,12 @@ Hintergrundabstand: `max(ceil(60000/RPM), ceil((nächster RPD-Verfall−jetzt)/m
 Bei leerem Fenster und 1.000 RPD sind das 86,4 Sekunden. Dringliche Anfragen können
 kurzzeitig bis zum Minutenlimit vorziehen. `Retry-After` versteht Sekunden und HTTP-Datum.
 Kurze 429 und HTTP 5xx beginnen bei mindestens einer Minute und verdoppeln die Wartezeit
-bis auf 32 Minuten, bei längerem `Retry-After` bis zu 24 Stunden. Tagesfehler pausieren
-24 Stunden. Ein Serverfehler bleibt `http-server`, kein Quotenurteil oder Wechsel der
+bis auf 32 Minuten, bei längerem `Retry-After` bis zu 24 Stunden. Ein Tagesfehler (`PerDay`)
+pausiert bis zur nächsten Auffüllung der Tagesquote, Mitternacht pazifischer Zeit plus eine
+Minute (`nextQuotaReset`, auch an Tagen mit Zeitumstellung); früher waren es pauschal 24 Stunden
+ab dem fehlgeschlagenen Aufruf, was bis zu einem ganzen frischen Tag Freikontingent verschenkte.
+Ein beim Start noch gespeicherter 24-Stunden-Block wird einmalig auf diese Auffüllung gekürzt
+(`releaseLegacyDailyBlocks`). Ein Serverfehler bleibt `http-server`, kein Quotenurteil oder Wechsel der
 Schlüssel. Grounding hat bei Quotenfehlern eine eigene Sperre von mindestens sechs Stunden.
 
 `escalationPolicy` verlangt JSON, kein Grounding und genau das konfigurierte Flaggschiff.

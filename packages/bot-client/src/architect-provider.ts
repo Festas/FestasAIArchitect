@@ -3,9 +3,10 @@ import type { BotConfig } from "./config.js";
 import type { BotDatabase } from "./database.js";
 import { BudgetGateway } from "./llm-gateway.js";
 import { failureCategory, IMAGE_INPUT_TOKENS, ProviderQuotaError } from "./llm-http.js";
-import { QuotaDeferredError, type EscalationReason, type GeminiQuotaRouter } from "@festas/world-brain";
+import { nextQuotaReset, QUOTA_RESET_MARGIN_MS, QuotaDeferredError, type EscalationReason, type GeminiQuotaRouter } from "@festas/world-brain";
 
 const quotaKey = "gemini-quota-until";
+const quotaResetKey = "gemini-quota-reset-v1";
 const planningLimits = {
   maxInputTokens: 7_200, maxInputBytes: 6_000, maxOutputTokens: 1_500, maxResponseBytes: 8_192, maxTimeoutMs: 15_000
 };
@@ -67,14 +68,32 @@ export function quotaLimited(db: BotDatabase, provider: LLMProvider): LLMProvide
         return await provider.generateText(request);
       } catch (error) {
         if (error instanceof ProviderQuotaError && !request.grounding) {
-          const wait = Math.max(error.retryAfterMs, error.scope === "daily" ? 86_400_000 : 60_000);
-          db.setArchitectMeta(quotaKey, String(Math.max(Date.now() + wait, Number(db.getArchitectMeta(quotaKey) ?? 0))));
+          const now = Date.now();
+          // A used-up day ends at the next Pacific midnight, not 24 hours after this call.
+          const wait = Math.max(error.retryAfterMs, error.scope === "daily" ? nextQuotaReset(now) + QUOTA_RESET_MARGIN_MS - now : 60_000);
+          db.setArchitectMeta(quotaKey, String(Math.max(now + wait, Number(db.getArchitectMeta(quotaKey) ?? 0))));
           console.warn(`Architect deferred: ${error.scope} provider quota`);
         }
         throw error;
       }
     }
   };
+}
+
+/**
+ * Daily quota blocks were once written as "24 hours from the failing call". Those still stored when this runs for the
+ * first time are cut back to the refill after that call (the router's own block the same way); once only.
+ */
+export function releaseLegacyDailyBlocks(db: BotDatabase, router?: GeminiQuotaRouter, now = Date.now()) {
+  if (db.getArchitectMeta(quotaResetKey) !== undefined) return false;
+  let released = router?.releaseLegacyDailyBlock() ?? false;
+  const until = Number(db.getArchitectMeta(quotaKey) ?? 0);
+  if (until - now > 2 * 3_600_000) {
+    const reset = nextQuotaReset(until - 86_400_000) + QUOTA_RESET_MARGIN_MS;
+    if (reset < until) { db.setArchitectMeta(quotaKey, String(reset)); released = true; }
+  }
+  db.setArchitectMeta(quotaResetKey, String(now));
+  return released;
 }
 
 export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTableVersion" | "inputUsdPerMillion" |

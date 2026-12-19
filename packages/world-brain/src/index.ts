@@ -1,6 +1,8 @@
 export {
   GeminiQuotaRouter,
   escalationPolicy,
+  nextQuotaReset,
+  QUOTA_RESET_MARGIN_MS,
   QuotaDeferredError,
   type EscalationReason,
   type GeminiRouterOptions,

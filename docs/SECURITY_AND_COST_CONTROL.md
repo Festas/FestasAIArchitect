@@ -66,8 +66,9 @@ Fortschrittsprotokoll löschen noch den alten Request ungeprüft wiederholen.
 `GeminiQuotaRouter` prüft vor Versand auffüllbare Buckets sowie gleitende Fenster.
 Production-Vorgaben: `GEMINI_FREE_RPM=10`, `GEMINI_FREE_TPM=250000`,
 `GEMINI_FREE_RPD=1000` (rollierende 24 Stunden). Das sind **konfigurierte** Grenzen,
-nicht die Zusage des Anbieters. `Retry-After`, exponentielle Pausen und eine
-24-Stunden-Pause bei `PerDay` gelten auch nach Neustart. HTTP 5xx startet dieselbe
+nicht die Zusage des Anbieters. `Retry-After`, exponentielle Pausen und bei `PerDay` eine
+Pause bis zur nächsten Auffüllung der Tagesquote (Mitternacht pazifischer Zeit, vorher
+pauschal 24 Stunden ab dem Fehler) gelten auch nach Neustart. HTTP 5xx startet dieselbe
 kurze, exponentielle Pause wie ein temporäres 429, bleibt aber in der Diagnose als
 `http-server` erkennbar. Kein sofortiger zweiter Versuch, keine bezahlte Ausweichroute.
 Die Reservierung bleibt als unklar verbucht. Ein 429 der Recherche
