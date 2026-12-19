@@ -7,8 +7,8 @@ import { BotDatabase } from "./database.js";
 import { makeTiles } from "./giga/packages.js";
 import { GIGA_DEFAULTS, GigaBuilder, LEG_PROGRESS, legEnds, legFallbackEnds, packPlan, STAMP_TILE, unpackPlan, type GigaHost } from "./giga/orchestrator.js";
 import { borderExclusions, SEEK_DEFAULTS, SiteSeeker, type SeekHost, type SeekResult } from "./giga/seek.js";
-import { packRegion, RegionCache, unpackRegion, type ColumnStep, type WorldIndex, type WorldSurvey } from "./giga/survey.js";
-import { emptyMeta, parseMeta } from "./giga/types.js";
+import { packRegion, RegionCache, unpackRegion, WorldQueryError, type ColumnStep, type WorldIndex, type WorldSurvey } from "./giga/survey.js";
+import { emptyMeta, parseMeta, type GigaMeta } from "./giga/types.js";
 import { rectGap, type Exclusion } from "./giga/zones.js";
 
 interface Column { ground: number; water?: number; biome: string; canopy: number }
@@ -321,6 +321,9 @@ test("from the world map to the last stamped tile: the architect chooses, plans 
   const project = giga.projects().find(p => !p.meta?.leg)!;
   assert.equal(project.status, "complete", `${outcomes.slice(-5).join()} ${log.notes.slice(-2).join(" | ")}`);
   const meta = project.meta!;
+  const planMs = meta.timing!.planned! - project.createdAt, buildMs = meta.timing!.done! - meta.timing!.planned!;
+  assert.ok(planMs > 0 && buildMs > 0, "the plan was approved after the founding and the last tile came after the plan");
+  assert.ok(planMs >= 3 * buildMs, `planning took ${Math.round(planMs / 60_000)} min and building ${Math.round(buildMs / 60_000)} min: the time goes into the plan`);
   assert.ok(meta.macro && meta.macro.round >= 4, "the site came from the map search");
   assert.ok(rectGap(meta.center[0], meta.center[1], HOME) >= 200, `site ${meta.center}`);
   assert.ok(outcomes.includes("giga-macro-ranked") && outcomes.includes("giga-macro-draft") && outcomes.includes("giga-macro-detail"));
@@ -587,6 +590,120 @@ test("the fall-back ends of a road stretch lie to the sides or nearer, never rep
   assert.ok(ends.some(e => Math.hypot(e[0], e[1]) < 100), "and some lie nearer than the full reach");
   // Near the goal the sideways steps no longer help and are dropped.
   for (const e of legFallbackEnds([0, 0], [80, 0], 80)) assert.ok(Math.hypot(e[0] - 80, e[1]) <= 80 - LEG_PROGRESS, `${e}`);
+});
+
+/** `world` with a survey that refuses the next requests with the given codes before it answers again. */
+function refusing(world: World, codes: string[]) {
+  const answer = world.survey.columns.bind(world.survey);
+  const asked = { n: 0 };
+  world.survey.columns = async (hf, area, step) => {
+    asked.n++;
+    const code = codes.shift();
+    if (code) throw new WorldQueryError(code, `world.columns: ${code}`);
+    return answer(hf, area, step);
+  };
+  return { world, asked };
+}
+
+const PLAINS = (): Column => ({ ground: 70, biome: "minecraft:plains", canopy: 0 });
+
+test("a busy server holds a road stretch for a moment, and the bot does not walk to a start beyond its chunks", async t => {
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: unknown) => { lines.push(String(line)); });
+  const db = new BotDatabase(":memory:");
+  const id = legProject(db, "busy", [0, 0], [3_000, 0]);
+  const { world, asked } = refusing(syntheticWorld(10_000, { ground: PLAINS }), ["LIMIT", "TIMEOUT"]);
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  // The stamping host throws when asked to travel: a stretch that walks would fail this test.
+  const host = stampingHost(world, clock, log);
+  const giga = new GigaBuilder(db, "busy", GIGA_DEFAULTS);
+  assert.equal(await giga.step(host, 12), "giga-leg-wait");
+  assert.equal(await giga.step(host, 12), "giga-leg-wait", "while the hold lasts nothing is asked");
+  assert.equal(asked.n, 1);
+  clock.now += 61_000;
+  assert.equal(await giga.step(host, 12), "giga-leg-wait", "a second refusal holds it again");
+  assert.equal(asked.n, 2);
+  clock.now += 61_000;
+  assert.equal(await giga.step(host, 12), "giga-leg-planned");
+  assert.equal(db.getGiga(id)!.status, "building");
+  assert.ok(lines.includes("Architect gigabuild leg survey busy (LIMIT)") && lines.includes("Architect gigabuild leg survey busy (TIMEOUT)"), lines.join(" | "));
+  assert.ok(!lines.some(l => l.includes("abandon")));
+});
+
+test("a road stretch that the server keeps refusing is given up after half an hour of waiting", async t => {
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: unknown) => { lines.push(String(line)); });
+  const db = new BotDatabase(":memory:");
+  const id = legProject(db, "refused", [0, 0], [3_000, 0]);
+  const { world, asked } = refusing(syntheticWorld(10_000, { ground: PLAINS }), Array<string>(100).fill("LIMIT"));
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const host = stampingHost(world, clock, log);
+  const giga = new GigaBuilder(db, "refused", GIGA_DEFAULTS);
+  const outcomes: string[] = [];
+  for (let i = 0; i < 31; i++) { outcomes.push((await giga.step(host, 12))!); clock.now += 61_000; }
+  assert.deepEqual(outcomes.slice(0, 30), Array(30).fill("giga-leg-wait"));
+  assert.equal(outcomes[30], "giga-abandoned");
+  assert.equal(asked.n, 31);
+  assert.ok(lines.includes("Architect gigabuild abandon reason (errors)"), lines.slice(-3).join(" | "));
+  assert.equal(db.getGiga(id)!.status, "abandoned");
+});
+
+test("a bridge that does not know the survey still sends a road stretch walking, which ends it when the start is out of reach", async t => {
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: unknown) => { lines.push(String(line)); });
+  t.mock.method(console, "warn", () => undefined);
+  const db = new BotDatabase(":memory:");
+  const id = legProject(db, "old", [1_000, 0], [4_000, 0]);
+  const { world } = refusing(syntheticWorld(10_000, { ground: PLAINS }), ["INTERNAL"]);
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const host = stampingHost(world, clock, log, { travel: async () => "failed" });
+  const giga = new GigaBuilder(db, "old", GIGA_DEFAULTS);
+  assert.equal(await giga.step(host, 12), "giga-leg-survey-failed");
+  const outcomes: string[] = [];
+  for (let i = 0; i < 6; i++) { clock.now += 5_000; outcomes.push((await giga.step(host, 12))!); }
+  assert.deepEqual(outcomes, ["giga-leg-travel", "giga-leg-travel", "giga-leg-travel", "giga-leg-travel", "giga-leg-travel", "giga-abandoned"]);
+  assert.ok(lines.includes("Architect gigabuild abandon reason (leg-start)"));
+  assert.equal(db.getGiga(id)!.status, "abandoned");
+});
+
+/** A road stretch the builder gave up on, with the leg fields that decide whether it is tried again. */
+function abandonedLeg(db: BotDatabase, scope: string, name: string, leg: Partial<NonNullable<GigaMeta["leg"]>>) {
+  const meta = emptyMeta(`leg-${name}`, [3_000, 0], 9);
+  Object.assign(meta, { name: `Fernweg ${name}`, archetype: "fernweg", center: [0, 0], kit: "timber_town", stage: "done" });
+  meta.leg = { to: [3_000, 0], parent: "none", ordinal: 1, kit: "timber_town", ...leg };
+  db.putGiga({ id: meta.id, scope, status: "abandoned", name: meta.name, meta: JSON.stringify(meta), plan: "", terrain: "", raster: "", createdAt: 1, updatedAt: 2 });
+  return meta.id;
+}
+
+test("a road stretch that gave up before it was planned is tried once more, and only once", async () => {
+  const db = new BotDatabase(":memory:");
+  const unplanned = abandonedLeg(db, "second", "unplanned", {});
+  const planned = abandonedLeg(db, "second", "planned", { end: [150, 0] });
+  const retried = abandonedLeg(db, "second", "retried", { retried: 1_600_000_000_000 });
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const giga = new GigaBuilder(db, "second", GIGA_DEFAULTS);
+  assert.equal(giga.want({ works: 12, now: clock.now }).active, false, "not without a bridge that can stamp");
+  assert.equal(giga.want({ works: 12, now: clock.now, stamping: true }).active, true);
+  const row = db.getGiga(unplanned)!, meta = parseMeta(row.meta);
+  assert.equal(row.status, "scouting");
+  assert.equal(meta.stage, "scout");
+  assert.equal(meta.leg!.retried, clock.now);
+  assert.equal(db.getGiga(planned)!.status, "abandoned", "a stretch that was planned stays as it is");
+  assert.equal(db.getGiga(retried)!.status, "abandoned", "so does one that has had its second try");
+  assert.equal(await giga.step(stampingHost(syntheticWorld(10_000, { ground: PLAINS }), clock, log), 12), "giga-leg-planned");
+  assert.equal(db.getGiga(unplanned)!.status, "building");
+
+  // The same stretch gives up again: it is not opened a third time, not even by a fresh process.
+  const again = parseMeta(db.getGiga(unplanned)!.meta);
+  again.stage = "done"; again.leg!.end = undefined;
+  db.setGigaMeta(unplanned, "abandoned", JSON.stringify(again), clock.now + 1);
+  const fresh = new GigaBuilder(db, "second", GIGA_DEFAULTS);
+  assert.equal(fresh.want({ works: 12, now: clock.now + 2, stamping: true }).active, false);
+  for (const id of [unplanned, planned, retried]) assert.equal(db.getGiga(id)!.status, "abandoned");
 });
 
 test("the live map shows the candidates of the search, then the chosen site, in a form the atlas accepts", () => {

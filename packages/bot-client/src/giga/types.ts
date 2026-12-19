@@ -120,8 +120,8 @@ export interface GigaMeta {
   failures: number;
   /** Travel steps taken toward the current waypoint or tile; a runaway count skips the target. */
   hops: number;
-  /** Present on road legs: the Fernweg built piece by piece toward `to`. */
-  leg?: { to: [number, number]; parent: string; ordinal: number; kit: string; end?: [number, number] };
+  /** Present on road legs: the Fernweg built piece by piece toward `to`; `retried` is when a stretch that gave up unplanned was given a second try. */
+  leg?: { to: [number, number]; parent: string; ordinal: number; kit: string; end?: [number, number]; retried?: number };
   stats: { blocks: number; tiles: number; partial: number; roads: number; refused?: number };
   /** Plan quality at approval and the post-mortem written at completion. */
   approvedScore?: number;
@@ -129,6 +129,8 @@ export interface GigaMeta {
   link?: { to: [number, number]; built: boolean };
   /** When the tiles the bridge had turned away were reopened for a second pass (done at most once per project). */
   mended?: number;
+  /** Milliseconds: when the plan was approved and the first block was next, and when the last tile was placed. The founding is the row's `createdAt`. */
+  timing?: { planned?: number; done?: number };
 }
 
 export const emptyMeta = (id: string, home: [number, number], seed: number): GigaMeta => ({

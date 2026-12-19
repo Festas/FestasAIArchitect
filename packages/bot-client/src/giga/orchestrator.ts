@@ -97,6 +97,11 @@ export function legFallbackEnds(from: V2, to: V2, reach: number): V2[] {
 }
 const LESSONS = "gigaLessons";
 const NEXT = "gigaNext";
+/** Survey refusals that pass: a busy server, a restart, a pause. A road stretch waits them out instead of walking to its start. */
+const LEG_HOLD_CODES: ReadonlySet<string> = new Set(["LIMIT", "TIMEOUT", "UNLOADED", "PAUSED"]);
+const LEG_HOLD_MS = 60_000;
+/** Holds in a row after which a stretch the server keeps refusing is given up (about half an hour). */
+const LEG_HOLD_LIMIT = 30;
 
 /** German one-liners for the chronicle; the measured codes come from the plan critic. */
 const WORDS: Record<string, string> = {
@@ -114,7 +119,7 @@ const codeOf = (error: unknown) => {
 
 export class GigaBuilder {
   private readonly loaded = new Map<string, Loaded>();
-  /** Finished projects already looked at for a second pass in this run. */
+  /** Finished projects and abandoned road stretches already looked at for a second pass in this run. */
   private readonly mendChecked = new Set<string>();
   private readonly seeker: SiteSeeker;
   /** The bridge could not answer a survey or a stamp: the physical way is used until then. */
@@ -203,10 +208,13 @@ export class GigaBuilder {
   /**
    * What the director needs to know before it picks a goal. An active project always keeps the goal, even while it
    * waits for the free quota: the bot stands still instead of improvising ordinary houses on the project site.
-   * `stamping` tells whether the bridge can stamp; only then is a finished project's turned-away tiles reopened.
+   * `stamping` tells whether the bridge can stamp; only then are a finished project's turned-away tiles reopened and a road
+   * stretch that gave up unplanned tried again.
    */
   want(info: { works: number; now: number; stamping?: boolean }) {
-    if (info.stamping && info.now >= this.stampDownUntil && !this.head()) this.reopen(info.now);
+    if (info.stamping && info.now >= this.stampDownUntil && !this.head()) {
+      if (!this.reopen(info.now)) this.resume(info.now);
+    }
     const h = this.head();
     if (!h) {
       const next = Number(this.db.getArchitectMeta(this.scope + NEXT) ?? 0);
@@ -236,6 +244,26 @@ export class GigaBuilder {
       meta.tiles = { ...meta.tiles, state: meta.tiles.state.replace(/p/g, ".") };
       meta.stats.partial = 0;
       meta.stage = "build"; meta.current = undefined; meta.failures = 0; meta.hops = 0;
+      this.saveMeta(meta, now);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Gives a road stretch that gave up before it was ever planned one more try, once. A refusal of the server used to send
+   * the bot walking to a start far beyond its loaded chunks, which ended the whole road for good; such a stretch never got
+   * a route, so nothing stands there to be undone. A stretch that was planned, or has had its second try, stays as it is.
+   */
+  private resume(now: number): boolean {
+    for (const row of this.db.listGiga(this.scope)) {
+      if (row.status !== "abandoned" || this.mendChecked.has(row.id)) continue;
+      let meta: GigaMeta;
+      try { meta = parseMeta(row.meta); } catch { continue; }
+      this.mendChecked.add(row.id);
+      if (!meta.leg || meta.leg.end || meta.leg.retried) continue;
+      meta.leg.retried = now;
+      meta.stage = "scout"; meta.failures = 0; meta.hops = 0; meta.scout.stuck = 0; meta.atelier.waitUntil = 0;
       this.saveMeta(meta, now);
       return true;
     }
@@ -701,6 +729,7 @@ export class GigaBuilder {
     meta.tiles = tiles;
     meta.approvedScore = review.score;
     meta.stage = "build";
+    meta.timing = { planned: host.now() };
     meta.failures = 0;
     meta.stats.tiles = stats.total - stats.skipped;
     meta.atelier.thoughts.push(`Zweite Prüfung: ${result.report.dropped.length} Elemente musste ich verschieben oder streichen, ${Math.round(result.report.earthworks / 1000)}k Blöcke Erdarbeiten.`);
@@ -953,6 +982,7 @@ export class GigaBuilder {
     this.saveLessons(lessons);
     meta.lesson = note;
     meta.stage = "done";
+    meta.timing = { ...meta.timing, done: now };
     meta.link = { to: meta.home, built: false };
     this.saveMeta(meta, now, "complete");
     this.db.setArchitectMeta(this.scope + NEXT, String(now + this.cfg.cooldownMs));
@@ -989,6 +1019,8 @@ export class GigaBuilder {
     const p = bot.entity.position;
     const remaining = planarDistance(meta.center, leg.to);
     if (remaining <= 45) return this.finishLeg(host, meta);
+    // A busy server holds the stretch for a moment: its start lies far beyond the chunks the bot keeps loaded, so walking there fails.
+    if (host.survey && meta.atelier.waitUntil > now) return "giga-leg-wait";
     // With the server's survey the corridor is read from afar: the bot neither walks to each stretch nor waits for chunks.
     const remote = Boolean(host.survey) && now >= this.surveyDownUntil;
     if (!remote && planarDistance([p.x, p.z], meta.center) > 14) {
@@ -1008,8 +1040,16 @@ export class GigaBuilder {
       const hf = new Heightfield(minX, minZ, maxX - minX + 1, maxZ - minZ + 1);
       if (remote) {
         try { await host.survey!.columns(hf, { minX, minZ, maxX, maxZ }, 1); } catch (error) {
+          const code = codeOf(error);
+          if (LEG_HOLD_CODES.has(code)) {
+            if (++meta.hops > LEG_HOLD_LIMIT) return this.abandon(host, meta, "Der Server beantwortet die Vermessung seit einer halben Stunde nicht.", "errors");
+            meta.atelier.waitUntil = now + LEG_HOLD_MS;
+            this.saveMeta(meta, now);
+            console.info(`Architect gigabuild leg survey busy (${code})`);
+            return "giga-leg-wait";
+          }
           this.surveyDownUntil = now + 15 * 60_000;
-          console.warn(`Architect gigabuild survey unavailable (${codeOf(error)}): ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+          console.warn(`Architect gigabuild survey unavailable (${code}): ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
           return "giga-leg-survey-failed";
         }
       } else {
@@ -1053,6 +1093,7 @@ export class GigaBuilder {
     meta.tiles = { ...makeTiles(fitted.raster, this.stamping(host) ? STAMP_TILE : TILE), order: [] };
     meta.stats.tiles = tally(meta.tiles).total - tally(meta.tiles).skipped;
     meta.stage = "build";
+    meta.hops = 0;
     leg.end = end;
     meta.radius = plan.radius;
     this.saveAll(meta, now, { hf, plan: fitted.plan, raster: fitted.raster });
