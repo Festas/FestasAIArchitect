@@ -2394,8 +2394,9 @@ export class SettlementLoop {
     const reader = botReader(bot);
     const ux = dx / distance, uz = dz / distance;
     const stances: Position[] = [];
+    let detour = false;
     // Why a far hop fell back to walking, for the status counters: no loaded column, no free stance, cooldown or refusals.
-    let hop: "none-unloaded" | "none-blocked" | "cooling" | "refused" | undefined;
+    let hop: "none-unloaded" | "none-blocked" | "cooling" | "detour" | "refused" | undefined;
     if (distance > 40) {
       // Far stances may sit in chunks the server no longer keeps loaded: offer a ladder of shorter hops as alternatives.
       let previous = -1, columns = 0, unloaded = 0;
@@ -2414,7 +2415,22 @@ export class SettlementLoop {
           why[verdict] = (why[verdict] ?? 0) + 1;
         }
       }
-      hop = stances.length ? "cooling" : unloaded === columns ? "none-unloaded" : "none-blocked";
+      // Water or cliffs dead ahead: fan out to other headings and hop to whichever dry stance gets closest to the goal.
+      const ahead = stances.length;
+      if (!ahead) {
+        const fan: Position[] = [];
+        for (const angle of [0.5, -0.5, 1, -1, 1.5, -1.5]) {
+          const vx = ux * Math.cos(angle) - uz * Math.sin(angle), vz = ux * Math.sin(angle) + uz * Math.cos(angle);
+          for (const reach of [70, 45]) {
+            const verdict = stanceVerdict(reader, Math.round(px + vx * reach), Math.round(pz + vz * reach), py);
+            if (typeof verdict !== "string") { fan.push(verdict); break; }
+          }
+        }
+        fan.sort((a, b) => Math.hypot(x - a[0], z - a[2]) - Math.hypot(x - b[0], z - b[2]));
+        stances.push(...fan.slice(0, 4));
+        detour = stances.length > 0;
+      }
+      hop = ahead ? "cooling" : stances.length ? "detour" : unloaded === columns ? "none-unloaded" : "none-blocked";
       // A refused stance costs no cooldown, so the alternatives can be offered before falling back to walking.
       let asked = 0;
       for (const candidate of stances) {
@@ -2429,7 +2445,7 @@ export class SettlementLoop {
       }
     }
     // Walking is short work: head for the nearest validated stance, not for the far end of the ladder.
-    const stance = stances.at(-1);
+    const stance = detour ? stances[0] : stances.at(-1);
     const target: Position = stance ?? [Math.round(px + ux * Math.min(distance, 24)), py, Math.round(pz + uz * Math.min(distance, 24))];
     try {
       await walker.travelToward(target);

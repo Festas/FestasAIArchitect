@@ -1517,3 +1517,35 @@ test("a gigabuild scout offers alternative stances when the server refuses one, 
   assert.ok(bot.entity.position.x > 40 && bot.entity.position.x < 110,`the bot hopped to x ${bot.entity.position.x}`);
   assert.equal(parseMeta(db.getGiga(row.id)!.meta).scout.stuck,0,"a relocation is no failed hop");
 });
+
+test("a gigabuild scout fans out to another heading when water lies dead ahead", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const {key,bot,live,reader,restart} = establishedTown(db,900,undefined,{giga:true,minY:0,maxY:200});
+  // The fake bot is asked for block centres, so the water has to be keyed by them.
+  for (let x=10;x<=140;x++) for (let z=-40;z<=40;z++) live.set(`${x+0.5},63.5,${z+0.5}`,"water");
+  const snapshot = reader.snapshot.bind(reader);
+  const asked:Position[] = [];
+  reader.snapshot = (async (op,min,max,schema,action) => {
+    if (op !== "relocate") return snapshot(op,min,max,schema,action);
+    asked.push(min);
+    bot.entity.position = bot.entity.position.offset(min[0] + 0.5 - bot.entity.position.x,min[1] - bot.entity.position.y,min[2] + 0.5 - bot.entity.position.z);
+    return schema.parse({schemaVersion:1,snapshotId:crypto.randomUUID(),claimRevision:"a",bounds:{world:"world",min,max},
+      capturedAt:new Date().toISOString(),
+      columns:[{x:min[0],z:min[2],biome:"minecraft:plains",surfaceY:min[1],waterY:null,slope:0,claim:"allowed"}]});
+  }) as typeof reader.snapshot;
+  const giga = new GigaBuilder(db,key);
+  const host:GigaHost = { bot,alive:() => true,now:() => Date.now(),travel:async () => "arrived",
+    queue:() => { throw new Error("seed host must not queue"); },note:() => undefined,say:() => undefined };
+  assert.equal(await giga.step(host,12),"giga-founded");
+  const row = db.getGiga(giga.active()!.id)!;
+  const meta = parseMeta(row.meta);
+  Object.assign(meta,{stage:"scout",center:[400,0],y:64});
+  Object.assign(meta.scout,{waypoints:[[400,0]],next:0,stuck:0});
+  db.putGiga({...row,meta:JSON.stringify(meta),terrain:new Heightfield(130,-270,541,541).serialize()});
+  assert.equal(await restart().step(bot,() => true),"giga-scout-travel");
+  assert.equal(asked.length,1,"one hop around the lake");
+  const [x,,z] = asked[0]!;
+  assert.ok(Math.abs(z) > 40 && x > 10,`hopped to ${x},${z}, beside the water and toward the goal`);
+});
