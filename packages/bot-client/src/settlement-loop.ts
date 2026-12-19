@@ -2311,7 +2311,8 @@ export class SettlementLoop {
     // A refusal moves nobody: a probing caller may ask for another stance right away instead of waiting out the cooldown.
     const refused = (why: string) => {
       if (probe) this.lastRelocation = 0;
-      console.warn(`Architect bridge relocation denied (${why})`);
+      const here = bot.entity.position;
+      console.warn(`Architect bridge relocation denied (${why}${probe ? Math.hypot(point[0] - here.x, point[2] - here.z) > 90 ? "_far" : "_near" : ""})`);
       return false;
     };
     try {
@@ -2413,13 +2414,15 @@ export class SettlementLoop {
         if (await this.relocate(bot, candidate, true)) return "moved";
       }
     }
-    const stance = stances[0];
+    // Walking is short work: head for the nearest validated stance, not for the far end of the ladder.
+    const stance = stances.at(-1);
     const target: Position = stance ?? [Math.round(px + ux * Math.min(distance, 24)), py, Math.round(pz + uz * Math.min(distance, 24))];
     try {
       await walker.travelToward(target);
       return "moved";
     } catch (error) {
-      if (!(error instanceof Unreachable || error instanceof ClaimUnavailable)) console.warn("Architect gigabuild walk failed");
+      if (error instanceof Unreachable || error instanceof ClaimUnavailable) console.info("Architect gigabuild walk unreachable");
+      else console.warn("Architect gigabuild walk failed");
       // Just relocated and boxed in: wait for the next relocation window instead of counting it as being stuck.
       const cooling = 60_000 - (Date.now() - this.lastRelocation);
       if (this.lastRelocation && cooling > 0 && distance > 40) {

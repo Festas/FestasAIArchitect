@@ -294,7 +294,7 @@ export class GigaBuilder {
       const result = await host.travel(waypoint[0], waypoint[1]);
       if (result === "failed") meta.scout.stuck++; else if (result === "moved") meta.scout.stuck = 0;
       meta.hops++;
-      if (meta.scout.stuck >= 5 || meta.hops > 70) {
+      if (meta.scout.stuck >= 8 || meta.hops > 70) {
         if (meta.scout.next === 0) return this.rejectSite(host, meta, "Ich komme dort nicht hin.", "unreachable");
         meta.scout.next++; meta.scout.stuck = 0; meta.hops = 0;
       }
