@@ -59,3 +59,48 @@ test("gating restyles the main kit and every forbidden district kit but keeps al
   assert.equal(gated.districts[0]!.kit, gated.kit);
   if (gated.districts.length > 1) assert.equal(gated.districts[1]!.kit, "nordic");
 });
+
+const buildingKits = (plan: ReturnType<typeof planOn>) => plan.elements.flatMap(e => e.type === "building" ? [e.spec.kit] : []);
+const COMPANIONS: [string, string][] = [["royal_marble", "temple_complex"], ["royal_marble", "citadel_city"], ["sakura_shrine", "temple_complex"], ["sakura_shrine", "citadel_city"]];
+
+test("companion kits that the biome forbids never reach a district or a building, whatever the generator asks for", () => {
+  const hf = land("minecraft:plains", 6, 260);
+  const shares = siteShares(hf, [0, 0], 200, 12);
+  let seen = 0;
+  for (const [kit, archetype] of COMPANIONS) {
+    for (let seed = 1; seed <= 6; seed++) {
+      const plan = generatePlan(archetype, { seed: seed * 17, hf, center: [0, 0], radius: 200, kit, name: "Probe", concept: "probe" });
+      const used = buildingKits(plan);
+      seen += used.length;
+      assert.ok(plan.districts.every(d => kitFit(d.kit, shares) > 0), `${archetype}/${kit} seed ${seed}: districts ${plan.districts.map(d => d.kit).join()}`);
+      assert.ok(used.every(k => kitFit(k, shares) > 0), `${archetype}/${kit} seed ${seed}: buildings in ${[...new Set(used)].join()}`);
+    }
+  }
+  assert.ok(seen > 300, `${seen} buildings checked`);
+});
+
+test("a plan whose buildings alone carry a forbidden kit is criticised, and gating restyles those buildings after their district", () => {
+  const hf = land("minecraft:plains", 6, 260);
+  const shares = siteShares(hf, [0, 0], 200, 12);
+  const plan = generatePlan("citadel_city", { seed: 5, hf, center: [0, 0], radius: 200, kit: "gothic_stone", name: "Probe", concept: "probe" });
+  assert.ok(!reviewPlan(plan, hf).defects.some(d => d.code === "style_mismatch"), "the generated plan is clean");
+  let n = 0;
+  const tainted = { ...plan, elements: plan.elements.map(e => e.type === "building" && n++ % 3 === 0 ? { ...e, spec: { ...e.spec, kit: "sunlit_sandstone" } } : e) };
+  assert.ok(buildingKits(tainted).includes("sunlit_sandstone"));
+  const review = reviewPlan(tainted, hf);
+  const defect = review.defects.find(d => d.code === "style_mismatch");
+  assert.ok(defect && defect.severity === 3 && defect.detail.includes("Gebäude"), JSON.stringify(review.defects.map(d => [d.code, d.detail])));
+
+  const gated = gateKits(tainted, shares);
+  assert.ok(buildingKits(gated).every(k => kitFit(k, shares) > 0));
+  const districtKit = new Map(gated.districts.map(d => [d.id, d.kit]));
+  gated.elements.forEach((e, i) => {
+    const before = tainted.elements[i]!;
+    if (e.type !== "building" || before.type !== "building") return;
+    if (before.spec.kit === "sunlit_sandstone") assert.equal(e.spec.kit, (e.district && districtKit.get(e.district)) || gated.kit, "restyled after its district");
+    else assert.equal(e, before, "allowed buildings are untouched");
+  });
+  assert.ok(!reviewPlan(gated, hf).defects.some(d => d.code === "style_mismatch"));
+  const repaired = revisePlan(tainted, review, hf, 1);
+  assert.ok(buildingKits(repaired).every(k => kitFit(k, shares) > 0), "the reviser restyles them too");
+});

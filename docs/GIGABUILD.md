@@ -62,8 +62,9 @@ keinen neuen Port, keinen neuen Befehl und keine Kommandos auf dem Server.
    und mehr davon als Grünland, `jungle_ruin` mindestens 30 % Dschungel/Sumpf, `bamboo_grove` mindestens 25 % Dschungel oder
    50 % Wald/Kirschhain, `prismarine_deep` mindestens 35 % Ozean/Küste und `sakura_shrine` mindestens 50 %
    Kirschhain/Wald/Ebene. Ein gesperrter Baukasten wird weder angeboten (Prompt, `kitsFor`) noch übernommen: Antworten des
-   Modells werden ersetzt, Zweitgedanken verworfen, Bezirks- und Begleitbaukästen ebenso (`gateKits`), und der Kritiker
-   meldet `style_mismatch` (Schwere 3). Vor dem ersten Block prüft `fit` noch einmal.
+   Modells werden ersetzt, Zweitgedanken verworfen, Bezirks-, Gebäude- und Begleitbaukästen ebenso (`gateKits`, in den
+   Generatoren `Builder.allowed`), und der Kritiker meldet `style_mismatch` (Schwere 3). Vor dem ersten Block prüft `fit`
+   noch einmal.
 2. **Kritik.** `reviewPlan` ist deterministisch und kostet keine Tokens. Sie prüft unter anderem: Gitterlook
    (`orthogonal`: Anteil der Straßenlänge und der Gebäude auf den 0°/90°-Achsen), Straßenhierarchie, Türen zur Straße
    (`isolated`, `back_door`), Sackgassen, Überlappungen, Bauen auf Wasser oder Steilhang, Erdarbeiten je Säule, Straßen über

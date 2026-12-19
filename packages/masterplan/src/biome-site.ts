@@ -18,18 +18,33 @@ export function siteShares(hf: Heightfield, center: V2, radius: number, step = 8
 }
 
 /**
- * The plan with every style kit that the site's biomes forbid replaced by the best allowed kit: the plan's own kit and
- * the kit of each district (companion kits such as marble-with-sandstone would otherwise carry a desert look into green
- * land). Returns the same object when nothing needs to change.
+ * The plan with every style kit that the site's biomes forbid replaced by the best allowed kit: the plan's own kit, the
+ * kit of each district and the kit each building was designed in (companion kits such as marble-with-sandstone would
+ * otherwise carry a desert look into green land). Returns the same object when nothing needs to change.
  */
 export function gateKits(plan: MasterPlan, shares: FamilyShares): MasterPlan {
   const best = compatibleKits(shares)[0]!.id;
   const kit = kitFit(plan.kit, shares) > 0 ? plan.kit : best;
   let changed = kit !== plan.kit;
+  const allowedKits = new Map<string, boolean>();
+  const allowed = (id: string) => {
+    let ok = allowedKits.get(id);
+    if (ok === undefined) { ok = kitFit(id, shares) > 0; allowedKits.set(id, ok); }
+    return ok;
+  };
+  const districtKits = new Map<string, string>();
   const districts = plan.districts.map(d => {
-    if (kitFit(d.kit, shares) > 0) return d;
+    districtKits.set(d.id, allowed(d.kit) ? d.kit : kit);
+    if (allowed(d.kit)) return d;
     changed = true;
     return { ...d, kit };
   });
-  return changed ? { ...plan, kit, districts } : plan;
+  // Every building carries the kit it was designed in and is built from it: a forbidden one gives way to the kit of its district.
+  const elements = plan.elements.map(e => {
+    if (e.type !== "building" || allowed(e.spec.kit)) return e;
+    changed = true;
+    const home = e.district ? districtKits.get(e.district) : undefined;
+    return { ...e, spec: { ...e.spec, kit: home && allowed(home) ? home : kit } };
+  });
+  return changed ? { ...plan, kit, districts, elements } : plan;
 }

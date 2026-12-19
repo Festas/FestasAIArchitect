@@ -324,11 +324,17 @@ export function reviewPlan(plan: MasterPlan, hf: Heightfield): PlanReview {
   metrics.area_blocks = Math.round(discArea);
 
   // Style: a kit of another climate (sandstone in green land) is never acceptable, however well the layout works.
+  // That covers the kit each building was designed in, not only the labels of the plan and its districts.
   const shares = siteShares(hf, C, Math.max(24, R), 10);
-  const kits = [plan.kit, ...plan.districts.map(d => d.kit)];
+  const builtIn = new Map<string, number>();
+  for (const e of els) if (e.type === "building") builtIn.set(e.spec.kit, (builtIn.get(e.spec.kit) ?? 0) + 1);
+  const kits = [...new Set([plan.kit, ...plan.districts.map(d => d.kit), ...builtIn.keys()])];
   const worst = kits.reduce((m, k) => Math.min(m, kitFit(k, shares)), 1);
   metrics.kit_fit = r2(kitFit(plan.kit, shares));
-  const mismatch = kits.map(k => kitMismatch(k, shares)).find(m => m !== undefined);
+  const mismatch = kits.map(k => {
+    const why = kitMismatch(k, shares), houses = builtIn.get(k);
+    return why !== undefined && houses ? `${why} Betrifft ${houses} Gebäude.` : why;
+  }).find(m => m !== undefined);
   if (mismatch) add("style_mismatch", worst === 0 ? 3 : 1, mismatch);
 
   // Score.

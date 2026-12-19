@@ -6,6 +6,8 @@ import { clamp, fbm, valueNoise } from "../noise.js";
 import { Rng, hash, seedOf } from "../rng.js";
 import type { Heightfield } from "../terrain.js";
 import { type StyleKit, kitOf } from "../materials.js";
+import { compatibleKits, kitFit, type FamilyShares } from "../biome.js";
+import { siteShares } from "../biome-site.js";
 import { MasterPlanSchema, type BuildingEl, type District, type Element, type FieldEl, type MasterPlan, type MonumentEl, type ParkEl, type PlazaEl, type RoadEl, type TerraceEl, type WallEl, type GroveEl } from "../plan.js";
 import { buildingSignature, designBuilding, footprintPolygon } from "../buildings/index.js";
 import { MONUMENT_KINDS, designMonument } from "../monuments/index.js";
@@ -379,6 +381,8 @@ export class Builder {
   readonly center: V2;
   readonly radius: number;
   readonly kit: StyleKit;
+  /** Biome mix of the site: a companion kit these forbid (sandstone in green land) is never used for a district, a building or a monument. */
+  private readonly shares: FamilyShares;
   readonly occ: Occ;
   readonly roads = new RoadIdx();
   readonly namer: Namer;
@@ -398,6 +402,7 @@ export class Builder {
     this.center = input.center;
     this.radius = clamp(input.radius, 40, 400);
     this.kit = kitOf(input.kit);
+    this.shares = siteShares(input.hf, this.center, this.radius, 12);
     this.T = new Terr(input.hf, this.center, this.radius);
     const m = this.radius + 20;
     this.occ = new Occ({ minX: this.center[0] - m, minZ: this.center[1] - m, maxX: this.center[0] + m, maxZ: this.center[1] + m });
@@ -425,7 +430,18 @@ export class Builder {
   }
   kitAt(p: V2): StyleKit { const d = this.districtAt(p); return d ? kitOf(d.kit) : this.kit; }
 
+  /**
+   * The kit to build with when `kitId` is asked for: itself when the site's biomes allow it, otherwise the plan's own kit
+   * (or, when that is forbidden too, the best allowed one). Companion kits such as marble-with-sandstone would otherwise
+   * carry a desert look into green land; the plan's kit stays the caller's choice (see gateKits).
+   */
+  private allowed(kitId: string): string {
+    if (kitFit(kitId, this.shares) > 0) return kitId;
+    return kitFit(this.kit.id, this.shares) > 0 ? this.kit.id : compatibleKits(this.shares)[0]!.id;
+  }
+
   district(role: District["role"], name: string, poly: readonly V2[], kit = this.kit.id, story?: string): string {
+    kit = this.allowed(kit);
     const id = `d${this.districts.length + 1}_${role}`.slice(0, 24);
     const p = poly.length > 96 ? simplifyPoly(poly, 96) : poly.map(round2);
     this.districts.push({ id, name: sanitizeText(name, 40), role, poly: p, kit, ...(story ? { story: sanitizeText(story, 200) } : {}) });
@@ -548,7 +564,7 @@ export class Builder {
     const check = { maxSlope: s.maxSlope, maxRange: s.maxRange, allow: s.allowOver };
     if (!this.placeable(orientedBox(s.at, w, d, rad(yaw)), check)) return -1;
     const district = s.district ?? this.districtAt(s.at)?.id;
-    const kit = kitOf(s.kit ?? this.kitAt(s.at).id);
+    const kit = kitOf(this.allowed(s.kit ?? this.kitAt(s.at).id));
     const key = `${district ?? "-"}/${s.role}`;
     const avoid = this.recent.get(key) ?? [];
     const spec = designBuilding({ role: s.role, kit, seed: this.seedFor(`b${s.role}`), width: w, depth: d, height: s.height, wealth: s.wealth, complexity: s.complexity, avoid });
@@ -570,7 +586,7 @@ export class Builder {
 
   monument(s: MonumentSpecIn): number {
     if (!this.room()) return -1;
-    const kit = kitOf(s.kit ?? this.kitAt(s.at).id);
+    const kit = kitOf(this.allowed(s.kit ?? this.kitAt(s.at).id));
     const design = designMonument(s.kind, { at: s.at, yaw: normYaw(s.yaw), kit, seed: this.seedFor(`m${s.kind}`), size: s.size, params: s.params });
     let poly = design.poly.map(p => round2(p as V2));
     if (poly.length > 96) poly = simplifyPoly(poly, 96);

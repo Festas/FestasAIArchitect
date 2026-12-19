@@ -286,13 +286,14 @@ export function revisePlan(plan: MasterPlan, review: PlanReview, hf: Heightfield
   }
 
   const elements = els.filter((e): e is Element => e !== null).slice(0, 2500);
-  // A kit of another climate is swapped for the best kit the site's biomes allow, in the plan and in its districts.
-  let restyled: MasterPlan = plan;
+  // A kit of another climate is swapped for the best kit the site's biomes allow, in the plan, its districts and its buildings.
+  const repaired: MasterPlan = { ...plan, elements };
+  let restyled = repaired;
   if (codes.has("style_mismatch")) {
-    restyled = gateKits(plan, siteShares(hf, C, Math.max(24, R), 10));
+    restyled = gateKits(repaired, siteShares(hf, C, Math.max(24, R), 10));
     if (restyled.kit !== plan.kit) notes.push(`restyled ${plan.kit} as ${restyled.kit}`);
-    else if (restyled !== plan) notes.push("restyled districts");
+    else if (restyled !== repaired) notes.push("restyled districts and buildings");
   }
   const note = `Revision ${plan.revision + 1}: ${notes.length ? notes.join("; ") : "no repair applicable"}.`.replace(/[^\p{L}\p{M}\p{N} .,:;!?'’()\-–/&]/gu, " ");
-  return MasterPlanSchema.parse({ ...plan, kit: restyled.kit, districts: restyled.districts, elements, revision: plan.revision + 1, chronicle: keepNote(plan.chronicle, note), review: undefined });
+  return MasterPlanSchema.parse({ ...plan, kit: restyled.kit, districts: restyled.districts, elements: restyled.elements, revision: plan.revision + 1, chronicle: keepNote(plan.chronicle, note), review: undefined });
 }
