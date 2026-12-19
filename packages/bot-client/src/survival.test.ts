@@ -1512,6 +1512,8 @@ test("a gigabuild scout offers alternative stances when the server refuses one, 
   db.putGiga({...row,meta:JSON.stringify(meta),terrain:new Heightfield(130,-270,541,541).serialize()});
   assert.equal(await restart().step(bot,() => true),"giga-scout-travel");
   assert.equal(asked.length,3,`two refusals and one accepted stance: ${asked.join(" ")}`);
-  assert.ok(bot.entity.position.x > 100,`the bot hopped to x ${bot.entity.position.x}`);
+  const reaches = asked.map(a => Number(a.split(",")[0]));
+  assert.ok(reaches[0]! > reaches[1]! && reaches[1]! > reaches[2]!,`each alternative is a shorter hop: ${reaches.join(" ")}`);
+  assert.ok(bot.entity.position.x > 40 && bot.entity.position.x < 110,`the bot hopped to x ${bot.entity.position.x}`);
   assert.equal(parseMeta(db.getGiga(row.id)!.meta).scout.stuck,0,"a relocation is no failed hop");
 });

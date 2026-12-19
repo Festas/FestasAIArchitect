@@ -2394,15 +2394,19 @@ export class SettlementLoop {
     const ux = dx / distance, uz = dz / distance;
     const stances: Position[] = [];
     if (distance > 40) {
-      for (const back of [0, 14, 28]) {
-        const reach = Math.min(110, distance - 6) - back;
+      // Far stances may sit in chunks the server no longer keeps loaded: offer a ladder of shorter hops as alternatives.
+      let previous = -1;
+      for (const wanted of [110, 84, 60, 38]) {
+        const reach = Math.min(wanted, distance - 6);
         if (reach < 20) break;
+        if (reach === previous) continue;
+        previous = reach;
         for (const lateral of [0, 14, -14, 30, -30]) {
           const found = findStance(reader, Math.round(px + ux * reach - uz * lateral), Math.round(pz + uz * reach + ux * lateral), py);
-          if (found) stances.push(found);
+          if (found) { stances.push(found); break; }
         }
       }
-      // A refused stance costs no cooldown, so a few alternatives can be offered before falling back to walking.
+      // A refused stance costs no cooldown, so the alternatives can be offered before falling back to walking.
       let asked = 0;
       for (const candidate of stances) {
         if (Date.now() - this.lastRelocation < 60_000 || asked++ >= 4) break;
