@@ -24,6 +24,47 @@ export interface Tiles {
   size: number;
 }
 
+/** One place in the running for the next project, with what each round of the site search found out about it. */
+export interface MacroPick {
+  x: number;
+  z: number;
+  /** Verdict of the map round (0..1). */
+  macro: number;
+  family: string;
+  biome: string;
+  notes: string[];
+  /** Round 2: the best centre found near the pick by the terrain profile, and the site score there. */
+  at?: [number, number];
+  site?: number;
+  archetype?: string;
+  /** Round 3: how a rule-drawn trial plan fared on this ground (0..1). */
+  trial?: number;
+  /** Running verdict, the field is ordered by it. */
+  total: number;
+}
+
+/**
+ * State of the macro site search, which replaces the physical scouting tour: the world map first, then ever finer looks
+ * at fewer places, and only then a plan. `phase` names the work of the next step; `round` is the number the chronicle shows.
+ */
+export interface MacroState {
+  phase: "survey" | "rank" | "refine" | "trial" | "detail" | "pregen";
+  round: number;
+  field: MacroPick[];
+  /** Candidate the refine and trial rounds work on next (index into `field`). */
+  cursor: number;
+  /** Slices of the full-resolution survey of the winner done so far. */
+  slice: number;
+  /** Regions of the world map loaded, and how many the search wants. */
+  loaded: number;
+  wanted: number;
+  /** Chunk pre-generations requested for this project. */
+  pregens: number;
+  pregen?: { x: number; z: number; radius: number; asked: number; next: number; until: number; then: "rank" | "detail" };
+  /** Times the whole search came up empty and started over with more ground excluded. */
+  restarts: number;
+}
+
 export interface GigaMeta {
   v: 1;
   id: string;
@@ -67,16 +108,21 @@ export interface GigaMeta {
     avoid: string[];
     thoughts: string[];
   };
+  /** Present while the site is chosen from the world map; absent for the physical tour. */
+  macro?: MacroState;
   tiles?: Tiles;
-  /** Tile being built right now: its rectangles still to build (a crowded tile is split), and whether a package is queued. */
-  current?: { tile: number; startedAt: number; blocks: number; parts: Bounds[]; queued: boolean; partial?: boolean };
+  /**
+   * Tile being built right now: its rectangles still to build (a crowded tile is split), and whether a package is queued.
+   * `retryAt` holds a stamped tile back while the server is busy.
+   */
+  current?: { tile: number; startedAt: number; blocks: number; parts: Bounds[]; queued: boolean; partial?: boolean; retryAt?: number };
   /** Consecutive packages that could not be created (unloaded, blocked); the project is abandoned past a limit. */
   failures: number;
   /** Travel steps taken toward the current waypoint or tile; a runaway count skips the target. */
   hops: number;
   /** Present on road legs: the Fernweg built piece by piece toward `to`. */
   leg?: { to: [number, number]; parent: string; ordinal: number; kit: string; end?: [number, number] };
-  stats: { blocks: number; tiles: number; partial: number; roads: number };
+  stats: { blocks: number; tiles: number; partial: number; roads: number; refused?: number };
   /** Plan quality at approval and the post-mortem written at completion. */
   approvedScore?: number;
   lesson?: string;

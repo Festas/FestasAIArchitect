@@ -8,8 +8,10 @@ import {
   type AtlasResult,
   type BridgeResponse,
   type BuildApplyRequest,
+  type BuildStampRequest,
   type LivingBuildRequest,
-  type BuildResult
+  type BuildResult,
+  type WorldResult
 } from "@festas/shared";
 import {
   CELL_SIZE,
@@ -28,6 +30,8 @@ export interface ArchitectBridge {
   getSnapshot<T>(snapshotKey: string, validator: { parse(input: unknown): T }): Promise<T>;
   applyBuild(input: unknown, maxVolume?: number): Promise<BuildResult>;
   publishAtlas?(input: unknown): Promise<AtlasResult>;
+  /** Read-only surveys of the generated world and Chunky pre-generation; no bot has to stand nearby. */
+  worldQuery?(input: unknown): Promise<WorldResult>;
 }
 
 export type CellState = "building" | "built" | "skipped" | "failed" | "partial" | "pending";
@@ -341,6 +345,17 @@ export class CityArchitect {
 
   applySiteDetails(request:LivingBuildRequest) {
     return this.options.bridge.applyBuild(request);
+  }
+
+  /** One bulk stamp of a gigabuild tile: the server applies it in time-boxed slices (`build.stamp`, schemaVersion 4). */
+  applyStamp(request: BuildStampRequest) {
+    return this.options.bridge.applyBuild(request);
+  }
+
+  /** Read-only world surveys (`world.index`, `world.macro`, `world.columns`) and the Chunky pre-generation (`world.pregen`). */
+  async worldQuery(request: unknown): Promise<WorldResult> {
+    if (!this.options.bridge.worldQuery) throw new RedisBridgeError("INTERNAL", "The bridge cannot answer world queries");
+    return this.options.bridge.worldQuery(request);
   }
 
   /** Display-only: mirrors the world memory onto the public live map. It never touches a block. */

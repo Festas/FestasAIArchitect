@@ -3,6 +3,9 @@ import test from "node:test";
 import {
   BuildApplyRequestSchema,
   BuildResultSchema,
+  BuildStampRequestSchema,
+  decodeStamp,
+  encodeStamp,
   LivingBuildRequestSchema,
   validateBuildApplyRequest
 } from "./build-bridge.js";
@@ -113,4 +116,25 @@ test("Redis build RPC publishes under the existing private stream and returns it
     jobId: request.jobId
   };
   assert.deepEqual(await bridge.undoBuild(undo), { ...result, requestId: undo.requestId });
+});
+
+test("stamp codec round-trips in apply order and the schema rejects inconsistent bodies", () => {
+  const blocks = [
+    { position: [-10, 70, 400] as [number, number, number], state: "minecraft:air" },
+    { position: [5, 64, 420] as [number, number, number], state: "minecraft:stone_bricks" },
+    { position: [-10, 71, 401] as [number, number, number], state: "minecraft:oak_stairs[facing=north,half=bottom]" },
+    { position: [5, 65, 420] as [number, number, number], state: "minecraft:stone_bricks" }
+  ];
+  const body = encodeStamp(blocks);
+  assert.deepEqual(body.min, [-10, 64, 400]);
+  assert.equal(body.palette.length, 3);
+  assert.deepEqual(decodeStamp(body), blocks);
+  const stamp = { schemaVersion: 4 as const, requestId: request.requestId, jobId: request.jobId, deadline: request.deadline,
+    operation: "build.stamp" as const, world: "survival", ...body };
+  assert.equal(BuildStampRequestSchema.safeParse(stamp).success, true);
+  assert.equal(BuildStampRequestSchema.safeParse({ ...stamp, count: 3 }).success, false);
+  assert.equal(BuildStampRequestSchema.safeParse({ ...stamp, palette: [...body.palette, body.palette[0]] }).success, false);
+  assert.equal(BuildStampRequestSchema.safeParse({ ...stamp, command: "say hi" }).success, false);
+  assert.throws(() => encodeStamp([{ position: [0, 0, 0], state: "minecraft:stone" }, { position: [70_000, 0, 0], state: "minecraft:stone" }]), /span/);
+  assert.throws(() => encodeStamp([]), /count/);
 });

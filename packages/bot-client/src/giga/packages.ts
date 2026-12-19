@@ -80,8 +80,10 @@ const LAYER_ORDER: Record<string, number> = { terraform: 0, fabric: 1, structure
  * Everything needed to bring one rectangle of the plan into the world, derived from the blocks the bot sees now:
  * clearing, cutting and filling to the graded raster, then fabric, structures and details. Operations the world
  * already satisfies are dropped, so a package is safe to rebuild after a restart.
+ * With `tolerateUnloaded` (stamps compiled from the surveyed terrain) columns outside the reader are skipped instead of
+ * voiding the whole package.
  */
-export function buildPackage(input: { plan: MasterPlan; raster: PlanRaster; hf: Heightfield; rect: Bounds; reader: WorldReader }): PackageOutcome {
+export function buildPackage(input: { plan: MasterPlan; raster: PlanRaster; hf: Heightfield; rect: Bounds; reader: WorldReader; tolerateUnloaded?: boolean }): PackageOutcome {
   const { plan, raster, hf, rect, reader } = input;
   const writer = compileWindow(plan, raster, hf, rect);
   const compiled = writer.ops();
@@ -109,7 +111,7 @@ export function buildPackage(input: { plan: MasterPlan; raster: PlanRaster; hf: 
     groundOf.set(key(x, z), column.ground!);
     for (const op of column.ops) put(op);
   }
-  if (unloaded > 0) return { kind: "unloaded", columns: unloaded };
+  if (unloaded > 0 && !input.tolerateUnloaded) return { kind: "unloaded", columns: unloaded };
   for (const op of compiled) put(op);
   const ops = [...merged.values()].sort((a, b) =>
     LAYER_ORDER[a.layer]! - LAYER_ORDER[b.layer]! ||

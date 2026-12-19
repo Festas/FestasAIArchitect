@@ -200,7 +200,8 @@ if (has("giga_projects")) {
       const m = JSON.parse(r.meta), state = String(m.tiles?.state ?? ""), count = c => state.split(c).length - 1;
       const kind = /^[a-z_]{1,32}$/.test(m.archetype ?? "") ? m.archetype : "none";
       const stage = /^[a-z]{1,12}$/.test(m.stage ?? "") ? m.stage : "unknown";
-      console.log(`architect_giga=${r.status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0}`);
+      const macro = m.macro && /^[a-z]{1,12}$/.test(m.macro.phase ?? "") ? ` macro:${m.macro.phase}/${Number(m.macro.round) || 0} field:${Array.isArray(m.macro.field) ? m.macro.field.length : 0} regions:${Number(m.macro.loaded) || 0}/${Number(m.macro.wanted) || 0} pregens:${Number(m.macro.pregens) || 0} restarts:${Number(m.macro.restarts) || 0}` : "";
+      console.log(`architect_giga=${r.status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0}${macro}`);
     } catch {}
   }
 }
@@ -274,6 +275,7 @@ JS
     /Architect atlas unavailable$/ { atlas_unavailable++ }
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
+    /Architect gigabuild stamp failed \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)$/ { gstampfail[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild walk (unreachable|failed)$/ { gwalk[$NF]++ }
     /Architect gigabuild hop (none-unloaded|none-blocked|cooling|detour|refused)$/ { ghop[$NF]++ }
     /Architect gigabuild stance blocked [a-z_]+$/ && length($NF) <= 40 { gstance[$NF]++ }
@@ -313,6 +315,7 @@ JS
       for (c in reloc_why) printf "architect_bridge_relocation_denied_%s=%d\n", c, reloc_why[c]
       for (c in grej) printf "architect_giga_rejected_%s=%d\n", c, grej[c]
       for (c in gab) printf "architect_giga_abandoned_%s=%d\n", c, gab[c]
+      for (c in gstampfail) printf "architect_giga_stamp_failed_%s=%d\n", c, gstampfail[c]
       for (c in gwalk) printf "architect_giga_walk_%s=%d\n", c, gwalk[c]
       for (c in ghop) printf "architect_giga_hop_%s=%d\n", c, ghop[c]
       for (c in gstance) printf "architect_giga_stance_blocked_%s=%d\n", c, gstance[c]

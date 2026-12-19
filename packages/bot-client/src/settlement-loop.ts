@@ -17,8 +17,8 @@ import {
   synthesizeCastle, synthesizeRecipe, type CastleRecipe, type GeneratedPlan, type Selection, type SiteSurvey
 } from "@festas/city-planner";
 import {
-  baseBlock, LivingBuildRequestSchema, PhysicalProjectSchema, TerrainSnapshotSchema, type ArchitecturalCharter, type PhysicalProject,
-  type SnapshotBounds, type LLMTextRequest, type Position
+  baseBlock, LivingBuildRequestSchema, PhysicalProjectSchema, RedisBridgeError, TerrainSnapshotSchema, type ArchitecturalCharter, type PhysicalProject,
+  type SnapshotBounds, type LLMTextRequest, type Position, type StampBlock, type WorldResult
 } from "@festas/shared";
 import { elevations, visionScore } from "@festas/verifier";
 import { cellOrigin, CELL_SIZE } from "./architect-city.js";
@@ -42,6 +42,8 @@ import {
 import { GigaBuilder, type GigaHost } from "./giga/orchestrator.js";
 import type { AtelierLLM } from "./giga/atelier.js";
 import { botReader, stanceVerdict } from "./giga/read.js";
+import { stampRequest, type StampOutcome } from "./giga/stamp.js";
+import { bridgeSurvey, type WorldSurvey } from "./giga/survey.js";
 import type { Exclusion } from "./giga/zones.js";
 
 /** Cells that carry streets, plazas, parks or a running demolition rather than a building. */
@@ -133,10 +135,11 @@ export class SettlementLoop {
   private lastRelocation = 0;
   private singleUntil = 0;
   private lastPublication = 0;
+  private worldSurvey?: WorldSurvey;
   private placed = -1;
 
   constructor(private readonly db: BotDatabase, private readonly reader: Pick<CityArchitect, "snapshot" | "surveyFoundingSite"> &
-    Partial<Pick<CityArchitect, "applyProjectBatch" | "applySiteDetails" | "say" | "publishAtlas">>, cfg: ArchitectConfig,
+    Partial<Pick<CityArchitect, "applyProjectBatch" | "applySiteDetails" | "applyStamp" | "worldQuery" | "say" | "publishAtlas">>, cfg: ArchitectConfig,
     path: string, private readonly model: string, private readonly planner: Planner,
     private readonly publish?: (payload: string) => Promise<void>) {
     const { minX, maxX, minZ, maxZ } = cfg.zone;
@@ -2338,10 +2341,41 @@ export class SettlementLoop {
       queue: (state, chunks) => this.queueGiga(state, chunks),
       llm: this.gigaLlm(),
       zones: () => this.gigaZones(),
+      stamp: this.frontier && this.bridgeBuild && this.reader.applyStamp ? blocks => this.gigaStamp(blocks) : undefined,
+      survey: this.gigaSurvey(),
       note: summary => this.director.note("build", summary),
       say: text => this.say(bot, text),
       now: () => Date.now()
     };
+  }
+
+  /**
+   * One tile of a gigabuild as a single bulk request. A request the bridge could not take at all (it never reached the
+   * server) comes back as TIMEOUT or INTERNAL; a request too large to pack throws RangeError so the caller halves it.
+   */
+  private async gigaStamp(blocks: StampBlock[]): Promise<StampOutcome> {
+    const request = stampRequest(this.bounds.world, blocks, Date.now());
+    try {
+      const result = await this.reader.applyStamp!(request);
+      if (result.status === "completed") return { applied: result.appliedBlocks, skipped: result.skippedBlocks, refused: result.refusedBlocks ?? 0 };
+      return { applied: result.appliedBlocks, skipped: result.skippedBlocks, refused: 0, failed: result.error.code, detail: result.error.message };
+    } catch (error) {
+      const code = error instanceof RedisBridgeError ? error.code : "INTERNAL";
+      return { applied: 0, skipped: 0, refused: 0, failed: code, detail: error instanceof Error ? error.message.slice(0, 120) : "error" };
+    }
+  }
+
+  /**
+   * The world as the server sees it: region index, coarse region surveys, exact columns and Chunky, all without the bot
+   * standing nearby. Only offered with the frontier, because a site elsewhere on the map is useless without it.
+   */
+  private gigaSurvey(): WorldSurvey | undefined {
+    if (!this.frontier || !this.reader.worldQuery) return undefined;
+    this.worldSurvey ??= bridgeSurvey({
+      world: this.bounds.world,
+      query: (request: unknown): Promise<WorldResult> => this.reader.worldQuery!(request)
+    });
+    return this.worldSurvey;
   }
 
   /**

@@ -54,7 +54,8 @@ public final class FestasAIBridge extends JavaPlugin implements org.bukkit.event
         ClaimProtectionService claimProtection = new ClaimProtectionService(this, config);
         builds = new BuildService(this, config, claimProtection);
         atlas = new AtlasService(this, config);
-        worker = new BridgeWorker(this, config, new SnapshotService(this, config, claimProtection), builds, atlas);
+        worker = new BridgeWorker(this, config, new SnapshotService(this, config, claimProtection), builds, atlas,
+                new WorldService(this, config, claimProtection, builds));
         registerCommand("architect", "Manage guarded architect builds", new BuildAdminCommand(this, builds));
         atlas.start();
         worker.start();

@@ -55,6 +55,7 @@ final class BuildService {
         return thread;
     });
     private final AtomicReference<BuildRun> active = new AtomicReference<>();
+    private final StampService stamps;
     private volatile boolean paused;
     private volatile long pauseRevision;
 
@@ -67,6 +68,8 @@ final class BuildService {
         this.journal = new BuildJournal(plugin.getDataFolder().toPath());
         this.ownership = new OwnershipLedger(plugin.getDataFolder().toPath().resolve("ownership"),
                 OwnershipLedger.DEFAULT_MAX_POSITIONS, plugin.getLogger()::warning);
+        this.stamps = new StampService(plugin, config, claims, ownership, journal, journalIo, allowedMaterials,
+                replaceable, () -> paused, () -> active.get() != null);
         this.paused = true;
         long startupRevision = pauseRevision;
         journalIo.execute(() -> {
@@ -89,6 +92,7 @@ final class BuildService {
         if ("build.apply".equals(operation)) {
             return integer(request, "schemaVersion") == 3 ? finishSite(request) : apply(request);
         }
+        if ("build.stamp".equals(operation)) return stamps.handle(request);
         if ("build.undo".equals(operation)) return undo(request);
         throw new BuildException("INTERNAL", "Unsupported build operation");
     }
@@ -115,7 +119,7 @@ final class BuildService {
                 + " bot_in_survival=" + (world != null && LiveProtection.bot(world, config) != null)
                 + " bridge_perf=mspt_us:" + Math.round(mspt * 1_000) + " tps_100:" + Math.round(Bukkit.getTPS()[0] * 100)
                 + " next_slice:" + sliceSize(config.maxBuildBlocksPerTick(), nanosPerBlock, mspt)
-                + " placed:" + placedBlocks + " peak_slice_us:" + peakSliceNanos / 1_000;
+                + " placed:" + placedBlocks + " peak_slice_us:" + peakSliceNanos / 1_000 + " stamped:" + stamps.placed();
     }
 
     CompletableFuture<Void> setPaused(boolean value) {
@@ -157,6 +161,7 @@ final class BuildService {
     }
 
     void stop() {
+        stamps.stop();
         BuildRun run = active.getAndSet(null);
         if (run != null) run.cancel("Bridge plugin stopped");
         journalIo.shutdownNow();
@@ -285,7 +290,7 @@ final class BuildService {
     }
 
     private void reserve(BuildRun run) throws BuildException {
-        if (!active.compareAndSet(null, run)) throw new BuildException("LIMIT", "Another build job is active");
+        if (stamps.busy() || !active.compareAndSet(null, run)) throw new BuildException("LIMIT", "Another build job is active");
     }
 
     private JsonObject execute(BuildRun run) throws BuildException {
@@ -547,7 +552,7 @@ final class BuildService {
         return result;
     }
 
-    private static Instant deadline(JsonObject request) throws BuildException {
+    static Instant deadline(JsonObject request) throws BuildException {
         Instant deadline;
         try {
             deadline = Instant.parse(string(request, "deadline"));
@@ -558,7 +563,7 @@ final class BuildService {
         return deadline;
     }
 
-    private static String uuid(JsonObject object, String key) throws BuildException {
+    static String uuid(JsonObject object, String key) throws BuildException {
         String value = string(object, key);
         try {
             if (!UUID.fromString(value).toString().equals(value)) {
@@ -577,7 +582,7 @@ final class BuildService {
         return object.get(key).getAsString();
     }
 
-    private static int integer(JsonObject object, String key) throws BuildException {
+    static int integer(JsonObject object, String key) throws BuildException {
         try {
             if (!object.has(key) || !object.get(key).isJsonPrimitive() || !object.getAsJsonPrimitive(key).isNumber()) {
                 throw new NumberFormatException();
@@ -1007,7 +1012,7 @@ final class BuildService {
         String snapshotRevision() { return snapshotRevision; }
         String worldState() { return worldState; }
 
-        private BuildException withProgress(int applied, int skipped, String revision, String outcome) {
+        BuildException withProgress(int applied, int skipped, String revision, String outcome) {
             return new BuildException(code, getMessage(), applied, skipped, revision, outcome);
         }
     }

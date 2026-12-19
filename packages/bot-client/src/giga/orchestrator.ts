@@ -10,25 +10,41 @@ import type { ConstructFootprint } from "@festas/world-brain";
 import type { BotDatabase } from "../database.js";
 import { encodeSite, type GigaRecipe, type LandmarkState } from "../landmark.js";
 import { CELL_SIZE } from "../architect-city.js";
-import { conceive, GOOD_ENOUGH, MAX_ROUNDS, reviseRound, seeRound, type AtelierLLM, type Experience } from "./atelier.js";
+import { conceive, GOOD_ENOUGH, MAX_ROUNDS, MIN_ROUNDS, reviseRound, seeRound, type AtelierLLM, type Experience } from "./atelier.js";
 import { buildPackage, makeTiles, pickTile, setTile, splitRect, tally, tileCenter, tileRect } from "./packages.js";
 import { botReader, scanArea } from "./read.js";
 import { findRoute } from "./route.js";
+import { SEEK_DEFAULTS, SiteSeeker, type SeekConfig, type SeekResult } from "./seek.js";
+import { STAMP_SOFT_MAX, stampTile, tileSettled, type StampOutcome } from "./stamp.js";
+import { RegionCache, type WorldSurvey } from "./survey.js";
 import { emptyLessons, emptyMeta, parseMeta, TILE, type GigaLessons, type GigaMeta } from "./types.js";
 import { around, corridor, rectGap, touching, type Exclusion } from "./zones.js";
+import type { StampBlock } from "@festas/shared";
 
 export interface GigaConfig {
   /** Settlement works that must exist before the first gigabuild is founded. */
   minWorks: number;
   /** Rest between two projects. */
   cooldownMs: number;
-  /** How far from where it stands the architect looks for a site. */
+  /** How far from where it stands the architect looks for a site (the physical tour; the world map reaches `macroReach`). */
   minDistance: number;
   maxDistance: number;
   /** Half-width of the surveyed square around a site; plans never exceed it. */
   scanRadius: number;
+  /** How far from home the world map may place a site. */
+  macroReach: number;
+  /** Overrides for the world-map site search (the number of places it weighs, the size of its slices). */
+  seek?: Partial<SeekConfig>;
 }
-export const GIGA_DEFAULTS: GigaConfig = { minWorks: 6, cooldownMs: 3 * 3_600_000, minDistance: 380, maxDistance: 900, scanRadius: 270 };
+export const GIGA_DEFAULTS: GigaConfig = {
+  minWorks: 6, cooldownMs: 3 * 3_600_000, minDistance: 380, maxDistance: 900, scanRadius: 270, macroReach: SEEK_DEFAULTS.reach
+};
+
+/** Side of a build tile when the bridge stamps whole tiles at once; the walking builder keeps the smaller TILE. */
+export const STAMP_TILE = 64;
+/** A step builds tiles until it has used this much time or built this many. */
+const STAMP_STEP_MS = 30_000;
+const STAMP_STEP_TILES = 3;
 
 export interface GigaHost {
   bot: Bot;
@@ -37,6 +53,10 @@ export interface GigaHost {
   travel(x: number, z: number): Promise<"arrived" | "moved" | "failed">;
   /** Make a prepared package the current physical job. */
   queue(state: LandmarkState, chunks: string[]): void;
+  /** Bulk writer: the bridge applies the blocks in the given order without the bot standing near. Absent when the bridge cannot stamp. */
+  stamp?(blocks: StampBlock[]): Promise<StampOutcome>;
+  /** The server's survey of the whole world (map, columns, chunk pre-generation). Absent when the bridge cannot answer it. */
+  survey?: WorldSurvey;
   llm?: AtelierLLM;
   /** Ground that belongs to something else (the home settlement, works built elsewhere): sites keep clear of it. */
   zones?(): Exclusion[];
@@ -66,8 +86,16 @@ const words = (codes: string[]) => codes.map(c => WORDS[c] ?? c).join(", ");
 
 export class GigaBuilder {
   private readonly loaded = new Map<string, Loaded>();
+  private readonly seeker: SiteSeeker;
+  /** The bridge could not answer a survey or a stamp: the physical way is used until then. */
+  private surveyDownUntil = 0;
+  private stampDownUntil = 0;
+  private stampErrors = 0;
 
-  constructor(private readonly db: BotDatabase, private readonly scope: string, private readonly cfg: GigaConfig = GIGA_DEFAULTS) {}
+  constructor(private readonly db: BotDatabase, private readonly scope: string, private readonly cfg: GigaConfig = GIGA_DEFAULTS) {
+    this.seeker = new SiteSeeker(new RegionCache({ get: key => db.getArchitectMeta(key), set: (key, value) => db.setArchitectMeta(key, value) }, scope + "macro:"),
+      { ...SEEK_DEFAULTS, scanRadius: cfg.scanRadius, planRadius: cfg.scanRadius - 20, reach: cfg.macroReach, minDistance: Math.max(cfg.minDistance, 450), ...cfg.seek });
+  }
 
   lessons(): GigaLessons {
     try {
@@ -319,9 +347,41 @@ export class GigaBuilder {
     return [[Math.round(center[0]), Math.round(center[1])], ...order];
   }
 
+  /**
+   * One step of the site search from the world map (see SiteSeeker). Undefined when the bridge cannot answer survey requests
+   * yet; the physical tour takes over for a while then.
+   */
+  private async seek(host: GigaHost, meta: GigaMeta): Promise<string | undefined> {
+    const now = host.now();
+    const seekHost = { survey: host.survey!, now: () => host.now(), note: (text: string) => host.note(text), exclusions: () => this.exclusions(host, meta.id) };
+    let result: SeekResult;
+    try {
+      result = await this.seeker.step(seekHost, meta, this.experience());
+    } catch (error) {
+      const m = meta.macro;
+      if (m && !(m.phase === "survey" && m.loaded === 0)) throw error;
+      // Nothing was learned yet: the bridge does not know this kind of request (an older plugin) or is restarting.
+      meta.macro = undefined;
+      this.surveyDownUntil = now + 15 * 60_000;
+      console.warn(`Architect gigabuild survey unavailable: ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+      return undefined;
+    }
+    if (result.kind === "none") return this.abandon(host, meta, result.reason);
+    if (result.kind === "chosen") {
+      meta.center = result.center;
+      return this.finishScout(host, meta, result.hf);
+    }
+    this.saveMeta(meta, now);
+    return result.outcome;
+  }
+
   private async scout(host: GigaHost, meta: GigaMeta): Promise<string> {
     const now = host.now();
     const bot = host.bot;
+    if (!meta.scout.waypoints.length && host.survey && (meta.macro || now >= this.surveyDownUntil)) {
+      const outcome = await this.seek(host, meta);
+      if (outcome !== undefined) return outcome;
+    }
     if (!meta.scout.waypoints.length) {
       const pick = this.candidate(host, meta);
       if (!pick || meta.scout.tries >= 6) return this.abandon(host, meta, "Ich finde keinen geeigneten Platz in Reichweite.");
@@ -387,10 +447,16 @@ export class GigaBuilder {
   }
 
   private rejectSite(host: GigaHost, meta: GigaMeta, why: string, code: "unreachable" | "wet" | "steep" | "unseen" | "unsuitable") {
+    console.info(`Architect gigabuild site rejected (${code})`);
+    if (meta.macro) {
+      // The world-map search moves on to the next place of its field and keeps its own record of what it dropped.
+      this.seeker.reject(meta, why, { survey: host.survey!, now: () => host.now(), note: text => host.note(text), exclusions: () => this.exclusions(host, meta.id) });
+      this.saveMeta(meta, host.now());
+      return "giga-site-rejected";
+    }
     meta.scout.rejected.push(meta.center);
     meta.scout.waypoints = []; meta.scout.next = 0; meta.scout.tries++; meta.scout.stuck = 0; meta.hops = 0;
     host.note(`Platz bei x ${meta.center[0]}, z ${meta.center[1]} verworfen: ${why}`);
-    console.info(`Architect gigabuild site rejected (${code})`);
     this.saveMeta(meta, host.now());
     return "giga-site-rejected";
   }
@@ -417,9 +483,9 @@ export class GigaBuilder {
     return { archetypes: lessons.history.map(h => h.archetype), kits: lessons.history.map(h => h.kit), signatures: lessons.history.map(h => `${h.archetype}/${h.kit}`), lessons };
   }
 
-  /** Quota pacing: wait a little for the free key before falling back to the deterministic architect. */
+  /** Quota pacing: wait a little for the free key before falling back to the deterministic architect (which needs no waiting at all). */
   private llmGate(host: GigaHost, meta: GigaMeta, needsModel: boolean): boolean {
-    if (!needsModel || host.llm?.ready() || meta.atelier.waits >= 12) return true;
+    if (!needsModel || !host.llm || host.llm.ready() || meta.atelier.waits >= 12) return true;
     meta.atelier.waits++;
     meta.atelier.waitUntil = host.now() + 150_000;
     this.saveMeta(meta, host.now());
@@ -463,7 +529,9 @@ export class GigaBuilder {
     meta.atelier.bestScore = Math.max(meta.atelier.bestScore, result.review.score);
     meta.atelier.round++;
     meta.name = result.plan.name; meta.kit = result.plan.kit; meta.radius = result.plan.radius;
-    const done = result.settled || meta.atelier.round > MAX_ROUNDS || result.review.score >= GOOD_ENOUGH + 1;
+    // A plan is reconsidered at least MIN_ROUNDS times before it may be approved: the builder spends its time here, not on the site.
+    const reconsidered = meta.atelier.round - 1;
+    const done = meta.atelier.round > MAX_ROUNDS || (reconsidered >= MIN_ROUNDS && (result.settled || result.review.score >= GOOD_ENOUGH + 1));
     if (done) meta.stage = "verify";
     this.saveAll(meta, host.now(), result.adopted ? { plan: result.plan } : {});
     host.note(`Entwurf „${result.plan.name}“, Runde ${meta.atelier.round - 1}: ${result.review.score.toFixed(1)}/10. ${result.note}`);
@@ -543,7 +611,7 @@ export class GigaBuilder {
       host.note(`Stilwechsel: „${result.plan.kit}“ passt nicht zum Gelände (${describeShares(shares)}), gebaut wird in „${fitted.kit}“.`);
     }
     const review = reviewPlan(fitted, loaded.hf);
-    const tiles = { ...makeTiles(result.raster, TILE), order: [] as number[] };
+    const tiles = { ...makeTiles(result.raster, this.stamping(host) ? STAMP_TILE : TILE), order: [] as number[] };
     const stats = tally(tiles);
     meta.tiles = tiles;
     meta.approvedScore = review.score;
@@ -559,7 +627,12 @@ export class GigaBuilder {
 
   // ---- building --------------------------------------------------------------------------------------------------
 
+  /** Whether the bridge writes whole tiles at once: the bot then needs neither to stand at the site nor to place a block itself. */
+  private stamping(host: GigaHost) { return Boolean(host.stamp) && host.now() >= this.stampDownUntil; }
+
   private async build(host: GigaHost, meta: GigaMeta): Promise<string> {
+    // A package already queued for the walking builder is finished that way; everything after it is stamped.
+    if (this.stamping(host) && !(meta.current?.queued && this.hasJob(meta))) return this.buildStamped(host, meta);
     const loaded = this.load(meta.id);
     if (!loaded?.hf || !loaded.plan || !loaded.raster || !meta.tiles) throw new Error("Missing plan");
     const now = host.now();
@@ -616,6 +689,111 @@ export class GigaBuilder {
     this.saveMeta(meta, now);
     console.info(`Architect gigabuild package ${label}: ${outcome.blocks.length} blocks in ${chunks.length} phases (${outcome.skipped} skipped, ${outcome.wet} wet columns)`);
     return "giga-package-queued";
+  }
+
+  /**
+   * Builds by stamping: each step compiles a few tiles against the surveyed terrain and hands them to the bridge, which
+   * applies them in order from the server side. The bot does not walk, look at chunks or place a block, so a tile takes
+   * seconds instead of minutes. A tile that the server refused in more than a trickle of blocks stays "partial".
+   */
+  private async buildStamped(host: GigaHost, meta: GigaMeta): Promise<string> {
+    const loaded = this.load(meta.id);
+    if (!loaded?.hf || !loaded.plan || !loaded.raster || !meta.tiles) throw new Error("Missing plan");
+    const started = host.now();
+    if (meta.current?.retryAt && meta.current.retryAt > started) return "giga-stamp-wait";
+    let stamped = 0;
+    for (let n = 0; n < STAMP_STEP_TILES && host.now() - started < STAMP_STEP_MS; n++) {
+      if (!host.alive()) { this.saveMeta(meta, host.now()); return "paused"; }
+      const index = meta.current?.tile ?? pickTile(meta.tiles!, meta.center, meta.center);
+      if (index === undefined) {
+        this.saveMeta(meta, host.now());
+        return meta.leg ? this.legBuilt(host, meta) : this.complete(host, meta, loaded.plan);
+      }
+      const rect = tileRect(meta.tiles!, index);
+      if (!meta.current) meta.current = { tile: index, startedAt: host.now(), blocks: 0, parts: [rect], queued: false };
+      const tile = stampTile({ plan: loaded.plan, raster: loaded.raster, hf: loaded.hf, rect });
+      if (tile.kind === "empty") { this.finishTile(host, meta, index, "d"); continue; }
+      const outcome = await this.sendTile(host, tile.blocks);
+      meta.stats.blocks += outcome.applied;
+      meta.stats.refused = (meta.stats.refused ?? 0) + outcome.refused;
+      if (outcome.failed) {
+        const verdict = this.stampFailure(host, meta, index, outcome);
+        if (verdict) { this.saveMeta(meta, host.now()); return verdict; }
+        continue;
+      }
+      const settled = tileSettled(outcome, tile.blocks.length);
+      this.finishTile(host, meta, index, settled ? "d" : "p");
+      stamped++;
+      console.info(`Architect gigabuild stamp ${tally(meta.tiles!).done + tally(meta.tiles!).partial}/${meta.stats.tiles}: ${outcome.applied} placed, ${outcome.skipped} unchanged, ${outcome.refused} refused (${tile.wet} wet columns)`);
+    }
+    this.saveMeta(meta, host.now());
+    return stamped ? "giga-stamped" : "giga-stamp-wait";
+  }
+
+  /** The blocks of one tile in slices the bridge accepts; a slice that cannot be packed is halved. Stops at the first failure. */
+  private async sendTile(host: GigaHost, blocks: StampBlock[]): Promise<StampOutcome> {
+    const total: StampOutcome = { applied: 0, skipped: 0, refused: 0 };
+    const queue: StampBlock[][] = [];
+    for (let at = 0; at < blocks.length; at += STAMP_SOFT_MAX) queue.push(blocks.slice(at, at + STAMP_SOFT_MAX));
+    while (queue.length) {
+      const slice = queue.shift()!;
+      let outcome: StampOutcome;
+      try { outcome = await host.stamp!(slice); } catch (error) {
+        if (error instanceof RangeError && slice.length > 2_000) {
+          const half = Math.ceil(slice.length / 2);
+          queue.unshift(slice.slice(0, half), slice.slice(half));
+          continue;
+        }
+        return { ...total, failed: "INTERNAL", detail: error instanceof Error ? error.message.slice(0, 120) : "error" };
+      }
+      total.applied += outcome.applied; total.skipped += outcome.skipped; total.refused += outcome.refused;
+      if (outcome.failed) return { ...total, failed: outcome.failed, detail: outcome.detail };
+    }
+    return total;
+  }
+
+  private finishTile(host: GigaHost, meta: GigaMeta, index: number, mark: "d" | "p") {
+    meta.tiles = setTile(meta.tiles!, index, mark);
+    if (mark === "p") meta.stats.partial++;
+    meta.current = undefined; meta.failures = 0; this.stampErrors = 0;
+    const t = tally(meta.tiles);
+    if ((t.done + t.partial) % 8 === 0) host.say(`„${meta.name}“: ${t.done + t.partial} von ${t.total - t.skipped} Abschnitten stehen.`);
+  }
+
+  /**
+   * What a failed stamp means for the tile. Returns the step outcome when the step must end (the tile waits), or undefined
+   * when the tile was given up and the step goes on with the next one.
+   */
+  private stampFailure(host: GigaHost, meta: GigaMeta, index: number, outcome: StampOutcome): string | undefined {
+    const now = host.now();
+    const code = outcome.failed!;
+    const hold = (ms: number) => { meta.current = { ...meta.current!, retryAt: now + ms }; };
+    console.info(`Architect gigabuild stamp failed (${code})`);
+    if (code === "PAUSED" || code === "TPS" || code === "LIMIT" || code === "PLAYER_PRESENT" || code === "CONFLICT" || code === "JOURNAL") {
+      hold(code === "LIMIT" ? 60_000 : 20_000);
+      return "giga-stamp-wait";
+    }
+    if (code === "UNLOADED" || code === "TIMEOUT") {
+      if (++meta.failures < 4) { hold(10_000); return "giga-stamp-wait"; }
+      host.note(`Abschnitt ${index + 1}: Der Server konnte ihn nicht bearbeiten (${code}); ich lasse ihn vorerst aus.`);
+      this.finishTile(host, meta, index, "p");
+      return undefined;
+    }
+    if (code === "INTERNAL") {
+      // Twice in a row means the bridge does not know the request (an older plugin): build by hand until it is updated.
+      if (++this.stampErrors >= 2) {
+        this.stampDownUntil = now + 15 * 60_000; this.stampErrors = 0;
+        console.warn(`Architect gigabuild stamping unavailable: ${(outcome.detail ?? "").slice(0, 120)}`);
+        host.note("Der Server nimmt keine Stempel an; ich baue vorerst Abschnitt für Abschnitt von Hand weiter.");
+        meta.current = undefined;
+        return "giga-stamp-unsupported";
+      }
+      hold(5_000);
+      return "giga-stamp-wait";
+    }
+    host.note(`Abschnitt ${index + 1} wurde vom Server abgelehnt (${code}); ich lasse ihn aus.`);
+    this.finishTile(host, meta, index, "p");
+    return undefined;
   }
 
   private legBuilt(host: GigaHost, meta: GigaMeta) {
@@ -711,14 +889,16 @@ export class GigaBuilder {
     const p = bot.entity.position;
     const remaining = planarDistance(meta.center, leg.to);
     if (remaining <= 45) return this.finishLeg(host, meta);
-    if (planarDistance([p.x, p.z], meta.center) > 14) {
+    // With the server's survey the corridor is read from afar: the bot neither walks to each stretch nor waits for chunks.
+    const remote = Boolean(host.survey) && now >= this.surveyDownUntil;
+    if (!remote && planarDistance([p.x, p.z], meta.center) > 14) {
       const result = await host.travel(meta.center[0], meta.center[1]);
       if (result === "failed" && ++meta.scout.stuck >= 6) return this.abandon(host, meta, "Der Weg zum Startpunkt ist versperrt.");
       this.saveMeta(meta, now);
       return "giga-leg-travel";
     }
-    // Scan the corridor ahead, then route to the farthest point the loaded chunks allow.
-    const reach = Math.min(105, remaining);
+    // Scan the corridor ahead, then route to the farthest point the surveyed ground allows.
+    const reach = Math.min(remote ? 150 : 105, remaining);
     const bearing = Math.atan2(leg.to[1] - meta.center[1], leg.to[0] - meta.center[0]);
     const margin = 46;
     const ends: V2[] = [];
@@ -729,8 +909,16 @@ export class GigaBuilder {
     const minX = Math.floor(Math.min(meta.center[0], ...ends.map(e => e[0])) - margin), maxX = Math.ceil(Math.max(meta.center[0], ...ends.map(e => e[0])) + margin);
     const minZ = Math.floor(Math.min(meta.center[1], ...ends.map(e => e[1])) - margin), maxZ = Math.ceil(Math.max(meta.center[1], ...ends.map(e => e[1])) + margin);
     const hf = new Heightfield(minX, minZ, maxX - minX + 1, maxZ - minZ + 1);
-    const scanned = await scanArea(botReader(bot), hf, { minX, minZ, maxX, maxZ }, { hint: Math.round(p.y), alive: () => host.alive() });
-    if (scanned.aborted) return "paused";
+    if (remote) {
+      try { await host.survey!.columns(hf, { minX, minZ, maxX, maxZ }, 1); } catch (error) {
+        this.surveyDownUntil = now + 15 * 60_000;
+        console.warn(`Architect gigabuild survey unavailable: ${error instanceof Error ? error.message.slice(0, 120) : "error"}`);
+        return "giga-leg-survey-failed";
+      }
+    } else {
+      const scanned = await scanArea(botReader(bot), hf, { minX, minZ, maxX, maxZ }, { hint: Math.round(p.y), alive: () => host.alive() });
+      if (scanned.aborted) return "paused";
+    }
     hf.fillUnknown();
     meta.y = Math.round(hf.groundAt(meta.center[0], meta.center[1]));
     let route: V2[] | undefined, end: V2 | undefined;
@@ -742,7 +930,7 @@ export class GigaBuilder {
     const path = route.map(([x, z]) => [Math.round(x), Math.round(z)] as V2);
     const plan = legPlan(meta, path, leg.kit);
     const fitted = fitPlan(plan, hf);
-    meta.tiles = { ...makeTiles(fitted.raster, TILE), order: [] };
+    meta.tiles = { ...makeTiles(fitted.raster, this.stamping(host) ? STAMP_TILE : TILE), order: [] };
     meta.stats.tiles = tally(meta.tiles).total - tally(meta.tiles).skipped;
     meta.stage = "build";
     leg.end = end;
