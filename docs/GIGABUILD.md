@@ -188,6 +188,17 @@ Damit dreht eine Straße nie um, und keine Etappe endet auf einem Steg im offene
 der Fernweg mit `leg-route` aufgegeben. Beim Laufen ohne Weltkarte bleibt es bei den fünf Richtungen. Ob eine Etappe gerade
 oder mit Umweg geplant wurde, zeigt der Zähler `architect_giga_leg_route_{direct,around}`.
 
+**Ein beschäftigter Server beendet den Weg nicht mehr.** Lehnt der Server die Vermessung einer Etappe vorübergehend ab
+(`LIMIT`, etwa weil die TPS niedrig sind, `TIMEOUT`, `UNLOADED`, `PAUSED`), hält der Bot die Etappe 60 Sekunden an und fragt
+dann erneut (`giga-leg-wait`; Zähler `architect_giga_leg_busy_<code>`). Früher wechselte er bei jedem Fehler 15 Minuten lang zum
+Laufen und wollte zum Start der Etappe gehen; der liegt weit außerhalb der Chunks, die der Bot geladen hat, jeder Sprung schlug
+fehl, und nach sechs Fehlschlägen (`leg-start`) war der ganze Fernweg für immer beendet. Nur `INTERNAL` (eine Bridge, die die
+Anfrage nicht kennt) schickt eine Etappe weiterhin zum Laufen.
+
+**Zweiter Versuch.** Eine Etappe, die aufgab, bevor sie je geplant wurde (`leg.end` fehlt), wird **einmal** wieder geöffnet
+(`GigaBuilder.resume`, `leg.retried`), sobald der Bot nichts anderes zu tun hat und die Bridge stempeln kann. Sie hat nichts
+gebaut, also ist nichts rückgängig zu machen. Eine geplante Etappe und eine, die ihren zweiten Versuch hatte, bleiben, wie sie sind.
+
 ### 5. Lernen (`GigaLessons`)
 
 Nach jedem Projekt schreibt der Bot eine Lektion: Archetyp/Baukasten, Note, Zahl der Runden, offene Mängel, unvollständige
@@ -248,12 +259,13 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | --- | --- |
 | `architect_goal=gigabuild` | der Weltdirektor hat das Großprojekt als Ziel gewählt |
 | `architect_giga_next_min=N` | Minuten, bis nach dem letzten Projekt (fertig oder aufgegeben) ein neues gegründet werden darf |
-| `architect_giga_projects=N`, `architect_giga=<status> stage:… [leg] archetype:… kit:… radius:… round:… best:… tiles_done:… partial:… todo:… blocks:… refused:… [mended:1] [plan_min:… build_min:…] [leg:N togo:N failures:N \| failures:N] [macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N]` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner): die drei neuesten großen Projekte zuerst, danach die drei neuesten Fernweg-Etappen (`leg`). `refused` zählt die von der Bridge verweigerten Blöcke, `mended:1` zeigt, dass die Nachbesserung gelaufen ist. `plan_min` ist die Zeit von der Gründung bis zum freigegebenen Plan, `build_min` die Zeit vom Plan bis zur letzten Kachel (Minuten; nur Projekte, die danach vollendet wurden). Bei einer Etappe nennt `leg:` ihre Nummer in der Kette, `togo:` die Blöcke bis nach Hause und `failures:` die fehlgeschlagenen Schritte in Folge; eine aufgegebene Etappe mit `failures:0` fand keinen gangbaren Weg, mit `failures:8` brach sie an Fehlern ab. Der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
+| `architect_giga_projects=N`, `architect_giga=<status> stage:… [leg] archetype:… kit:… radius:… round:… best:… tiles_done:… partial:… todo:… blocks:… refused:… [mended:1] [plan_min:… build_min:…] [leg:N togo:N failures:N stuck:N [retried:1] \| failures:N] [macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N]` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner): die drei neuesten großen Projekte zuerst, danach die drei neuesten Fernweg-Etappen (`leg`). `refused` zählt die von der Bridge verweigerten Blöcke, `mended:1` zeigt, dass die Nachbesserung gelaufen ist. `plan_min` ist die Zeit von der Gründung bis zum freigegebenen Plan, `build_min` die Zeit vom Plan bis zur letzten Kachel (Minuten; nur Projekte, die danach vollendet wurden). Bei einer Etappe nennt `leg:` ihre Nummer in der Kette, `togo:` die Blöcke bis nach Hause und `failures:` die fehlgeschlagenen Schritte in Folge und `stuck:` die gescheiterten Wege zum Start. Eine aufgegebene Etappe mit `stuck:6` sollte zum Start laufen (`leg-start`), mit `failures:8` brach sie an Fehlern ab, und mit beidem `0` fand sie keinen gangbaren Weg (`leg-route`); `retried:1` zeigt den zweiten Versuch. Der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
 | `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-stamped`, `giga-mended`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
 | `architect_giga_stamp_failed_<code>` | Anfragen `build.stamp`, die der Server mit diesem Fehlercode beantwortet hat (`TPS`, `LIMIT`, `PAUSED`, `PLAYER_PRESENT`, `UNLOADED`, `TIMEOUT` …) |
 | `architect_giga_stamp_denied_<wort>` | warum der Server eine Kachel mit `DENIED` abgewiesen hat: `allowlist` (ein Block fehlt in der Zulassungsliste, der häufigste Fall), `invalid-state`, `unplaceable`, `interactive`, `duplicate`, `schema`, `data`, `no-actor`, `other` |
 | `architect_giga_abandon_<grund>` | warum ein Projekt oder eine Etappe aufgegeben wurde: `clash` (Platz überschneidet Bestehendes), `errors` (acht Fehlschläge), `search` (die Kartensuche fand nichts), `tour` (Rundgang ohne Treffer), `leg-start` (Startpunkt des Fernwegs nicht erreichbar), `leg-route` (kein gangbarer Weg durch das Gelände, auch nicht mit Umweg) |
 | `architect_giga_leg_route_{direct,around}` | wie eine Fernweg-Etappe geplant wurde: `direct` in den fünf geraden Richtungen, `around` mit Umweg (seitlich oder kürzer, trockener Endpunkt, mindestens 10 Blöcke näher an der Heimat) |
+| `architect_giga_leg_busy_{LIMIT,TIMEOUT,UNLOADED,PAUSED}` | wie oft der Server die Vermessung einer Etappe vorübergehend ablehnte und die Etappe 60 Sekunden wartete |
 | `architect_giga_unavailable_{survey,stamping}_<code>` | `world.*`-Abfragen bzw. Stempel, die der Server gar nicht annahm (älteres Plugin, Neustart, Limit); der Bot weicht dann 15 Minuten auf Laufen und Einzelblöcke aus |
 | `architect_giga_step_failed_<stufe>` | Fehlschläge je Abschnitt (`scout`, `concept`, `revise`, `verify`, `fit`, `build`); nach acht Fehlschlägen wird das Projekt aufgegeben |
 | `architect_giga_rejected_{wet,steep,unseen,unreachable,unsuitable}` | warum Plätze verworfen wurden; `architect_giga_site_quick`/`_score` zeigen die zuletzt gemessenen Prozentwerte (`_early` = Zwischenurteil mit Steilheit, Wasser und bekanntem Anteil) |
@@ -310,12 +322,16 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   Eingriff gegründet, gesucht, geplant und gebaut: 20 Kacheln, `partial:0 todo:0`, 112 048 Blöcke, `refused:0`. Die
   Stempel mit Paper-Namen laufen also auch auf einem frisch geplanten Projekt ohne Abweisung. Seine Fernweg-Kette endete wieder
   in einer aufgegebenen Etappe; der Grund ging mit dem Neustart des Containers verloren (die Zähler gelten je Container), deshalb
-  zeigt der Status nun Nummer, Restweg und Fehlschläge jeder Etappe (`leg:N togo:N failures:N`) aus den gespeicherten Zeilen.
+  zeigt der Status nun Nummer, Restweg und Fehlschläge jeder Etappe (`leg:N togo:N failures:N stuck:N`) aus den gespeicherten
+  Zeilen. Beide bisher aufgegebenen Ketten haben dasselbe Zeilenbild (nie geplant, Radius noch 150). Wahrscheinlichste Ursache
+  nach dem Code: eine vorübergehende Ablehnung der Vermessung schickte die Etappe zum Laufen (siehe „Ein beschäftigter Server
+  beendet den Weg nicht mehr“); bewiesen ist das nicht, deshalb deckt die Änderung auch den Umweg und den zweiten Versuch ab.
 * **Freikontingent:** Ein Tageslimit-429 vom frühen Morgen sperrte den Schlüssel 24 Stunden lang, obwohl das Kontingent um
   08:00 UTC (Mitternacht Pacific) neu beginnt. Seit der Korrektur sperrt ein Tageslimit nur bis zur nächsten Erneuerung.
   Live bestätigt: unmittelbar nach dem Einspielen `paused:0`, und die Aufrufe stiegen sofort wieder.
 * **Noch nicht live gesehen:** ein vollständig durchgelaufener Fernweg bis zur Heimat, ein Umweg einer Etappe
-  (`architect_giga_leg_route_around`), ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap (die Karte ist von
+  (`architect_giga_leg_route_around`), das Warten bei beschäftigtem Server (`architect_giga_leg_busy_*`), der zweite Versuch
+  einer aufgegebenen Etappe (`retried:1`), ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap (die Karte ist von
   der Build-Umgebung aus nicht erreichbar; belegt ist nur die Veröffentlichung über `architect_step_atlas-published`). Die Zeit
   für Planung und Bau (`plan_min`, `build_min`) liegt erst für Projekte vor, die nach dieser Änderung gegründet werden.
 
@@ -332,8 +348,10 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   Gebirge, Wüste, Grünland, Heimatsiedlung), Verwerfen und Nachrücken, Chunky-Pfad, Regionsspeicher samt Gültigkeit,
   ein ganzes Projekt auf dem Stamp-Pfad samt Fernwegen, Verhalten bei `TPS`, `DENIED` und `INTERNAL`, Grund einer
   Abweisung in Log und Chronik, Nachbesserung (einmal, leise, mit Fernweg am Projekt, ohne Wiederholung), der Umweg einer
-  Fernweg-Etappe um einen zu breiten See (trockener Endpunkt, Weg bleibt am Ufer), das Aufgeben ohne Ausweg und die Auswahl
-  der Ausweichpunkte (seitlich oder kürzer, nie die geraden wiederholt, immer näher an der Heimat).
+  Fernweg-Etappe um einen zu breiten See (trockener Endpunkt, Weg bleibt am Ufer), das Aufgeben ohne Ausweg, die Auswahl
+  der Ausweichpunkte (seitlich oder kürzer, nie die geraden wiederholt, immer näher an der Heimat), das Warten bei
+  vorübergehender Ablehnung der Vermessung (kein Laufen, keine Anfrage während der Pause), das unveränderte Laufen bei
+  `INTERNAL` und der einmalige zweite Versuch einer nie geplanten Etappe.
 * `packages/bot-client/src/giga-stamp.test.ts`, `giga-survey.test.ts`: Stamp-Anfragen (Kompilierung gegen die
   Höhenkarte, Teilung, Ordnung, Blocknamen des Servers samt Prüfung jeder Palette echter Pläne gegen die statischen Regeln
   der Bridge, Grundwort einer Abweisung) und der Anschluss an `world.*` (Fensterung innerhalb der Grenzen, Höhenkarte,

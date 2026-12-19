@@ -214,7 +214,7 @@ if (has("giga_projects")) {
     const times = m.leg ? "" : `${plan === undefined ? "" : ` plan_min:${plan}`}${build === undefined ? "" : ` build_min:${build}`}`;
     const togo = Math.round(Math.hypot(Number(m.leg?.to?.[0]) - Number(m.center?.[0]), Number(m.leg?.to?.[1]) - Number(m.center?.[1]))) || 0;
     const failed = Number(m.failures) || 0;
-    const road = m.leg ? ` leg:${Number(m.leg.ordinal) || 0} togo:${togo} failures:${failed}` : failed ? ` failures:${failed}` : "";
+    const road = m.leg ? ` leg:${Number(m.leg.ordinal) || 0} togo:${togo} failures:${failed} stuck:${Number(m.scout?.stuck) || 0}${m.leg.retried ? " retried:1" : ""}` : failed ? ` failures:${failed}` : "";
     console.log(`architect_giga=${status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} kit:${kit} radius:${Math.round(Number(m.radius)) || 0} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0} refused:${Number(m.stats?.refused) || 0}${m.mended ? " mended:1" : ""}${times}${road}${macro}`);
   }
 }
@@ -290,6 +290,7 @@ JS
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandon reason \((clash|errors|search|tour|leg-start|leg-route)\)$/ { gabwhy[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild leg route \((direct|around)\)$/ { glegroute[substr($NF, 2, length($NF) - 2)]++ }
+    /Architect gigabuild leg survey busy \((LIMIT|TIMEOUT|UNLOADED|PAUSED)\)$/ { glegbusy[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild stamp denied \((allowlist|schema|invalid-state|unplaceable|interactive|duplicate|no-actor|data|other)\)$/ { gdenied[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild stamp failed \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)$/ { gstampfail[substr($NF, 2, length($NF) - 2)]++ }
     match($0, /Architect gigabuild (survey|stamping) unavailable \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)/) {
@@ -337,6 +338,7 @@ JS
       for (c in gab) printf "architect_giga_abandoned_%s=%d\n", c, gab[c]
       for (c in gabwhy) printf "architect_giga_abandon_%s=%d\n", c, gabwhy[c]
       for (c in glegroute) printf "architect_giga_leg_route_%s=%d\n", c, glegroute[c]
+      for (c in glegbusy) printf "architect_giga_leg_busy_%s=%d\n", c, glegbusy[c]
       for (c in gstampfail) printf "architect_giga_stamp_failed_%s=%d\n", c, gstampfail[c]
       for (c in gdenied) printf "architect_giga_stamp_denied_%s=%d\n", c, gdenied[c]
       for (c in gdown) printf "architect_giga_unavailable_%s=%d\n", c, gdown[c]
