@@ -5,7 +5,7 @@ import { AtlasDocumentSchema, type StampBlock } from "@festas/shared";
 import { buildAtlas } from "@festas/world-brain";
 import { BotDatabase } from "./database.js";
 import { makeTiles } from "./giga/packages.js";
-import { GIGA_DEFAULTS, GigaBuilder, packPlan, STAMP_TILE, type GigaHost } from "./giga/orchestrator.js";
+import { GIGA_DEFAULTS, GigaBuilder, LEG_PROGRESS, legEnds, legFallbackEnds, packPlan, STAMP_TILE, unpackPlan, type GigaHost } from "./giga/orchestrator.js";
 import { borderExclusions, SEEK_DEFAULTS, SiteSeeker, type SeekHost, type SeekResult } from "./giga/seek.js";
 import { packRegion, RegionCache, unpackRegion, type ColumnStep, type WorldIndex, type WorldSurvey } from "./giga/survey.js";
 import { emptyMeta, parseMeta } from "./giga/types.js";
@@ -36,8 +36,9 @@ function column(x: number, z: number): Column {
 interface World { survey: WorldSurvey & { calls: { index: number; macro: number; columns: number; pregen: number } }; reach(radius: number): void }
 
 /** Answers survey requests from `column`; only the ground within `generated` blocks of the origin exists until a pregeneration extends it. */
-function syntheticWorld(generated: number, options: { chunky?: boolean; border?: number } = {}): World {
+function syntheticWorld(generated: number, options: { chunky?: boolean; border?: number; ground?: (x: number, z: number) => Column } = {}): World {
   let radius = generated, version = 1;
+  const at = options.ground ?? column;
   const calls = { index: 0, macro: 0, columns: 0, pregen: 0 };
   const exists = (x: number, z: number) => Math.hypot(x, z) <= radius;
   const survey: World["survey"] = {
@@ -63,16 +64,16 @@ function syntheticWorld(generated: number, options: { chunky?: boolean; border?:
         if (!exists(x0 + 16, z0 + 16)) continue;
         let wet = 0, trees = 0, lo = Infinity, hi = -Infinity, deepest = 0, built = 0;
         for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
-          const x = x0 + a * 8 + 4, z = z0 + b * 8 + 4, c = column(x, z);
+          const x = x0 + a * 8 + 4, z = z0 + b * 8 + 4, c = at(x, z);
           if (c.water !== undefined) { wet++; deepest = Math.max(deepest, c.water - c.ground + 1); }
           if (c.canopy > 0) trees++;
           if (x >= HOME.minX && x <= HOME.maxX && z >= HOME.minZ && z <= HOME.maxZ) built++;
           lo = Math.min(lo, c.ground); hi = Math.max(hi, c.ground);
         }
-        const biome = column(x0 + 16, z0 + 16).biome;
+        const biome = at(x0 + 16, z0 + 16).biome;
         let id = palette.indexOf(biome);
         if (id < 0) id = palette.push(biome) - 1;
-        out.gen[k] = 1; out.ground[k] = column(x0 + 16, z0 + 16).ground; out.wet[k] = Math.round(wet / 16 * 100); out.depth[k] = Math.min(255, deepest);
+        out.gen[k] = 1; out.ground[k] = at(x0 + 16, z0 + 16).ground; out.wet[k] = Math.round(wet / 16 * 100); out.depth[k] = Math.min(255, deepest);
         out.rough[k] = hi - lo; out.tree[k] = Math.round(trees / 16 * 100); out.built[k] = Math.round(built / 16 * 100); out.biome[k] = id;
       }
       return { rx, rz, stamp: version, palette, ...out };
@@ -83,7 +84,7 @@ function syntheticWorld(generated: number, options: { chunky?: boolean; border?:
       for (let z = Math.max(area.minZ, hf.minZ); z <= Math.min(area.maxZ, hf.maxZ); z += step) {
         for (let x = Math.max(area.minX, hf.minX); x <= Math.min(area.maxX, hf.maxX); x += step) {
           if (!exists(x, z)) { missing++; continue; }
-          const c = column(x, z);
+          const c = at(x, z);
           for (let dz = 0; dz < step; dz++) for (let dx = 0; dx < step; dx++) hf.set(x + dx, z + dz, c.ground, c.water, c.biome, c.canopy);
           measured++;
         }
@@ -508,6 +509,84 @@ test("a finished project whose style does not fit its ground is not extended", a
   assert.equal(giga.want({ works: 12, now: 1_700_000_000_000, stamping: true }).active, false, "sandstone on green land is left as it is");
   assert.equal(db.getGiga(id)!.status, "complete");
   assert.equal(parseMeta(db.getGiga(id)!.meta).mended, undefined);
+});
+
+// ---- the road home around what it cannot cross ---------------------------------------------------------------------
+
+/** A road stretch from `from` toward `to` that waits to be planned. */
+function legProject(db: BotDatabase, scope: string, from: [number, number], to: [number, number]) {
+  const meta = emptyMeta(`leg-${scope}`, to, 9);
+  Object.assign(meta, { name: "Fernweg 1 von Probe", archetype: "fernweg", center: from, kit: "timber_town" });
+  meta.leg = { to, parent: "none", ordinal: 1, kit: "timber_town" };
+  db.putGiga({ id: meta.id, scope, status: "scouting", name: meta.name, meta: JSON.stringify(meta), plan: "", terrain: "", raster: "", createdAt: 1, updatedAt: 1 });
+  return meta.id;
+}
+
+test("a road that meets water too wide to bridge goes around it and ends closer to home", async t => {
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: unknown) => { lines.push(String(line)); });
+  // A lake of 195 blocks radius touches the start and lies right across the way east.
+  const lake = (x: number, z: number): Column => Math.hypot(x - 200, z) < 195
+    ? { ground: 57, water: SEA_LEVEL - 1, biome: "minecraft:river", canopy: 0 }
+    : { ground: 70, biome: "minecraft:plains", canopy: 0 };
+  const db = new BotDatabase(":memory:");
+  const id = legProject(db, "lake", [0, 0], [3_000, 0]);
+  const world = syntheticWorld(10_000, { ground: lake });
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const giga = new GigaBuilder(db, "lake", GIGA_DEFAULTS);
+  assert.equal(await giga.step(stampingHost(world, clock, log), 12), "giga-leg-planned");
+  assert.equal(world.survey.calls.columns, 2, "the corridor ahead, then the ground to the sides");
+  assert.ok(lines.includes("Architect gigabuild leg route (around)"), lines.join(" | "));
+  const meta = parseMeta(db.getGiga(id)!.meta);
+  const end = meta.leg!.end!;
+  assert.equal(lake(end[0], end[1]).water, undefined, `the stretch ends on dry land: ${end}`);
+  assert.ok(Math.hypot(3_000 - end[0], end[1]) <= 3_000 - LEG_PROGRESS, "and closer to home");
+  const lane = unpackPlan(db.getGiga(id)!.plan).elements.find(e => e.type === "road") as unknown as { path: [number, number][] };
+  assert.ok(lane.path.length >= 2);
+  for (let i = 1; i < lane.path.length; i++) {
+    const [ax, az] = lane.path[i - 1]!, [bx, bz] = lane.path[i]!;
+    const steps = Math.ceil(Math.hypot(bx - ax, bz - az) / 2);
+    for (let s = 0; s <= steps; s++) {
+      const x = ax + (bx - ax) * s / steps, z = az + (bz - az) * s / steps;
+      assert.ok(Math.hypot(x - 200, z) >= 190, `the lane keeps to the shore at ${Math.round(x)},${Math.round(z)}`);
+    }
+  }
+});
+
+test("a road with no way out is given up for a stated reason, after the sides were tried", async t => {
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: unknown) => { lines.push(String(line)); });
+  // The start lies in a pit whose walls are far too steep to walk or to lay a road up.
+  const pit = (x: number, z: number): Column => ({ ground: Math.hypot(x, z) < 25 ? 70 : 140, biome: "minecraft:plains", canopy: 0 });
+  const db = new BotDatabase(":memory:");
+  const id = legProject(db, "pit", [0, 0], [3_000, 0]);
+  const world = syntheticWorld(10_000, { ground: pit });
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const giga = new GigaBuilder(db, "pit", GIGA_DEFAULTS);
+  assert.equal(await giga.step(stampingHost(world, clock, log), 12), "giga-abandoned");
+  assert.equal(world.survey.calls.columns, 2);
+  assert.ok(lines.includes("Architect gigabuild abandon reason (leg-route)"), lines.join(" | "));
+  assert.equal(db.getGiga(id)!.status, "abandoned");
+  assert.ok(log.notes.some(n => n.includes("Kein gangbarer Weg")));
+});
+
+test("the fall-back ends of a road stretch lie to the sides or nearer, never repeat the direct ones and always bring it closer to home", () => {
+  const from: [number, number] = [0, 0], to: [number, number] = [3_000, 0];
+  const direct = legEnds(from, to, [0, 0.35, -0.35, 0.7, -0.7], [150]);
+  assert.equal(direct.length, 5);
+  assert.deepEqual(direct[0], [150, 0]);
+  const ends = legFallbackEnds(from, to, 150);
+  const left = ends.map(e => Math.hypot(e[0] - to[0], e[1] - to[1]));
+  assert.ok(ends.length >= 10, `${ends.length} ends`);
+  assert.ok(left.every(l => l <= 3_000 - LEG_PROGRESS), "every end is closer to home by the set margin");
+  assert.deepEqual([...left].sort((a, b) => a - b), left, "the end nearest to home comes first");
+  assert.ok(!ends.some(e => direct.some(d => d[0] === e[0] && d[1] === e[1])), "what was tried at full reach is not tried again");
+  assert.ok(ends.some(e => Math.abs(Math.atan2(e[1], e[0])) > 1.2), "some end lies well off the line");
+  assert.ok(ends.some(e => Math.hypot(e[0], e[1]) < 100), "and some lie nearer than the full reach");
+  // Near the goal the sideways steps no longer help and are dropped.
+  for (const e of legFallbackEnds([0, 0], [80, 0], 80)) assert.ok(Math.hypot(e[0] - 80, e[1]) <= 80 - LEG_PROGRESS, `${e}`);
 });
 
 test("the live map shows the candidates of the search, then the chosen site, in a form the atlas accepts", () => {

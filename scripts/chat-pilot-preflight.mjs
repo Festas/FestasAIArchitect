@@ -125,7 +125,7 @@ function validateRemoteStatus(home) {
     INSERT INTO world_renewals VALUES ('FIXTURE-PRIVATE');
     CREATE TABLE giga_projects (id TEXT, status TEXT, meta TEXT, updated_at INTEGER);
     INSERT INTO giga_projects VALUES ('g1', 'scouting', '{"stage":"scout","archetype":"terraced_hill_town","kit":"timber_town","radius":160,"atelier":{"round":2,"bestScore":7.5},"tiles":{"state":"dp.."},"stats":{"blocks":1234,"refused":7},"macro":{"phase":"rank","round":2,"field":[1,2],"loaded":3,"wanted":12,"pregens":1,"restarts":0}}', 1);
-    INSERT INTO giga_projects VALUES ('g2', 'complete', '{"stage":"done","archetype":"fernweg","kit":"nordic","radius":90,"leg":{"to":[1,2],"parent":"g1","ordinal":1,"kit":"nordic"},"atelier":{"round":0,"bestScore":0},"tiles":{"state":"dddd"},"stats":{"blocks":2793}}', 2);
+    INSERT INTO giga_projects VALUES ('g2', 'complete', '{"stage":"done","archetype":"fernweg","kit":"nordic","radius":89.6,"leg":{"to":[1,2],"parent":"g1","ordinal":1,"kit":"nordic"},"atelier":{"round":0,"bestScore":0},"tiles":{"state":"dddd"},"stats":{"blocks":2793}}', 2);
     INSERT INTO giga_projects VALUES ('g3', 'complete', '{"stage":"done","archetype":"harbor_town","kit":"harbor_brick","radius":140,"mended":1700000000000,"atelier":{"round":4,"bestScore":8.4},"tiles":{"state":"ddpd"},"stats":{"blocks":50000,"refused":12}}', 3);
     INSERT INTO giga_projects VALUES ('g4', 'complete', 'null', 0), ('g5', 'complete', 'not JSON FIXTURE-PRIVATE', 0);
     INSERT INTO architect_meta VALUES ('town:a:details','{"details":[{"title":"FIXTURE-STORY"}]}'),
@@ -172,6 +172,9 @@ bot-1 | Architect gigabuild stamp failed (DENIED)
 bot-1 | Architect gigabuild stamp denied (allowlist)
 bot-1 | Architect gigabuild stamp denied (minecraft:chain[axis=y] FIXTURE-PAYLOAD)
 bot-1 | Architect gigabuild abandon reason (leg-route)
+bot-1 | Architect gigabuild leg route (direct)
+bot-1 | Architect gigabuild leg route (around)
+bot-1 | Architect gigabuild leg route (direct)
 bot-1 | Architect gigabuild step failed (plan): FIXTURE-PAYLOAD
 bot-1 | Architect bridge confirmed 20
 bot-1 | failed with private payload FIXTURE-PAYLOAD
@@ -228,6 +231,8 @@ esac
   assert.match(stdout, /^architect_giga_stamp_denied_allowlist=1$/m);
   assert.doesNotMatch(stdout, /architect_giga_stamp_denied_[a-z-]*chain/, "only the fixed words count, never a state");
   assert.match(stdout, /^architect_giga_abandon_leg-route=1$/m);
+  assert.match(stdout, /^architect_giga_leg_route_direct=2$/m);
+  assert.match(stdout, /^architect_giga_leg_route_around=1$/m);
   assert.match(stdout, /^architect_giga_step_failed_plan=1$/m);
   assert.match(stdout, /^llm_paid=requests:1 reserved_tokens:20000 prior_requests:3 prior_tokens:30100$/m);
   assert.doesNotMatch(stdout, /FIXTURE-|fixture[.]invalid|microsoft[.]com|918281/);
