@@ -237,7 +237,8 @@ JS
     /Architect bridge relocated$/ { relocated++ }
     match($0, /Architect bridge readback (stale|mismatch|distance (near|far)|error \([A-Za-z_]+\))$/) { readback[substr($0, RSTART + 26, RLENGTH - 26)]++ }
     match($0, /Architect build denied [a-z-]+$/) { denied[substr($0, RSTART + 23, RLENGTH - 23)]++ }
-    /Architect bridge relocation denied$/ { relocation_denied++ }
+    /Architect bridge relocation denied( \([A-Za-z_]+\))?$/ { relocation_denied++ }
+    match($0, /Architect bridge relocation denied \([A-Za-z_]+\)$/) { reloc_why[substr($0, RSTART + 36, RLENGTH - 37)]++ }
     /Architect untouched quarry released$/ { quarry_released++ }
     /Architect build (deferred|rejected|partial) \([A-Z_]+\)$/ { acode[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
     match($0, /Architect schema issue [A-Za-z0-9_.]+ [a-z_]+$/) { aschema[substr($0, RSTART + 23, RLENGTH - 23)]++ }
@@ -305,6 +306,7 @@ JS
       for (c in readback) { k = c; gsub(/[^A-Za-z_]+/, "_", k); sub(/_$/, "", k); printf "architect_bridge_readback_%s=%d\n", k, readback[c] }
       for (c in denied) printf "architect_bridge_denied_%s=%d\n", c, denied[c]
       if (relocation_denied) printf "architect_bridge_relocation_denied=%d\n", relocation_denied
+      for (c in reloc_why) printf "architect_bridge_relocation_denied_%s=%d\n", c, reloc_why[c]
       for (c in grej) printf "architect_giga_rejected_%s=%d\n", c, grej[c]
       for (c in gab) printf "architect_giga_abandoned_%s=%d\n", c, gab[c]
       for (c in gpkg) printf "architect_giga_package_%s=%d\n", c, gpkg[c]

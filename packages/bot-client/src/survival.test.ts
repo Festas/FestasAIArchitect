@@ -1484,3 +1484,34 @@ test("a gigabuild package goes through the physical pipeline, resumes after ever
   assert.equal(JSON.stringify(db.listArchitectCells()),townCells,"the town's cell table is untouched");
   assert.throws(() => db.world.mask(key,id),/Missing construct mask/,"no parcel record for a gigabuild");
 });
+
+test("a gigabuild scout offers alternative stances when the server refuses one, instead of walking blind", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const {key,bot,reader,restart} = establishedTown(db,900,undefined,{giga:true,minY:0,maxY:200});
+  const snapshot = reader.snapshot.bind(reader);
+  const asked:string[] = [];
+  reader.snapshot = (async (op,min,max,schema,action) => {
+    if (op !== "relocate") return snapshot(op,min,max,schema,action);
+    asked.push(`${min[0]},${min[2]}`);
+    if (asked.length <= 2) throw new SnapshotUnavailable("BOUNDS");
+    bot.entity.position = bot.entity.position.offset(min[0] + 0.5 - bot.entity.position.x,min[1] - bot.entity.position.y,min[2] + 0.5 - bot.entity.position.z);
+    return schema.parse({schemaVersion:1,snapshotId:crypto.randomUUID(),claimRevision:"a",bounds:{world:"world",min,max},
+      capturedAt:new Date().toISOString(),
+      columns:[{x:min[0],z:min[2],biome:"minecraft:plains",surfaceY:min[1],waterY:null,slope:0,claim:"allowed"}]});
+  }) as typeof reader.snapshot;
+  const giga = new GigaBuilder(db,key);
+  const host:GigaHost = { bot,alive:() => true,now:() => Date.now(),travel:async () => "arrived",
+    queue:() => { throw new Error("seed host must not queue"); },note:() => undefined,say:() => undefined };
+  assert.equal(await giga.step(host,12),"giga-founded");
+  const row = db.getGiga(giga.active()!.id)!;
+  const meta = parseMeta(row.meta);
+  Object.assign(meta,{stage:"scout",center:[400,0],y:64});
+  Object.assign(meta.scout,{waypoints:[[400,0]],next:0,stuck:0});
+  db.putGiga({...row,meta:JSON.stringify(meta),terrain:new Heightfield(130,-270,541,541).serialize()});
+  assert.equal(await restart().step(bot,() => true),"giga-scout-travel");
+  assert.equal(asked.length,3,`two refusals and one accepted stance: ${asked.join(" ")}`);
+  assert.ok(bot.entity.position.x > 100,`the bot hopped to x ${bot.entity.position.x}`);
+  assert.equal(parseMeta(db.getGiga(row.id)!.meta).scout.stuck,0,"a relocation is no failed hop");
+});
