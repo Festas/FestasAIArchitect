@@ -155,6 +155,32 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | `architect_giga_abandoned_{no-site,failed}`, `architect_giga_package_{complete,partial}` | abgebrochene Projekte, fertige und teilweise Pakete |
 | `architect_bridge_relocation_denied_<code>` | warum der Server einen Sprung (Teleport zu einem geprüften Standplatz) abgelehnt hat (`BOUNDS`, `UNLOADED`, `CLAIMS_UNKNOWN`, `refused` …); abgelehnte Plätze kosten keine Wartezeit, der Kundschafter bietet bis zu vier Alternativen an |
 
+## Live-Nachweis (Stand 19.12., Betrieb auf `mc.festas-builds.com`)
+
+Gemessen mit der `chat-pilot`-Aktion `status` (Zähler, keine Koordinaten):
+
+* Das Ziel `gigabuild` wird vom Weltdirektor gewählt; der Bot gründet Projekte, kundschaftet aus und setzt dabei Sprünge
+  über die Bridge (`architect_bridge_relocated`), setzt nach einem echten Neustart fort und gibt Projekte ohne Platz auf.
+* **Der erste Betrieb zeigte echte Fehler, die offline nicht sichtbar waren** und inzwischen behoben sind:
+  * Der Server verweigerte weite Sprünge als `UNLOADED`; ein verweigerter Platz kostete trotzdem 60 s Wartezeit und das Laufen
+    scheiterte meist → Leiter kürzerer Sprünge (110/84/60/38), Absagen ohne Wartezeit, Ausweichen in andere Richtungen
+    bei Wasser.
+  * Die Platzsuche (`findStance`) lehnte jede Säule mit Gras, Blumen oder Baumkronen ab; sie nimmt jetzt Bodenbewuchs ohne
+    Kollisionsbox, einzelne Schneeschichten und Kronen darüber.
+  * Ein Gebirge (43 % Steilhang) kostete einen ganzen Aussichtsring → Steilgrenze 35 % beim ersten Blick und ein
+    Zwischenurteil nach fünf Punkten.
+  * Die Zähler zeigen jetzt jeden dieser Gründe (`architect_giga_hop_*`, `architect_giga_stance_blocked_*`,
+    `architect_giga_walk_*`, `architect_bridge_relocation_denied_<Code>`).
+* Danach lief ein Projekt bis zum Bauen: Platz gewählt und bestanden, Entwurf (`terraced_hill_town`, drei Runden, 8,1/10),
+  Prüfung, **erste Pakete gebaut (rund 15 000 bestätigte Blöcke)**. Der Entwurf lief deterministisch, weil das Freikontingent
+  des Tages erschöpft war (`llm_free … paused:1`, der bezahlte Schlüssel wird nicht als Ersatz benutzt); nach 30 Minuten
+  Wartezeit macht der Orchestrator ohne Modell weiter.
+* Der Server lehnte einige Platzierungen ab (`unsupported-placement`: Pfade unter Treppen, Kerzen auf unteren Halbstufen).
+  `VoxelWriter.settle()` erzeugt solche Blöcke nicht mehr. Abschnitte mit nicht platzierbaren Blöcken zählen als
+  „unvollständig“ und werden nicht endlos wiederholt.
+* **Noch nicht live gesehen:** ein vollständig abgeschlossener Abschnitt (`tiles_done > 0`), ein Fernweg und ein fertig
+  gestelltes Projekt.
+
 ## Tests
 
 * `packages/masterplan`: Fundament (Heightfield, Terraforming, Materialien), je Archetyp ein Plan auf Testgelände,
@@ -170,8 +196,8 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 * **Reichweite und Tempo.** Die Bridge setzt 128 Blöcke je Tick und der Bot erreicht 47 Blöcke. Ein Gigaprojekt mit
   Hunderttausenden Blöcken braucht Stunden bis Tage, in Paketen mit Pausen; sehr hohe Türme (über etwa 47 Blöcke über
   dem Standort) werden in Etappen erreichbar gemacht oder bleiben teilweise.
-* **Nur offline geprüft:** der Ablauf ist mit simulierter Welt und Bridge getestet. Wie sich Pakete auf dem echten
-  Server (Chunk-Laden, Lag, Claims) verhalten, zeigt erst der Betrieb.
+* **Live nur teilweise belegt** (siehe „Live-Nachweis“): Platzsuche, Entwurf und die ersten Pakete laufen auf dem echten
+  Server; Fernwege, vollständig abgeschlossene Abschnitte und ein fertiges Projekt wurden live noch nicht gesehen.
 * `mining_town` (Bergbaustadt) ist als Archetyp **nicht** umgesetzt; `ruined_realm` hat teils große Mauerlücken, die
   Pilgerstadt des Tempelkomplexes ist dünn besiedelt.
 * Dächer in ungewöhnlichen Winkeln (z. B. 37°, 133°) sehen unruhiger aus als in 0°/45°/90°; Höfe können Nachbargrundstücke
