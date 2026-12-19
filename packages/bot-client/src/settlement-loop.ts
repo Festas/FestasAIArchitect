@@ -2394,25 +2394,33 @@ export class SettlementLoop {
     const reader = botReader(bot);
     const ux = dx / distance, uz = dz / distance;
     const stances: Position[] = [];
+    // Why a far hop fell back to walking, for the status counters: no loaded column, no free stance, cooldown or refusals.
+    let hop: "none-unloaded" | "none-blocked" | "cooling" | "refused" | undefined;
     if (distance > 40) {
       // Far stances may sit in chunks the server no longer keeps loaded: offer a ladder of shorter hops as alternatives.
-      let previous = -1;
+      let previous = -1, columns = 0, unloaded = 0;
       for (const wanted of [110, 84, 60, 38]) {
         const reach = Math.min(wanted, distance - 6);
         if (reach < 20) break;
         if (reach === previous) continue;
         previous = reach;
         for (const lateral of [0, 6, -6, 14, -14, 30, -30]) {
-          const found = findStance(reader, Math.round(px + ux * reach - uz * lateral), Math.round(pz + uz * reach + ux * lateral), py);
+          const sx = Math.round(px + ux * reach - uz * lateral), sz = Math.round(pz + uz * reach + ux * lateral);
+          columns++;
+          if (reader.name(sx, py + 3, sz) === undefined) { unloaded++; continue; }
+          const found = findStance(reader, sx, sz, py);
           if (found) { stances.push(found); break; }
         }
       }
+      hop = stances.length ? "cooling" : unloaded === columns ? "none-unloaded" : "none-blocked";
       // A refused stance costs no cooldown, so the alternatives can be offered before falling back to walking.
       let asked = 0;
       for (const candidate of stances) {
         if (Date.now() - this.lastRelocation < 60_000 || asked++ >= 4) break;
         if (await this.relocate(bot, candidate, true)) return "moved";
+        hop = "refused";
       }
+      console.info(`Architect gigabuild hop ${hop}`);
     }
     // Walking is short work: head for the nearest validated stance, not for the far end of the ladder.
     const stance = stances.at(-1);
