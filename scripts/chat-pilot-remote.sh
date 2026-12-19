@@ -113,7 +113,7 @@ if (quota) {
   console.log(`llm_paid=requests:${today ? quota.paid.requests-Number(carried?.requests ?? 0) : 0} reserved_tokens:${today ? quota.paid.tokens-Number(carried?.tokens ?? 0) : 0} prior_requests:${Number(carried?.requests ?? 0)} prior_tokens:${Number(carried?.tokens ?? 0)}`);
 }
 const goal = meta("world-brain-last-decision-v1");
-if (/^(survey|infrastructure|seed-build|critique|renewal|lore)$/.test(goal?.goal)) {
+if (/^(survey|infrastructure|seed-build|critique|renewal|lore|gigabuild)$/.test(goal?.goal)) {
   console.log(`architect_goal=${goal.goal} mode:${goal.productiveMode === "cpu" ? "cpu" : "llm"}`);
 }
 console.log(`architect_skills=${Number(meta("world-skills-v1")?.entries?.length ?? 0)}`);
@@ -190,6 +190,20 @@ if (has("blueprint_metrics")) {
 }
 if (has("city_chronicle")) console.log(`architect_chronicle_projects=${db.prepare("SELECT COUNT(*) n FROM city_chronicle").get().n}`);
 if (has("districts")) console.log(`architect_districts=${db.prepare("SELECT COUNT(*) n FROM districts").get().n}`);
+if (has("giga_projects")) {
+  // Counts and fixed identifiers only: no names, coordinates or stored JSON.
+  const rows = db.prepare("SELECT status, meta FROM giga_projects ORDER BY updated_at DESC LIMIT 4").all();
+  console.log(`architect_giga_projects=${db.prepare("SELECT COUNT(*) n FROM giga_projects").get().n}`);
+  for (const r of rows) {
+    if (!/^(scouting|planning|building|complete|abandoned)$/.test(r.status)) continue;
+    try {
+      const m = JSON.parse(r.meta), state = String(m.tiles?.state ?? ""), count = c => state.split(c).length - 1;
+      const kind = /^[a-z_]{1,32}$/.test(m.archetype ?? "") ? m.archetype : "none";
+      const stage = /^[a-z]{1,12}$/.test(m.stage ?? "") ? m.stage : "unknown";
+      console.log(`architect_giga=${r.status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0}`);
+    } catch {}
+  }
+}
 if (has("design_reviews")) {
   const r = db.prepare(`SELECT COUNT(*) n, ROUND(AVG(json_extract(verdict,'$.score')),1) score FROM design_reviews`).get();
   console.log(`architect_design_reviews=${r.n} avg_aesthetic:${r.score ?? "n/a"}`);
