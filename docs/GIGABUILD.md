@@ -36,10 +36,14 @@ keinen neuen Port, keinen neuen Befehl und keine Kommandos auf dem Server.
   sind, und läuft ein Sechseckgitter von Aussichtspunkten ab (relokalisiert bis 110 Blöcke weit über die Bridge, sonst zu
   Fuß). An jedem Punkt liest er Höhen, Wasseroberfläche, Biom und Felsigkeit (`scanColumn`, `scanArea`) in ein
   `Heightfield` (Boden, Wasser, Biom je Säule).
-* Schon der erste Blick kann den Platz verwerfen (zu viel Wasser, zu steil, zu wenig sichtbar). Direkt nach einem Sprung
-  sind die Chunks noch nicht da; überwiegen ungeladene Säulen, schaut der Bot bis zu viermal erneut hin. Nach sechs
-  verworfenen Plätzen gibt er die Suche auf und versucht es nach 20 Minuten neu; verworfene Orte früherer Projekte werden
-  gemieden. Danach bewertet `scoreSite` Ebenheit, Wasserzugang, Aussicht und Baugrund; erst dann beginnt der Entwurf.
+* Schon der erste Blick kann den Platz verwerfen (zu viel Wasser, zu steil ab 35 % Steilhang, zu wenig sichtbar), und nach
+  fünf Aussichtspunkten fällt ein Zwischenurteil (`scoreSite` ohne Unbekanntes unter 0,2), damit ein Gebirge nicht den
+  ganzen Ring kostet. Die Sprünge fragt der Bot als Leiter kürzerer Hops (110, 84, 60, 38 Blöcke) beim Server an; der
+  Server verweigert Plätze in nicht mehr geladenen Chunks (`UNLOADED`), eine Absage kostet keine Wartezeit. Direkt nach
+  einem Sprung sind die Chunks noch nicht da; überwiegen ungeladene Säulen, schaut der Bot bis zu viermal erneut hin.
+  Nach sechs verworfenen Plätzen gibt er die Suche auf und versucht es nach 20 Minuten neu; verworfene Orte früherer
+  Projekte werden gemieden. Danach bewertet `scoreSite` Ebenheit, Wasserzugang, Aussicht und Baugrund; erst dann beginnt
+  der Entwurf.
 
 ### 2. Atelier: Konzept, Kritik, Revision (`giga/atelier.ts`, `masterplan/{review,revise}.ts`)
 
@@ -147,7 +151,7 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | `architect_goal=gigabuild` | der Weltdirektor hat das Großprojekt als Ziel gewählt |
 | `architect_giga_projects=N`, `architect_giga=<status> stage:… archetype:… round:… best:… tiles_done:… partial:… todo:… blocks:…` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner) |
 | `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-site-chosen`, `giga-scout-travel`, `giga-scout-loading`, `giga-site-rejected`, `giga-surveyed`, `giga-concept`, `giga-revised`, `giga-package-queued`, `giga-package-done` … |
-| `architect_giga_rejected_{wet,steep,unseen,unreachable,unsuitable}` | warum Plätze verworfen wurden; `architect_giga_site_quick`/`_score` zeigen die zuletzt gemessenen Prozentwerte |
+| `architect_giga_rejected_{wet,steep,unseen,unreachable,unsuitable}` | warum Plätze verworfen wurden; `architect_giga_site_quick`/`_score` zeigen die zuletzt gemessenen Prozentwerte (`_early` = Zwischenurteil mit Steilheit, Wasser und bekanntem Anteil) |
 | `architect_giga_abandoned_{no-site,failed}`, `architect_giga_package_{complete,partial}` | abgebrochene Projekte, fertige und teilweise Pakete |
 | `architect_bridge_relocation_denied_<code>` | warum der Server einen Sprung (Teleport zu einem geprüften Standplatz) abgelehnt hat (`BOUNDS`, `UNLOADED`, `CLAIMS_UNKNOWN`, `refused` …); abgelehnte Plätze kosten keine Wartezeit, der Kundschafter bietet bis zu vier Alternativen an |
 

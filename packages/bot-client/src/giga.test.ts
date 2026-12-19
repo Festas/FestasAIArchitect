@@ -222,6 +222,36 @@ function fakeBot(world: FakeWorld, at: [number, number, number]) {
   return { bot: bot as never, move(x: number, z: number) { position.x = x + 0.5; position.z = z + 0.5; } };
 }
 
+test("a mostly flooded site is dropped mid-tour instead of scanning the whole ring", async () => {
+  const db = new BotDatabase(":memory:");
+  const size = 1100;
+  const hf = new Heightfield(-size / 2, -size / 2, size, size);
+  for (let x = hf.minX; x <= hf.maxX; x++) for (let z = hf.minZ; z <= hf.maxZ; z++) {
+    const wet = ((x % 90) + 90) % 90 < 50;
+    hf.set(x, z, 60, wet ? 64 : undefined, "minecraft:plains");
+  }
+  const world = new FakeWorld(hf);
+  const { bot, move } = fakeBot(world, [0, 61, 0]);
+  let clock = 1_700_000_000_000;
+  const host: GigaHost = {
+    bot, alive: () => true, now: () => clock,
+    travel: async (x, z) => { move(Math.round(x), Math.round(z)); return "moved"; },
+    queue: () => { throw new Error("a flooded site must not be built"); }, note: () => undefined, say: () => undefined
+  };
+  const giga = new GigaBuilder(db, "early", { ...GIGA_DEFAULTS, minDistance: 300, maxDistance: 400 });
+  const outcomes: string[] = [];
+  for (let tick = 0; tick < 80 && !outcomes.includes("giga-site-rejected"); tick++) {
+    outcomes.push((await giga.step(host, 12))!);
+    clock += 60_000;
+  }
+  assert.ok(outcomes.includes("giga-site-rejected"), outcomes.join());
+  const scanned = outcomes.filter(o => o === "giga-scanned").length;
+  assert.ok(scanned >= 3 && scanned <= 5, `${scanned} points scanned before the verdict of a ring with 18+ points`);
+  const meta = parseMeta(db.getGiga(giga.active()!.id)!.meta);
+  assert.equal(meta.scout.tries, 1);
+  assert.equal(meta.scout.rejected.length, 1);
+});
+
 test("the gigabuild state machine founds a project, scouts, plans and queues a first package", async () => {
   const db = new BotDatabase(":memory:");
   const hf = terrain("hills", 1100, 5);
