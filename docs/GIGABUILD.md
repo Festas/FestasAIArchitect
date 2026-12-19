@@ -190,7 +190,8 @@ oder mit Umweg geplant wurde, zeigt der Zähler `architect_giga_leg_route_{direc
 
 **Ein beschäftigter Server beendet den Weg nicht mehr.** Lehnt der Server die Vermessung einer Etappe vorübergehend ab
 (`LIMIT`, etwa weil die TPS niedrig sind, `TIMEOUT`, `UNLOADED`, `PAUSED`), hält der Bot die Etappe 60 Sekunden an und fragt
-dann erneut (`giga-leg-wait`; Zähler `architect_giga_leg_busy_<code>`). Früher wechselte er bei jedem Fehler 15 Minuten lang zum
+dann erneut (`giga-leg-wait`; Zähler `architect_giga_leg_busy_<code>`). Nach 30 Pausen in Folge (rund einer halben Stunde) gibt er
+die Etappe auf (`errors`), damit ein dauerhaft verweigernder Server nicht alles blockiert. Früher wechselte er bei jedem Fehler 15 Minuten lang zum
 Laufen und wollte zum Start der Etappe gehen; der liegt weit außerhalb der Chunks, die der Bot geladen hat, jeder Sprung schlug
 fehl, und nach sechs Fehlschlägen (`leg-start`) war der ganze Fernweg für immer beendet. Nur `INTERNAL` (eine Bridge, die die
 Anfrage nicht kennt) schickt eine Etappe weiterhin zum Laufen.
@@ -350,7 +351,7 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   Abweisung in Log und Chronik, Nachbesserung (einmal, leise, mit Fernweg am Projekt, ohne Wiederholung), der Umweg einer
   Fernweg-Etappe um einen zu breiten See (trockener Endpunkt, Weg bleibt am Ufer), das Aufgeben ohne Ausweg, die Auswahl
   der Ausweichpunkte (seitlich oder kürzer, nie die geraden wiederholt, immer näher an der Heimat), das Warten bei
-  vorübergehender Ablehnung der Vermessung (kein Laufen, keine Anfrage während der Pause), das unveränderte Laufen bei
+  vorübergehender Ablehnung der Vermessung (kein Laufen, keine Anfrage während der Pause, Aufgeben nach 30 Pausen), das unveränderte Laufen bei
   `INTERNAL` und der einmalige zweite Versuch einer nie geplanten Etappe.
 * `packages/bot-client/src/giga-stamp.test.ts`, `giga-survey.test.ts`: Stamp-Anfragen (Kompilierung gegen die
   Höhenkarte, Teilung, Ordnung, Blocknamen des Servers samt Prüfung jeder Palette echter Pläne gegen die statischen Regeln

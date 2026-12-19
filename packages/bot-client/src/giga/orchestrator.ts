@@ -100,6 +100,8 @@ const NEXT = "gigaNext";
 /** Survey refusals that pass: a busy server, a restart, a pause. A road stretch waits them out instead of walking to its start. */
 const LEG_HOLD_CODES: ReadonlySet<string> = new Set(["LIMIT", "TIMEOUT", "UNLOADED", "PAUSED"]);
 const LEG_HOLD_MS = 60_000;
+/** Holds in a row after which a stretch the server keeps refusing is given up (about half an hour). */
+const LEG_HOLD_LIMIT = 30;
 
 /** German one-liners for the chronicle; the measured codes come from the plan critic. */
 const WORDS: Record<string, string> = {
@@ -1040,6 +1042,7 @@ export class GigaBuilder {
         try { await host.survey!.columns(hf, { minX, minZ, maxX, maxZ }, 1); } catch (error) {
           const code = codeOf(error);
           if (LEG_HOLD_CODES.has(code)) {
+            if (++meta.hops > LEG_HOLD_LIMIT) return this.abandon(host, meta, "Der Server beantwortet die Vermessung seit einer halben Stunde nicht.", "errors");
             meta.atelier.waitUntil = now + LEG_HOLD_MS;
             this.saveMeta(meta, now);
             console.info(`Architect gigabuild leg survey busy (${code})`);
@@ -1090,6 +1093,7 @@ export class GigaBuilder {
     meta.tiles = { ...makeTiles(fitted.raster, this.stamping(host) ? STAMP_TILE : TILE), order: [] };
     meta.stats.tiles = tally(meta.tiles).total - tally(meta.tiles).skipped;
     meta.stage = "build";
+    meta.hops = 0;
     leg.end = end;
     meta.radius = plan.radius;
     this.saveAll(meta, now, { hf, plan: fitted.plan, raster: fitted.raster });

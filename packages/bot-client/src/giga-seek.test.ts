@@ -631,6 +631,25 @@ test("a busy server holds a road stretch for a moment, and the bot does not walk
   assert.ok(!lines.some(l => l.includes("abandon")));
 });
 
+test("a road stretch that the server keeps refusing is given up after half an hour of waiting", async t => {
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: unknown) => { lines.push(String(line)); });
+  const db = new BotDatabase(":memory:");
+  const id = legProject(db, "refused", [0, 0], [3_000, 0]);
+  const { world, asked } = refusing(syntheticWorld(10_000, { ground: PLAINS }), Array<string>(100).fill("LIMIT"));
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const host = stampingHost(world, clock, log);
+  const giga = new GigaBuilder(db, "refused", GIGA_DEFAULTS);
+  const outcomes: string[] = [];
+  for (let i = 0; i < 31; i++) { outcomes.push((await giga.step(host, 12))!); clock.now += 61_000; }
+  assert.deepEqual(outcomes.slice(0, 30), Array(30).fill("giga-leg-wait"));
+  assert.equal(outcomes[30], "giga-abandoned");
+  assert.equal(asked.n, 31);
+  assert.ok(lines.includes("Architect gigabuild abandon reason (errors)"), lines.slice(-3).join(" | "));
+  assert.equal(db.getGiga(id)!.status, "abandoned");
+});
+
 test("a bridge that does not know the survey still sends a road stretch walking, which ends it when the start is out of reach", async t => {
   const lines: string[] = [];
   t.mock.method(console, "info", (line: unknown) => { lines.push(String(line)); });
