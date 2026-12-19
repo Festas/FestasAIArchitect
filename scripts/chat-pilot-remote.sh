@@ -275,6 +275,7 @@ JS
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild walk (unreachable|failed)$/ { gwalk[$NF]++ }
+    /Architect gigabuild hop (none-unloaded|none-blocked|cooling|refused)$/ { ghop[$NF]++ }
     match($0, /Architect gigabuild site quick wet [0-9]+ steep [0-9]+ samples [0-9]+$/) { gquick = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gquick) }
     match($0, /Architect gigabuild site early steep [0-9]+ wet [0-9]+ known [0-9]+$/) { gearly = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gearly) }
     match($0, /Architect gigabuild site score [0-9]+ wet [0-9]+ steep [0-9]+ flat [0-9]+ samples [0-9]+$/) { gscore = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gscore) }
@@ -312,6 +313,7 @@ JS
       for (c in grej) printf "architect_giga_rejected_%s=%d\n", c, grej[c]
       for (c in gab) printf "architect_giga_abandoned_%s=%d\n", c, gab[c]
       for (c in gwalk) printf "architect_giga_walk_%s=%d\n", c, gwalk[c]
+      for (c in ghop) printf "architect_giga_hop_%s=%d\n", c, ghop[c]
       for (c in gpkg) printf "architect_giga_package_%s=%d\n", c, gpkg[c]
       if (gquick) printf "architect_giga_site_quick=%s\n", gquick
       if (gscore) printf "architect_giga_site_score=%s\n", gscore
