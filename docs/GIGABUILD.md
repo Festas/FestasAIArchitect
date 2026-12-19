@@ -127,6 +127,11 @@ teilweise; zweimal `INTERNAL` (etwa eine alte Bridge ohne `build.stamp`) schalte
 Bot baut mit dem Läufer-Pfad unten weiter. Die Kachel wird gegen die Höhenkarte als Welt kompiliert (`terrainReader`),
 deshalb stimmen Luftblöcke, Erdarbeiten und Pflanzenabräumung.
 
+**Planung gegen Bau, gemessen.** `GigaMeta.timing` hält fest, wann der Plan freigegeben (`fit`, der erste Block kommt als
+Nächstes) und wann die letzte Kachel gesetzt wurde. Der Status zeigt `plan_min` (Gründung bis Plan) und `build_min` (Plan bis
+Ende). Auf der synthetischen Welt der Tests dauert die Planung 19 Minuten und der Bau 3; ein Test verlangt mindestens das
+Dreifache. Echte Werte liegen für Projekte vor, die nach dieser Änderung gegründet werden.
+
 **Die Zustände gehen unter den Namen des Servers hinaus** (`paperState` in `project-batch.ts`, im Stempel wie im älteren
 Pfad). Die Bridge prüft die Palette einer Anfrage vorab, und **ein einziger** Eintrag außerhalb ihrer Zulassungsliste
 lässt sie die ganze Kachel mit `DENIED` abweisen. Genau das passierte live: Der Planer kennt `minecraft:chain` (Registry
@@ -243,7 +248,7 @@ Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwür
 | --- | --- |
 | `architect_goal=gigabuild` | der Weltdirektor hat das Großprojekt als Ziel gewählt |
 | `architect_giga_next_min=N` | Minuten, bis nach dem letzten Projekt (fertig oder aufgegeben) ein neues gegründet werden darf |
-| `architect_giga_projects=N`, `architect_giga=<status> stage:… [leg] archetype:… kit:… radius:… round:… best:… tiles_done:… partial:… todo:… blocks:… refused:… [mended:1] [macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N]` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner): die drei neuesten großen Projekte zuerst, danach die drei neuesten Fernweg-Etappen (`leg`). `refused` zählt die von der Bridge verweigerten Blöcke, `mended:1` zeigt, dass die Nachbesserung gelaufen ist; der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
+| `architect_giga_projects=N`, `architect_giga=<status> stage:… [leg] archetype:… kit:… radius:… round:… best:… tiles_done:… partial:… todo:… blocks:… refused:… [mended:1] [plan_min:… build_min:…] [leg:N togo:N failures:N \| failures:N] [macro:<phase>/<runde> field:N regions:geladen/gewünscht pregens:N restarts:N]` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner): die drei neuesten großen Projekte zuerst, danach die drei neuesten Fernweg-Etappen (`leg`). `refused` zählt die von der Bridge verweigerten Blöcke, `mended:1` zeigt, dass die Nachbesserung gelaufen ist. `plan_min` ist die Zeit von der Gründung bis zum freigegebenen Plan, `build_min` die Zeit vom Plan bis zur letzten Kachel (Minuten; nur Projekte, die danach vollendet wurden). Bei einer Etappe nennt `leg:` ihre Nummer in der Kette, `togo:` die Blöcke bis nach Hause und `failures:` die fehlgeschlagenen Schritte in Folge; eine aufgegebene Etappe mit `failures:0` fand keinen gangbaren Weg, mit `failures:8` brach sie an Fehlern ab. Der `macro:`-Teil zeigt die Standortsuche (`survey`, `rank`, `refine`, `trial`, `detail`, `pregen`) |
 | `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-macro-survey`, `-ranked`, `-refined`, `-profile`, `-trial`, `-draft`, `-detail`, `-pregen*`, `giga-site-chosen`, `giga-site-rejected`, `giga-concept`, `giga-revised`, `giga-stamped`, `giga-mended`, `giga-tile-done`, `giga-stamp-wait` … (ohne `world.*`: `giga-scout-travel`, `giga-scout-loading`, `giga-surveyed`, `giga-package-queued`, `giga-package-done`) |
 | `architect_giga_stamp_failed_<code>` | Anfragen `build.stamp`, die der Server mit diesem Fehlercode beantwortet hat (`TPS`, `LIMIT`, `PAUSED`, `PLAYER_PRESENT`, `UNLOADED`, `TIMEOUT` …) |
 | `architect_giga_stamp_denied_<wort>` | warum der Server eine Kachel mit `DENIED` abgewiesen hat: `allowlist` (ein Block fehlt in der Zulassungsliste, der häufigste Fall), `invalid-state`, `unplaceable`, `interactive`, `duplicate`, `schema`, `data`, `no-actor`, `other` |
@@ -301,13 +306,18 @@ Gemessen mit `status` (Zähler) nach dem Betrieb mit OP-Bot, `world.*` und `buil
   leeren Kacheln neu (`architect_step_giga-mended=1`, `giga-stamped=2`). Das Projekt stand danach bei `partial:0 todo:0`
   mit `mended:1`, 200 906 gesetzten Blöcken und 46 vom Server verweigerten; seit dem Einspielen kam kein `DENIED` mehr.
   Dabei startete weder ein neuer Fernweg noch eine neue Pause, und der Chat blieb still.
+* **Ein zweites Projekt von Grund auf:** Das nächste Projekt (`monastery_gardens`, Baukasten `nordic`, Radius 130) wurde ohne
+  Eingriff gegründet, gesucht, geplant und gebaut: 20 Kacheln, `partial:0 todo:0`, 112 048 Blöcke, `refused:0`. Die
+  Stempel mit Paper-Namen laufen also auch auf einem frisch geplanten Projekt ohne Abweisung. Seine Fernweg-Kette endete wieder
+  in einer aufgegebenen Etappe; der Grund ging mit dem Neustart des Containers verloren (die Zähler gelten je Container), deshalb
+  zeigt der Status nun Nummer, Restweg und Fehlschläge jeder Etappe (`leg:N togo:N failures:N`) aus den gespeicherten Zeilen.
 * **Freikontingent:** Ein Tageslimit-429 vom frühen Morgen sperrte den Schlüssel 24 Stunden lang, obwohl das Kontingent um
   08:00 UTC (Mitternacht Pacific) neu beginnt. Seit der Korrektur sperrt ein Tageslimit nur bis zur nächsten Erneuerung.
   Live bestätigt: unmittelbar nach dem Einspielen `paused:0`, und die Aufrufe stiegen sofort wieder.
 * **Noch nicht live gesehen:** ein vollständig durchgelaufener Fernweg bis zur Heimat, ein Umweg einer Etappe
   (`architect_giga_leg_route_around`), ein Chunky-Vorladen (`giga-pregen`) und der Blick auf die BlueMap (die Karte ist von
-  der Build-Umgebung aus nicht erreichbar; belegt ist nur die Veröffentlichung über `architect_step_atlas-published`). Warum
-  die eine Etappe aufgegeben wurde, ist unbekannt: sie liegt vor den Zählern `architect_giga_abandon_*`.
+  der Build-Umgebung aus nicht erreichbar; belegt ist nur die Veröffentlichung über `architect_step_atlas-published`). Die Zeit
+  für Planung und Bau (`plan_min`, `build_min`) liegt erst für Projekte vor, die nach dieser Änderung gegründet werden.
 
 ## Tests
 

@@ -123,11 +123,11 @@ function validateRemoteStatus(home) {
     INSERT INTO world_surveys VALUES (918281);
     CREATE TABLE world_renewals (id TEXT);
     INSERT INTO world_renewals VALUES ('FIXTURE-PRIVATE');
-    CREATE TABLE giga_projects (id TEXT, status TEXT, meta TEXT, updated_at INTEGER);
-    INSERT INTO giga_projects VALUES ('g1', 'scouting', '{"stage":"scout","archetype":"terraced_hill_town","kit":"timber_town","radius":160,"atelier":{"round":2,"bestScore":7.5},"tiles":{"state":"dp.."},"stats":{"blocks":1234,"refused":7},"macro":{"phase":"rank","round":2,"field":[1,2],"loaded":3,"wanted":12,"pregens":1,"restarts":0}}', 1);
-    INSERT INTO giga_projects VALUES ('g2', 'complete', '{"stage":"done","archetype":"fernweg","kit":"nordic","radius":89.6,"leg":{"to":[1,2],"parent":"g1","ordinal":1,"kit":"nordic"},"atelier":{"round":0,"bestScore":0},"tiles":{"state":"dddd"},"stats":{"blocks":2793}}', 2);
-    INSERT INTO giga_projects VALUES ('g3', 'complete', '{"stage":"done","archetype":"harbor_town","kit":"harbor_brick","radius":140,"mended":1700000000000,"atelier":{"round":4,"bestScore":8.4},"tiles":{"state":"ddpd"},"stats":{"blocks":50000,"refused":12}}', 3);
-    INSERT INTO giga_projects VALUES ('g4', 'complete', 'null', 0), ('g5', 'complete', 'not JSON FIXTURE-PRIVATE', 0);
+    CREATE TABLE giga_projects (id TEXT, status TEXT, meta TEXT, created_at INTEGER, updated_at INTEGER);
+    INSERT INTO giga_projects VALUES ('g1', 'scouting', '{"stage":"scout","archetype":"terraced_hill_town","kit":"timber_town","radius":160,"atelier":{"round":2,"bestScore":7.5},"tiles":{"state":"dp.."},"stats":{"blocks":1234,"refused":7},"macro":{"phase":"rank","round":2,"field":[1,2],"loaded":3,"wanted":12,"pregens":1,"restarts":0}}', 1, 1);
+    INSERT INTO giga_projects VALUES ('g2', 'abandoned', '{"stage":"done","archetype":"fernweg","kit":"nordic","radius":89.6,"center":[30,40],"failures":3,"leg":{"to":[330,440],"parent":"g1","ordinal":4,"kit":"nordic"},"atelier":{"round":0,"bestScore":0},"tiles":{"state":"dddd"},"stats":{"blocks":2793}}', 2, 2);
+    INSERT INTO giga_projects VALUES ('g3', 'complete', '{"stage":"done","archetype":"harbor_town","kit":"harbor_brick","radius":140,"mended":1700000000000,"timing":{"planned":1700000750000,"done":1700000900000},"atelier":{"round":4,"bestScore":8.4},"tiles":{"state":"ddpd"},"stats":{"blocks":50000,"refused":12}}', 1700000000000, 3);
+    INSERT INTO giga_projects VALUES ('g4', 'complete', 'null', 0, 0), ('g5', 'complete', 'not JSON FIXTURE-PRIVATE', 0, 0);
     INSERT INTO architect_meta VALUES ('town:a:details','{"details":[{"title":"FIXTURE-STORY"}]}'),
       ('town:a:orders','[{"name":"FIXTURE-PRIVATE"}]'), ('town:b:details',''), ('unrelated','not JSON'),
       ('world-brain-last-decision-v1','{"goal":"renewal","productiveMode":"cpu"}');`);
@@ -219,10 +219,10 @@ esac
   assert.match(stdout, /^llm_free=rpm:1 tpm:123 rpd:1 paused:0 blocked_min:0 strikes:0$/m);
   assert.match(stdout, /^architect_giga_next_min=6[01]$/m);
   assert.match(stdout, /^architect_giga_projects=5$/m);
-  assert.match(stdout, /^architect_giga=complete stage:done archetype:harbor_town kit:harbor_brick radius:140 round:4 best:8[.]4 tiles_done:3 partial:1 todo:0 blocks:50000 refused:12 mended:1$/m);
+  assert.match(stdout, /^architect_giga=complete stage:done archetype:harbor_town kit:harbor_brick radius:140 round:4 best:8[.]4 tiles_done:3 partial:1 todo:0 blocks:50000 refused:12 mended:1 plan_min:12[.]5 build_min:2[.]5$/m);
   assert.match(stdout, /^architect_giga=scouting stage:scout archetype:terraced_hill_town kit:timber_town radius:160 round:2 best:7[.]5 tiles_done:1 partial:1 todo:2 blocks:1234 refused:7 macro:rank\/2 field:2 regions:3\/12 pregens:1 restarts:0$/m);
-  assert.match(stdout, /^architect_giga=complete stage:done leg archetype:fernweg kit:nordic radius:90 round:0 best:0 tiles_done:4 partial:0 todo:0 blocks:2793 refused:0$/m);
-  assert.ok(stdout.indexOf("architect_giga=scouting") < stdout.indexOf("architect_giga=complete stage:done leg"), "projects come before their road legs");
+  assert.match(stdout, /^architect_giga=abandoned stage:done leg archetype:fernweg kit:nordic radius:90 round:0 best:0 tiles_done:4 partial:0 todo:0 blocks:2793 refused:0 leg:4 togo:500 failures:3$/m);
+  assert.ok(stdout.indexOf("architect_giga=scouting") < stdout.indexOf("architect_giga=abandoned stage:done leg"), "projects come before their road legs");
   assert.match(stdout, /^architect_giga_unavailable_survey_INTERNAL=1$/m);
   assert.match(stdout, /^architect_giga_unavailable_survey_LIMIT=1$/m);
   assert.match(stdout, /^architect_giga_unavailable_stamping_INTERNAL=1$/m);

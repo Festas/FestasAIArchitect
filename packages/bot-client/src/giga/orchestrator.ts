@@ -701,6 +701,7 @@ export class GigaBuilder {
     meta.tiles = tiles;
     meta.approvedScore = review.score;
     meta.stage = "build";
+    meta.timing = { planned: host.now() };
     meta.failures = 0;
     meta.stats.tiles = stats.total - stats.skipped;
     meta.atelier.thoughts.push(`Zweite Prüfung: ${result.report.dropped.length} Elemente musste ich verschieben oder streichen, ${Math.round(result.report.earthworks / 1000)}k Blöcke Erdarbeiten.`);
@@ -953,6 +954,7 @@ export class GigaBuilder {
     this.saveLessons(lessons);
     meta.lesson = note;
     meta.stage = "done";
+    meta.timing = { ...meta.timing, done: now };
     meta.link = { to: meta.home, built: false };
     this.saveMeta(meta, now, "complete");
     this.db.setArchitectMeta(this.scope + NEXT, String(now + this.cfg.cooldownMs));

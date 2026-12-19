@@ -129,6 +129,8 @@ export interface GigaMeta {
   link?: { to: [number, number]; built: boolean };
   /** When the tiles the bridge had turned away were reopened for a second pass (done at most once per project). */
   mended?: number;
+  /** Milliseconds: when the plan was approved and the first block was next, and when the last tile was placed. The founding is the row's `createdAt`. */
+  timing?: { planned?: number; done?: number };
 }
 
 export const emptyMeta = (id: string, home: [number, number], seed: number): GigaMeta => ({

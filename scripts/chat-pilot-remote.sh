@@ -195,19 +195,27 @@ if (has("districts")) console.log(`architect_districts=${db.prepare("SELECT COUN
 if (has("giga_projects")) {
   // Counts and fixed identifiers only: no names, coordinates or stored JSON.
   // The newest big projects come first, then the newest road legs: every project spawns several legs, which would crowd it out.
-  const parsed = db.prepare("SELECT status, meta FROM giga_projects ORDER BY updated_at DESC LIMIT 40").all().flatMap(r => {
-    try { const m = JSON.parse(r.meta); return m && typeof m === "object" ? [{ status: r.status, m }] : []; } catch { return []; }
+  const parsed = db.prepare("SELECT status, meta, created_at FROM giga_projects ORDER BY updated_at DESC LIMIT 40").all().flatMap(r => {
+    try { const m = JSON.parse(r.meta); return m && typeof m === "object" ? [{ status: r.status, m, created: Number(r.created_at) || 0 }] : []; } catch { return []; }
   });
   const rows = [...parsed.filter(r => !r.m.leg).slice(0, 3), ...parsed.filter(r => r.m.leg).slice(0, 3)];
   console.log(`architect_giga_projects=${db.prepare("SELECT COUNT(*) n FROM giga_projects").get().n}`);
-  for (const { status, m } of rows) {
+  // Minutes with one decimal; the founding is the row's creation, the other times are stored by the project.
+  const minutes = (from, to) => from > 0 && to >= from ? Math.round((to - from) / 6000) / 10 : undefined;
+  for (const { status, m, created } of rows) {
     if (!/^(scouting|planning|building|complete|abandoned)$/.test(status)) continue;
     const state = String(m.tiles?.state ?? ""), count = c => state.split(c).length - 1;
     const kind = /^[a-z_]{1,32}$/.test(m.archetype ?? "") ? m.archetype : "none";
     const kit = /^[a-z_]{1,32}$/.test(m.kit ?? "") ? m.kit : "none";
     const stage = /^[a-z]{1,12}$/.test(m.stage ?? "") ? m.stage : "unknown";
     const macro = m.macro && /^[a-z]{1,12}$/.test(m.macro.phase ?? "") ? ` macro:${m.macro.phase}/${Number(m.macro.round) || 0} field:${Array.isArray(m.macro.field) ? m.macro.field.length : 0} regions:${Number(m.macro.loaded) || 0}/${Number(m.macro.wanted) || 0} pregens:${Number(m.macro.pregens) || 0} restarts:${Number(m.macro.restarts) || 0}` : "";
-    console.log(`architect_giga=${status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} kit:${kit} radius:${Math.round(Number(m.radius)) || 0} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0} refused:${Number(m.stats?.refused) || 0}${m.mended ? " mended:1" : ""}${macro}`);
+    // Planning against building time of a big project, and where a road stretch stands: its number, the blocks still to go home, the failed steps.
+    const plan = minutes(created, Number(m.timing?.planned)), build = minutes(Number(m.timing?.planned), Number(m.timing?.done));
+    const times = m.leg ? "" : `${plan === undefined ? "" : ` plan_min:${plan}`}${build === undefined ? "" : ` build_min:${build}`}`;
+    const togo = Math.round(Math.hypot(Number(m.leg?.to?.[0]) - Number(m.center?.[0]), Number(m.leg?.to?.[1]) - Number(m.center?.[1]))) || 0;
+    const failed = Number(m.failures) || 0;
+    const road = m.leg ? ` leg:${Number(m.leg.ordinal) || 0} togo:${togo} failures:${failed}` : failed ? ` failures:${failed}` : "";
+    console.log(`architect_giga=${status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} kit:${kit} radius:${Math.round(Number(m.radius)) || 0} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0} refused:${Number(m.stats?.refused) || 0}${m.mended ? " mended:1" : ""}${times}${road}${macro}`);
   }
 }
 if (has("design_reviews")) {

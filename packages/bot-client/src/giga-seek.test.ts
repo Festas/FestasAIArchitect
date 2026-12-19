@@ -321,6 +321,9 @@ test("from the world map to the last stamped tile: the architect chooses, plans 
   const project = giga.projects().find(p => !p.meta?.leg)!;
   assert.equal(project.status, "complete", `${outcomes.slice(-5).join()} ${log.notes.slice(-2).join(" | ")}`);
   const meta = project.meta!;
+  const planMs = meta.timing!.planned! - project.createdAt, buildMs = meta.timing!.done! - meta.timing!.planned!;
+  assert.ok(planMs > 0 && buildMs > 0, "the plan was approved after the founding and the last tile came after the plan");
+  assert.ok(planMs >= 3 * buildMs, `planning took ${Math.round(planMs / 60_000)} min and building ${Math.round(buildMs / 60_000)} min: the time goes into the plan`);
   assert.ok(meta.macro && meta.macro.round >= 4, "the site came from the map search");
   assert.ok(rectGap(meta.center[0], meta.center[1], HOME) >= 200, `site ${meta.center}`);
   assert.ok(outcomes.includes("giga-macro-ranked") && outcomes.includes("giga-macro-draft") && outcomes.includes("giga-macro-detail"));
