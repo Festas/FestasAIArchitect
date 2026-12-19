@@ -573,6 +573,65 @@ test("a road with no way out is given up for a stated reason, after the sides we
   assert.ok(lines.includes("Architect gigabuild abandon reason (leg-route)"), lines.join(" | "));
   assert.equal(db.getGiga(id)!.status, "abandoned");
   assert.ok(log.notes.some(n => n.includes("Kein gangbarer Weg")));
+  const leg = parseMeta(db.getGiga(id)!.meta).leg!;
+  assert.equal(leg.why, "none", "no relaxing of water or slope helps from inside a pit");
+  assert.equal(leg.wet, false);
+  assert.ok(lines.includes("Architect gigabuild leg blocked (none)"), lines.join(" | "));
+});
+
+test("water too wide for the usual bridge is crossed by one long viaduct to the far shore, not given up", async t => {
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: unknown) => { lines.push(String(line)); });
+  // A channel 70 blocks wide cuts the land from north to south: no way around, and wider than any ordinary bridge.
+  const channel = (x: number, _z: number): Column => x > 40 && x < 110
+    ? { ground: 57, water: SEA_LEVEL - 1, biome: "minecraft:river", canopy: 0 }
+    : { ground: 70, biome: "minecraft:plains", canopy: 0 };
+  const db = new BotDatabase(":memory:");
+  const id = legProject(db, "viaduct", [0, 0], [3_000, 0]);
+  const world = syntheticWorld(10_000, { ground: channel });
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const placed: StampBlock[] = [];
+  const host = stampingHost(world, clock, log, { stamp: async blocks => { placed.push(...blocks); return { applied: blocks.length, skipped: 0, refused: 0 }; } });
+  const giga = new GigaBuilder(db, "viaduct", GIGA_DEFAULTS);
+  const earlier = parseMeta(db.getGiga(id)!.meta);
+  earlier.leg!.why = "water"; earlier.leg!.wet = true;
+  db.setGigaMeta(id, "scouting", JSON.stringify(earlier), 1);
+  assert.equal(await giga.step(host, 12), "giga-leg-planned");
+  assert.equal(world.survey.calls.columns, 1, "the ground ahead was enough: nothing was looked for at the sides");
+  assert.ok(lines.includes("Architect gigabuild leg route (viaduct)"), lines.join(" | "));
+  const meta = parseMeta(db.getGiga(id)!.meta);
+  assert.equal(meta.leg!.why, undefined, "the reason an earlier try failed is gone once the road is planned");
+  assert.equal(meta.leg!.wet, undefined);
+  const end = meta.leg!.end!;
+  assert.equal(channel(end[0], end[1]).water, undefined, `the stretch lands on dry ground: ${end}`);
+  assert.ok(end[0] >= 110, `beyond the channel: ${end}`);
+  assert.ok(Math.hypot(3_000 - end[0], end[1]) <= 3_000 - LEG_PROGRESS);
+
+  for (let n = 0; n < 40 && db.getGiga(id)!.status !== "complete"; n++) { await giga.step(host, 12); clock.now += 20_000; }
+  assert.equal(db.getGiga(id)!.status, "complete", `the stretch was built: ${log.notes.slice(-2).join(" | ")}`);
+  const surface = SEA_LEVEL - 1;
+  const inChannel = placed.filter(b => b.position[0] > 40 && b.position[0] < 110 && !b.state.endsWith(":air") && !b.state.endsWith(":water"));
+  assert.ok(inChannel.some(b => b.position[1] > surface), "a deck stands above the water");
+  assert.ok(inChannel.some(b => b.position[1] < surface - 2), "and supports reach down into it");
+});
+
+test("a road that is given up says what stopped it: water too wide for any bridge, on an island", async t => {
+  t.mock.method(console, "info", () => undefined);
+  // The start is a small island in a sea far wider than a viaduct can span, so every landing is wet.
+  const island = (x: number, z: number): Column => Math.hypot(x, z) < 30
+    ? { ground: 70, biome: "minecraft:plains", canopy: 0 }
+    : { ground: 40, water: SEA_LEVEL - 1, biome: "minecraft:ocean", canopy: 0 };
+  const db = new BotDatabase(":memory:");
+  const id = legProject(db, "island", [0, 0], [3_000, 0]);
+  const world = syntheticWorld(10_000, { ground: island });
+  const clock = { now: 1_700_000_000_000 };
+  const log = { stamps: [] as number[], notes: [] as string[], said: [] as string[] };
+  const giga = new GigaBuilder(db, "island", GIGA_DEFAULTS);
+  assert.equal(await giga.step(stampingHost(world, clock, log), 12), "giga-abandoned");
+  const leg = parseMeta(db.getGiga(id)!.meta).leg!;
+  assert.equal(leg.why, "water");
+  assert.equal(leg.wet, false, "the island itself is dry");
 });
 
 test("the fall-back ends of a road stretch lie to the sides or nearer, never repeat the direct ones and always bring it closer to home", () => {

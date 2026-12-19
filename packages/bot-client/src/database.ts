@@ -576,6 +576,11 @@ export class BotDatabase {
     return row && toGiga(row);
   }
 
+  /** Whether a gigabuild row of the scope has this status; reads no project state, so it is cheap enough for every tick. */
+  hasGiga(scope: string, status: string): boolean {
+    return this.db.prepare("SELECT 1 FROM giga_projects WHERE scope = ? AND status = ? LIMIT 1").get(scope, status) !== undefined;
+  }
+
   listGiga(scope: string): Pick<GigaRow, "id" | "status" | "name" | "meta" | "createdAt" | "updatedAt">[] {
     return (this.db.prepare("SELECT id, status, name, meta, created_at, updated_at FROM giga_projects WHERE scope = ? ORDER BY created_at")
       .all(scope) as unknown as Pick<RawGiga, "id" | "status" | "name" | "meta" | "created_at" | "updated_at">[]).map(r => ({

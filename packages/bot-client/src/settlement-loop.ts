@@ -1019,9 +1019,12 @@ export class SettlementLoop {
     return [...this.director.advice(),...knowledgeFor(this.db,this.key,topics)].slice(0,10);
   }
 
-  /** Runs one design-studio action in the background so building never waits for a model. */
+  /**
+   * Runs one design-studio action in the background so building never waits for a model. It stands aside while a gigabuild
+   * designs: the free key is shared, and the studio's large calls (and the pauses its server errors cause) starve the revision rounds.
+   */
   private studioTick(bot: Bot) {
-    if (!this.studio || this.studioWork || !this.bridgeBuild || !this.state.charter() || !this.planner.studioReady?.()) return;
+    if (!this.studio || this.studioWork || !this.bridgeBuild || !this.state.charter() || this.giga?.designing() || !this.planner.studioReady?.()) return;
     const studio = this.studio;
     this.studioWork = (async () => {
       if (this.planner.visionReady?.()) {

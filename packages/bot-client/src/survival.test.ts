@@ -1551,3 +1551,39 @@ test("a gigabuild scout fans out to another heading when water lies dead ahead",
   const [x,,z] = asked[0]!;
   assert.ok(Math.abs(z) > 40 && x > 10,`hopped to ${x},${z}, beside the water and toward the goal`);
 });
+
+test("the design studio stands aside while a gigabuild designs and works again afterwards", async t => {
+  const db = new BotDatabase(":memory:");
+  t.after(() => db.close());
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,0,10)});
+  const {key,bot,reader} = establishedTown(db,900,undefined,{giga:true,minY:0,maxY:200});
+  let asked = 0;
+  const planner = { ready:() => false,async call():Promise<{text:string}> { throw new Error("free provider on cooldown"); },
+    studioReady:() => { asked++; return false; },async studio():Promise<{text:string}> { throw new Error("the studio must not run"); },
+    visionReady:() => false,async see() { return undefined; } };
+  const loop = () => new SettlementLoop(db,reader,{
+    world:"world",zone:{minX:-900,maxX:900,minZ:-900,maxZ:900},minY:0,maxY:200,maxRadiusCells:2,intervalMs:0,plannerIntervalMs:1200000,
+    resourceMode:"HYBRID_DEPOT",bridgeReach:47,bridgeBuild:true,giga:true,redisHost:"",redisPort:0,redisUsername:"",redisPassword:""
+  },":memory:","model",planner);
+  const giga = new GigaBuilder(db,key);
+  const host:GigaHost = { bot,alive:() => true,now:() => Date.now(),travel:async () => "arrived",
+    queue:() => { throw new Error("seed host must not queue"); },note:() => undefined,say:() => undefined };
+  assert.equal(await giga.step(host,12),"giga-founded");
+  const id = giga.active()!.id;
+  const meta = parseMeta(db.getGiga(id)!.meta);
+  Object.assign(meta,{stage:"revise"});
+  meta.atelier.waitUntil = Date.now() + 3_600_000;
+  db.setGigaMeta(id,"planning",JSON.stringify(meta),Date.now());
+  assert.equal(giga.designing(),true);
+  await loop().step(bot,() => true);
+  assert.equal(asked,0,"a project at its revision rounds has the free key to itself");
+
+  db.setGigaMeta(id,"complete",JSON.stringify({...meta,stage:"done"}),Date.now());
+  assert.equal(giga.designing(),false);
+  await loop().step(bot,() => true);
+  assert.ok(asked > 0,"once it is built the studio is asked again");
+  for (const status of ["scouting","building"]) {
+    db.setGigaMeta(id,status,JSON.stringify(meta),Date.now());
+    assert.equal(giga.designing(),false,`a project that is ${status} does not hold the studio back`);
+  }
+});

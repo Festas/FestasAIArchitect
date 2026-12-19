@@ -13,7 +13,7 @@ import { CELL_SIZE } from "../architect-city.js";
 import { conceive, GOOD_ENOUGH, MAX_ROUNDS, MIN_ROUNDS, reviseRound, seeRound, type AtelierLLM, type Experience } from "./atelier.js";
 import { buildPackage, makeTiles, pickTile, setTile, splitRect, tally, tileCenter, tileRect } from "./packages.js";
 import { botReader, scanArea } from "./read.js";
-import { findRoute } from "./route.js";
+import { findRoute, routeBlocker } from "./route.js";
 import { SEEK_DEFAULTS, SiteSeeker, type SeekConfig, type SeekResult } from "./seek.js";
 import { denialSlug, STAMP_SOFT_MAX, stampTile, tileSettled, type StampOutcome } from "./stamp.js";
 import { RegionCache, type WorldSurvey } from "./survey.js";
@@ -78,11 +78,19 @@ const LEG_FAN = [0, 0.35, -0.35, 0.7, -0.7] as const;
 const LEG_SIDE_FAN = [1.05, -1.05, 1.4, -1.4] as const;
 /** A stretch that needs the fallback must end at least this many blocks closer to the goal than it starts. */
 export const LEG_PROGRESS = 10;
+/** Longest open water a last-resort stretch bridges in one go, in blocks; beyond that the road is given up. */
+export const LEG_VIADUCT = 120;
 
 /** Points `reach` blocks from `from`, each `turn` radians off the straight line to `to`. */
 export function legEnds(from: V2, to: V2, turns: readonly number[], reaches: readonly number[]): V2[] {
   const bearing = Math.atan2(to[1] - from[1], to[0] - from[0]);
   return reaches.flatMap(reach => turns.map(turn => [Math.round(from[0] + Math.cos(bearing + turn) * reach), Math.round(from[1] + Math.sin(bearing + turn) * reach)] as V2));
+}
+
+/** The points among `ends` that bring a road from `from` at least LEG_PROGRESS closer to `to`, the nearest to `to` first. */
+function towardHome(from: V2, to: V2, ends: V2[]): V2[] {
+  const togo = planarDistance(from, to);
+  return ends.map(end => ({ end, left: planarDistance(end, to) })).filter(c => c.left <= togo - LEG_PROGRESS).sort((a, b) => a.left - b.left).map(c => c.end);
 }
 
 /**
@@ -91,9 +99,12 @@ export function legEnds(from: V2, to: V2, turns: readonly number[], reaches: rea
  * back on itself; the point nearest to `to` comes first. The direct bearings at full reach are not repeated.
  */
 export function legFallbackEnds(from: V2, to: V2, reach: number): V2[] {
-  const togo = planarDistance(from, to);
-  const all = [...legEnds(from, to, LEG_SIDE_FAN, [reach]), ...legEnds(from, to, [...LEG_FAN, ...LEG_SIDE_FAN], [reach * 0.65, reach * 0.4])];
-  return all.map(end => ({ end, left: planarDistance(end, to) })).filter(c => c.left <= togo - LEG_PROGRESS).sort((a, b) => a.left - b.left).map(c => c.end);
+  return towardHome(from, to, [...legEnds(from, to, LEG_SIDE_FAN, [reach]), ...legEnds(from, to, [...LEG_FAN, ...LEG_SIDE_FAN], [reach * 0.65, reach * 0.4])]);
+}
+
+/** Where a viaduct may land: straight ahead and slightly aside, at the full reach and a fifth shorter, so the far shore of a wide water is among them. */
+export function legViaductEnds(from: V2, to: V2, reach: number): V2[] {
+  return towardHome(from, to, legEnds(from, to, LEG_FAN, [reach, reach * 0.8]));
 }
 const LESSONS = "gigaLessons";
 const NEXT = "gigaNext";
@@ -148,6 +159,8 @@ export class GigaBuilder {
   }
   projects() { return this.db.listGiga(this.scope).map(r => ({ ...r, meta: (() => { try { return parseMeta(r.meta); } catch { return undefined; } })() })); }
   active() { const h = this.head(); return h ? { id: h.id, status: h.status, name: h.name } : undefined; }
+  /** True while a project is designing: concept, revision rounds and the look from above all live on the free key's calls. */
+  designing() { return this.db.hasGiga(this.scope, "planning"); }
 
   /**
    * Map outlines for the atlas: a ring around each planned site and a line along each Fernweg. While a project is still
@@ -1059,33 +1072,44 @@ export class GigaBuilder {
       hf.fillUnknown();
       return hf;
     };
-    const routeTo = (hf: Heightfield, ends: V2[], dryOnly: boolean) => {
+    const routeTo = (hf: Heightfield, ends: V2[], dryOnly: boolean, relaxed: { maxSpan?: number } = {}) => {
       for (const candidate of ends) {
         if (dryOnly && hf.wetAt(candidate[0], candidate[1])) continue;
-        const found = findRoute(hf, from, candidate, { margin: 30 });
+        const found = findRoute(hf, from, candidate, { margin: 30, ...relaxed });
         if (found && found.length >= 2) return { route: found, end: candidate };
       }
       return undefined;
     };
     const direct = legEnds(from, leg.to, LEG_FAN, [reach]);
-    let hf = await surveyed(direct);
-    if (typeof hf === "string") return hf;
-    let way = routeTo(hf, direct, false), around = false;
+    const ahead = await surveyed(direct);
+    if (typeof ahead === "string") return ahead;
+    let hf = ahead, way = routeTo(ahead, direct, false), how: "direct" | "viaduct" | "around" = "direct";
     if (!way && remote) {
-      // Water, a cliff or a bay across the way: look to the sides and nearer, and take what gets closest to home.
-      // The detour ends on dry ground, so no stretch stops on a pier in the open water.
-      const fallback = legFallbackEnds(from, leg.to, reach);
-      if (fallback.length) {
-        const sideways = await surveyed(fallback);
-        if (typeof sideways === "string") return sideways;
-        hf = sideways;
-        way = routeTo(hf, fallback, true);
-        around = way !== undefined;
+      // Water too wide for the usual bridge: one long viaduct to dry land beyond it, rather than a road that stops at the shore.
+      way = routeTo(ahead, legViaductEnds(from, leg.to, reach), true, { maxSpan: LEG_VIADUCT });
+      if (way) how = "viaduct";
+      else {
+        // A cliff or a bay across the way: look to the sides and nearer, and take what gets closest to home.
+        // The detour ends on dry ground, so no stretch stops on a pier in the open water.
+        const fallback = legFallbackEnds(from, leg.to, reach);
+        if (fallback.length) {
+          const sideways = await surveyed(fallback);
+          if (typeof sideways === "string") return sideways;
+          hf = sideways;
+          way = routeTo(sideways, fallback, true);
+          if (way) how = "around";
+        }
       }
     }
-    if (!way) return this.abandon(host, meta, "Kein gangbarer Weg durch dieses Gelände.", "leg-route");
+    if (!way) {
+      // Say what stopped it, so a road that dies can be told from one that was never possible.
+      leg.why = routeBlocker(ahead, from, direct, { margin: 30 });
+      leg.wet = ahead.wetAt(from[0], from[1]);
+      console.info(`Architect gigabuild leg blocked (${leg.why})`);
+      return this.abandon(host, meta, "Kein gangbarer Weg durch dieses Gelände.", "leg-route");
+    }
     const { route, end } = way;
-    console.info(`Architect gigabuild leg route (${around ? "around" : "direct"})`);
+    console.info(`Architect gigabuild leg route (${how})`);
     meta.y = Math.round(hf.groundAt(meta.center[0], meta.center[1]));
     const path = route.map(([x, z]) => [Math.round(x), Math.round(z)] as V2);
     const plan = legPlan(meta, path, leg.kit);
@@ -1095,6 +1119,7 @@ export class GigaBuilder {
     meta.stage = "build";
     meta.hops = 0;
     leg.end = end;
+    leg.why = undefined; leg.wet = undefined;
     meta.radius = plan.radius;
     this.saveAll(meta, now, { hf, plan: fitted.plan, raster: fitted.raster });
     host.note(`Fernweg: ${Math.round(planarDistance(meta.center, end))} Blöcke Weg Richtung Heimat geplant.`);

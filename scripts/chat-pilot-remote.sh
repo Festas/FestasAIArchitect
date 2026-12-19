@@ -214,7 +214,7 @@ if (has("giga_projects")) {
     const times = m.leg ? "" : `${plan === undefined ? "" : ` plan_min:${plan}`}${build === undefined ? "" : ` build_min:${build}`}`;
     const togo = Math.round(Math.hypot(Number(m.leg?.to?.[0]) - Number(m.center?.[0]), Number(m.leg?.to?.[1]) - Number(m.center?.[1]))) || 0;
     const failed = Number(m.failures) || 0;
-    const road = m.leg ? ` leg:${Number(m.leg.ordinal) || 0} togo:${togo} failures:${failed} stuck:${Number(m.scout?.stuck) || 0}${m.leg.retried ? " retried:1" : ""}` : failed ? ` failures:${failed}` : "";
+    const road = m.leg ? ` leg:${Number(m.leg.ordinal) || 0} togo:${togo} failures:${failed} stuck:${Number(m.scout?.stuck) || 0}${m.leg.retried ? " retried:1" : ""}${/^(water|cliff|both|none)$/.test(m.leg.why ?? "") ? ` why:${m.leg.why}` : ""}${m.leg.wet ? " start:wet" : ""}` : failed ? ` failures:${failed}` : "";
     console.log(`architect_giga=${status} stage:${stage}${m.leg ? " leg" : ""} archetype:${kind} kit:${kit} radius:${Math.round(Number(m.radius)) || 0} round:${Number(m.atelier?.round) || 0} best:${Number(m.atelier?.bestScore) || 0} tiles_done:${count("d")} partial:${count("p")} todo:${count(".")} blocks:${Number(m.stats?.blocks) || 0} refused:${Number(m.stats?.refused) || 0}${m.mended ? " mended:1" : ""}${times}${road}${macro}`);
   }
 }
@@ -289,7 +289,7 @@ JS
     /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandoned \((no-site|failed)\)$/ { gab[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild abandon reason \((clash|errors|search|tour|leg-start|leg-route)\)$/ { gabwhy[substr($NF, 2, length($NF) - 2)]++ }
-    /Architect gigabuild leg route \((direct|around)\)$/ { glegroute[substr($NF, 2, length($NF) - 2)]++ }
+    /Architect gigabuild leg route \((direct|around|viaduct)\)$/ { glegroute[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild leg survey busy \((LIMIT|TIMEOUT|UNLOADED|PAUSED)\)$/ { glegbusy[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild stamp denied \((allowlist|schema|invalid-state|unplaceable|interactive|duplicate|no-actor|data|other)\)$/ { gdenied[substr($NF, 2, length($NF) - 2)]++ }
     /Architect gigabuild stamp failed \((PAUSED|TPS|LIMIT|PLAYER_PRESENT|CONFLICT|JOURNAL|UNLOADED|TIMEOUT|INTERNAL|BOUNDS|DENIED|CLAIMS_UNKNOWN|NOT_FOUND)\)$/ { gstampfail[substr($NF, 2, length($NF) - 2)]++ }

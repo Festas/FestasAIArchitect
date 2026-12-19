@@ -3,6 +3,8 @@ import { Heightfield, type V2 } from "@festas/masterplan";
 interface RouteOptions {
   /** Longest stretch of open water the route may bridge, in blocks. */
   maxSpan?: number;
+  /** Steepest slope a dry step may have, as rise per block of run. */
+  maxGrade?: number;
   /** Search window margin around the straight line. */
   margin?: number;
   maxNodes?: number;
@@ -52,7 +54,8 @@ class Heap {
  * faces and very long water crossings are refused. The result is a simplified polyline from `from` to `to`.
  */
 export function findRoute(hf: Heightfield, from: V2, to: V2, options: RouteOptions = {}): V2[] | undefined {
-  const margin = options.margin ?? 40, maxSpan = options.maxSpan ?? 36, maxNodes = options.maxNodes ?? 120_000;
+  // The crossed span is kept in a byte, so no longer crossing can be told apart.
+  const margin = options.margin ?? 40, maxSpan = Math.min(250, options.maxSpan ?? 36), maxGrade = options.maxGrade ?? 1.25, maxNodes = options.maxNodes ?? 120_000;
   const minX = Math.max(hf.minX, Math.floor(Math.min(from[0], to[0]) - margin)), maxX = Math.min(hf.maxX, Math.ceil(Math.max(from[0], to[0]) + margin));
   const minZ = Math.max(hf.minZ, Math.floor(Math.min(from[1], to[1]) - margin)), maxZ = Math.min(hf.maxZ, Math.ceil(Math.max(from[1], to[1]) + margin));
   const w = Math.floor((maxX - minX) / STEP) + 1, d = Math.floor((maxZ - minZ) / STEP) + 1;
@@ -91,7 +94,7 @@ export function findRoute(hf: Heightfield, from: V2, to: V2, options: RouteOptio
       // A bridge deck stays level across the banks, so slopes into and over water do not count.
       const bridging = wet || fromWet;
       const grade = bridging ? 0 : Math.abs(hf.groundAt(ax, az) - h0) / run;
-      if (grade > 1.25) continue;
+      if (grade > maxGrade) continue;
       const ni = nz * w + nx;
       if (closed[ni]) continue;
       const nextSpan = wet ? span[current]! + STEP : 0;
@@ -118,6 +121,21 @@ export function findRoute(hf: Heightfield, from: V2, to: V2, options: RouteOptio
   path[0] = [from[0], from[1]];
   path[path.length - 1] = [to[0], to[1]];
   return simplify(path, 1.4);
+}
+
+/** What keeps a road from its goal: water too wide to bridge, slopes too steep to climb, both together, or neither. */
+export type RouteBlocker = "water" | "cliff" | "both" | "none";
+
+/**
+ * Why `findRoute` finds no way to any of `ends`: the search is repeated with the span, the grade, or both relaxed.
+ * "water" means a way exists if the water is bridged (whatever the slopes), "cliff" that it exists if the slopes are taken,
+ * "both" that it needs both, and "none" that even then there is none (the start is walled in).
+ */
+export function routeBlocker(hf: Heightfield, from: V2, ends: readonly V2[], options: RouteOptions = {}): RouteBlocker {
+  const reaches = (relaxed: RouteOptions) => ends.some(end => findRoute(hf, from, end, { ...options, ...relaxed }) !== undefined);
+  if (reaches({ maxSpan: 250 })) return "water";
+  if (reaches({ maxGrade: 4 })) return "cliff";
+  return reaches({ maxSpan: 250, maxGrade: 4 }) ? "both" : "none";
 }
 
 /** Douglas-Peucker line simplification. */
