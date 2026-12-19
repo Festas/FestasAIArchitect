@@ -7,6 +7,7 @@ import { nextQuotaReset, QUOTA_RESET_MARGIN_MS, QuotaDeferredError, type Escalat
 
 const quotaKey = "gemini-quota-until";
 const quotaResetKey = "gemini-quota-reset-v1";
+const quotaLadderKey = "gemini-quota-ladder-v1";
 const planningLimits = {
   maxInputTokens: 7_200, maxInputBytes: 6_000, maxOutputTokens: 1_500, maxResponseBytes: 8_192, maxTimeoutMs: 15_000
 };
@@ -96,6 +97,29 @@ export function releaseLegacyDailyBlocks(db: BotDatabase, router?: GeminiQuotaRo
   return released;
 }
 
+/** The free model every routine call runs on: the configured one, except that plain Flash runs as Flash-Lite 3.5 with thinking off. */
+export const plannerModel = (model: string) => model === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : model;
+
+/**
+ * The free models that take over from each other when one's daily quota is used up, the planner's own model first. The free
+ * tier counts its daily quotas per model, so the others still have theirs; all calls used to go to the first one, and its
+ * quota ending stopped every call until the refill.
+ */
+export const freeLadder = (model: string): string[] =>
+  [...new Set([plannerModel(model), "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"])];
+
+/**
+ * A daily block stored before the models took turns belongs to the model all calls went to. When this runs for the first
+ * time it is moved onto that model (in the router and in the shared pause), so the other models can take over; once only.
+ */
+export function splitDailyBlocks(db: BotDatabase, router: GeminiQuotaRouter | undefined, model: string, now = Date.now()) {
+  if (db.getArchitectMeta(quotaLadderKey) !== undefined) return false;
+  let moved = router?.moveDailyBlock(model) ?? false;
+  if (Number(db.getArchitectMeta(quotaKey) ?? 0) - now > 2 * 3_600_000) { db.setArchitectMeta(quotaKey, "0"); moved = true; }
+  db.setArchitectMeta(quotaLadderKey, String(now));
+  return moved;
+}
+
 export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTableVersion" | "inputUsdPerMillion" |
   "outputUsdPerMillion" | "dailyBudgetMicrousd" | "dailyTokenBudget">, db: BotDatabase, provider: LLMProvider, intervalMs: number,
   router?: GeminiQuotaRouter, options: { research?: boolean; freeTier?: boolean } = {}) {
@@ -124,7 +148,7 @@ export function plannerProvider(config: Pick<BotConfig, "geminiModel" | "priceTa
       throw error;
     }
   };
-  const primary = config.geminiModel === "gemini-2.5-flash" ? "gemini-3.5-flash-lite" : config.geminiModel;
+  const primary = plannerModel(config.geminiModel);
   const budget = (model: string, kind: "plain" | "research" | "vision" | "landmark" | "studio" = "plain") => new BudgetGateway({
     ledger: db,
     provider,

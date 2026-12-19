@@ -266,3 +266,95 @@ test("a 24 hour daily block stored by an older release is cut back to the refill
   assert.equal(router.releaseLegacyDailyBlock(), false);
   assert.equal(router.nextReadyAt(), Date.UTC(2026, 11, 19, 12, 51) + 32 * 60_000);
 });
+
+/** A router whose free models take turns; `exhausted` lists the models whose daily quota the provider reports as used up. */
+function ladderFixture(start: number, options: { ladder?: string[]; short?: Set<string> } = {}) {
+  let now = start;
+  const state = new Map<string, string>();
+  const exhausted = new Set<string>(), seen: string[] = [], paid: string[] = [];
+  const router = new GeminiQuotaRouter({
+    freeProvider: { async generateText(call) {
+      seen.push(call.model);
+      if (exhausted.has(call.model)) throw Object.assign(new Error("quota"), { scope: "daily" });
+      if (options.short?.has(call.model)) throw Object.assign(new Error("quota"), { scope: "short", retryAfterMs: 120_000 });
+      return { text: call.model, inputTokens: 1, outputTokens: 1 };
+    } },
+    paidProvider: { async generateText() { paid.push("paid"); return { text: "paid", inputTokens: 1, outputTokens: 1 }; } },
+    store: { get: key => state.get(key), set: (key, value) => state.set(key, value) },
+    freeModel: "flash", freeAlternates: ["lite-a", "lite-b"], freeLadder: options.ladder ?? ["lite-a", "lite-b", "flash"],
+    paidModel: "pro", freeLimits: { rpm: 10, tpm: 10_000, rpd: 100 },
+    paidLimits: { maxRequestsPerUtcDay: 10, maxTokensPerUtcDay: 10_000 }, now: () => now
+  });
+  const ask = (model: string) => router.generateText({ ...request, model });
+  return { router, state, exhausted, seen, paid, ask, setNow: (value: number) => { now = value; } };
+}
+
+test("a daily quota used up on one free model moves the work to the next; only when every model is used up does the key wait", async () => {
+  const start = Date.UTC(2026, 11, 19, 12);
+  const { router, exhausted, seen, paid, ask, setNow } = ladderFixture(start);
+  exhausted.add("lite-a");
+  assert.equal((await ask("lite-a")).text, "lite-b", "the same request runs on the next model");
+  assert.deepEqual(seen, ["lite-a", "lite-b"]);
+  assert.ok(router.nextReadyAt() <= start, "the key as a whole is not paused");
+  assert.equal((await ask("lite-a")).text, "lite-b");
+  assert.deepEqual(seen.slice(2), ["lite-b"], "a model that is used up is not asked again");
+  exhausted.add("lite-b");
+  assert.equal((await ask("lite-a")).text, "flash");
+  exhausted.add("flash");
+  await assert.rejects(ask("lite-a"), /quota/);
+  const refill = Date.UTC(2026, 11, 20, 8) + QUOTA_RESET_MARGIN_MS;
+  assert.equal(router.nextReadyAt(), refill, "with every model used up the key waits for the refill");
+  const asked = seen.length;
+  setNow(refill - 1);
+  await assert.rejects(ask("lite-a"), QuotaDeferredError);
+  assert.equal(seen.length, asked, "and nothing is asked until then");
+  exhausted.clear();
+  setNow(refill);
+  assert.equal((await ask("lite-a")).text, "lite-a", "the preferred model is back after the refill");
+  assert.deepEqual(paid, [], "the paid key is never a stand-in");
+});
+
+test("a short quota error still pauses the whole free key, and a model outside the ladder is not stood in for", async () => {
+  const start = Date.UTC(2026, 11, 19, 12);
+  const short = ladderFixture(start, { short: new Set(["lite-a"]) });
+  await assert.rejects(short.ask("lite-a"), /quota/);
+  assert.deepEqual(short.seen, ["lite-a"]);
+  assert.ok(short.router.nextReadyAt() >= start + 60_000, "the key rests, whichever model is next in line");
+
+  const outside = ladderFixture(start, { ladder: ["lite-a", "lite-b"] });
+  outside.exhausted.add("flash");
+  await assert.rejects(outside.ask("flash"), /quota/);
+  assert.deepEqual(outside.seen, ["flash"], "no stand-in for a model that is not on the ladder");
+  assert.equal(outside.router.nextReadyAt(1, "flash"), Date.UTC(2026, 11, 20, 8) + QUOTA_RESET_MARGIN_MS);
+});
+
+test("a daily block stored before the ladder moves onto the model all calls went to, once", async () => {
+  const start = Date.UTC(2026, 11, 19, 12);
+  const { router, state, exhausted, seen, ask } = ladderFixture(start);
+  exhausted.add("flash");
+  exhausted.add("lite-a");
+  exhausted.add("lite-b");
+  await assert.rejects(ask("lite-a"), /quota/);
+  exhausted.clear();
+  const refill = Date.UTC(2026, 11, 20, 8) + QUOTA_RESET_MARGIN_MS;
+  const stored = JSON.parse(state.get("gemini-router-v1")!);
+  stored.free.blockedUntil = refill;
+  delete stored.free.models;
+  state.set("gemini-router-v1", JSON.stringify(stored));
+  assert.equal(router.nextReadyAt(), refill);
+  assert.equal(router.moveDailyBlock("not-on-the-ladder"), false);
+  assert.equal(router.moveDailyBlock("lite-a"), true);
+  assert.ok(router.nextReadyAt() <= start, "the key is free again");
+  seen.length = 0;
+  assert.equal((await ask("lite-a")).text, "lite-b", "the work goes to the next model at once");
+  assert.deepEqual(seen, ["lite-b"]);
+  assert.equal(router.moveDailyBlock("lite-a"), false, "a block that is gone is not moved again");
+});
+
+test("a ladder may only name free models", () => {
+  const options = { freeProvider: { async generateText() { return { text: "", inputTokens: 1, outputTokens: 1 }; } }, store: { get: () => undefined, set: () => undefined },
+    freeModel: "flash", paidModel: "pro", freeLimits: { rpm: 10, tpm: 10_000, rpd: 100 }, paidLimits: { maxRequestsPerUtcDay: 1, maxTokensPerUtcDay: 1_000 } };
+  assert.doesNotThrow(() => new GeminiQuotaRouter({ ...options, freeLadder: ["flash"] }));
+  assert.throws(() => new GeminiQuotaRouter({ ...options, freeLadder: ["flash", "pro"] }), /Invalid Gemini router configuration/);
+  assert.throws(() => new GeminiQuotaRouter({ ...options, freeLadder: ["flash", "unlisted"] }), /Invalid Gemini router configuration/);
+});

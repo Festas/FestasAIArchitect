@@ -325,7 +325,8 @@ bei 429, Timeout, leerer Antwort, Schemafehler oder erschöpftem Tagesbudget.
 
 ```text
 architect_meta["gemini-router-v1"] = {version:1,sequence,
-  free:{events:[[at,tokens,sequence]],blockedUntil,searchUntil,strikes,at,requestsLeft,tokensLeft},
+  free:{events:[[at,tokens,sequence]],blockedUntil,searchUntil,strikes,at,requestsLeft,tokensLeft,
+        models?:{"<modell>":<Tageslimit bis, ms>}},
   paid:{day,requests,tokens,blockedUntil,carried?:{requests,tokens}}}
 llm_usage_ledger = {id,utc_day,provider,model,price_table_version,
   reserved_microusd,actual_microusd?,reserved_tokens,actual_tokens?,state:reserved|settled|unknown}
@@ -350,6 +351,20 @@ ab dem fehlgeschlagenen Aufruf, was bis zu einem ganzen frischen Tag Freikonting
 Ein beim Start noch gespeicherter 24-Stunden-Block wird einmalig auf diese Auffüllung gekürzt
 (`releaseLegacyDailyBlocks`). Ein Serverfehler bleibt `http-server`, kein Quotenurteil oder Wechsel der
 Schlüssel. Grounding hat bei Quotenfehlern eine eigene Sperre von mindestens sechs Stunden.
+
+**Freie Modelle reihen sich auf (`freeLadder`).** Die Tageslimits des Freikontingents gelten je Modell
+(`…PerDayPerProjectPerModel`), nicht je Schlüssel. Fast alle Routineaufrufe liefen über ein einziges Modell
+(`gemini-3.5-flash-lite`); als dessen Tageslimit erschöpft war, stand der ganze Schlüssel rund 13 Stunden still, obwohl die
+anderen freien Modelle noch ihr volles Kontingent hatten. Seitdem hat der Router eine Leiter aus freien Modellen
+(`freeLadder`: Planer-Modell, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`; jedes muss in `freeModels` stehen, höchstens acht).
+Ein Tagesfehler auf einem Leitermodell sperrt nur dieses Modell bis zur Auffüllung (`free.models`). Der Auftrag wird ohne
+Strike und ohne Schlüsselsperre mit dem nächsten offenen Modell wiederholt; erst wenn alle Modelle der Leiter verbraucht sind,
+gilt die schlüsselweite Sperre bis zur Auffüllung wie zuvor. Kurze Fehler (RPM/TPM), HTTP 5xx, Grounding und Modelle außerhalb der
+Leiter verhalten sich unverändert. Der bezahlte Schlüssel ist an keiner Stelle beteiligt. Beim Start verschiebt
+`splitDailyBlocks` einmalig eine noch gespeicherte schlüsselweite Tagessperre (länger als zwei Stunden) auf das Planer-Modell
+(`moveDailyBlock`), sodass ein Neustart die anderen Modelle sofort freigibt. Das Ledger bucht den Aufruf weiter unter dem
+angeforderten Modell; das tatsächlich angefragte Modell steht nur im Provideraufruf, `status` zeigt die gesperrten Modelle als
+`llm_free_model_<name>_blocked_min`.
 
 `escalationPolicy` verlangt JSON, kein Grounding und genau das konfigurierte Flaggschiff.
 Die Entscheidungsbelege kommen aus dem Programm:

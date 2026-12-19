@@ -126,7 +126,7 @@ Belegter Mehrverbrauch wird zusätzlich im Router erfasst. Beim ersten Start wer
 potenziell bezahlte positive Altreservierungen des UTC-Tags einmal übernommen
 (`prior_requests`, `prior_tokens`). Neustarts setzen die Sperre nicht zurück.
 
-`status` zeigt `llm_free`, `llm_paid`, `llm_today_*`, `llm_limit` und
+`status` zeigt `llm_free`, `llm_free_model_*`, `llm_paid`, `llm_today_*`, `llm_limit` und
 `llm_model_*`. Das Ledger ist kein Beleg über die Providerrechnung. Bei ungewöhnlicher
 Abrechnung den Bot stoppen, Berechtigungen und Projektzuordnung prüfen und keine
 Kontingentdateien entfernen. Anweisungen: [Betriebsrunbook](CHAT_PILOT_RUNBOOK.md).

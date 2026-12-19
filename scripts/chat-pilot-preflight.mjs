@@ -133,7 +133,7 @@ function validateRemoteStatus(home) {
       ('town:a:orders','[{"name":"FIXTURE-PRIVATE"}]'), ('town:b:details',''), ('unrelated','not JSON'),
       ('world-brain-last-decision-v1','{"goal":"renewal","productiveMode":"cpu"}');`);
   db.prepare("INSERT INTO architect_meta VALUES (?, ?)").run("gemini-router-v1", JSON.stringify({
-    free: { events: [[Date.now(), 123, 1]], blockedUntil: 0 },
+    free: { events: [[Date.now(), 123, 1]], blockedUntil: 0, models: { "gemini-3.5-flash-lite": Date.now() + 90 * 60_000, "gemini-2.5-flash-lite": Date.now() - 60_000, "FIXTURE-PRIVATE": Date.now() + 60_000 } },
     paid: { day: new Date().toISOString().slice(0, 10), requests: 4, tokens: 50100, carried: { requests: 3, tokens: 30100 } }
   }));
   db.prepare("INSERT INTO architect_meta VALUES (?, ?)").run("town:a:gigaNext", String(Date.now() + 61 * 60_000));
@@ -222,6 +222,8 @@ esac
   assert.match(stdout, /^architect_visionQueue=0$/m);
   assert.match(stdout, /^architect_goal=renewal mode:cpu$/m);
   assert.match(stdout, /^llm_free=rpm:1 tpm:123 rpd:1 paused:0 blocked_min:0 strikes:0$/m);
+  assert.match(stdout, /^llm_free_model_gemini-3[.]5-flash-lite_blocked_min=(90|91)$/m);
+  assert.doesNotMatch(stdout, /llm_free_model_gemini-2/, "a model whose block has ended is not listed");
   assert.match(stdout, /^architect_giga_next_min=6[01]$/m);
   assert.match(stdout, /^architect_giga_projects=6$/m);
   assert.match(stdout, /^architect_giga=complete stage:done archetype:harbor_town kit:harbor_brick radius:140 round:4 best:8[.]4 tiles_done:3 partial:1 todo:0 blocks:50000 refused:12 mended:1 plan_min:12[.]5 build_min:2[.]5$/m);
