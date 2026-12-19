@@ -206,9 +206,12 @@ export class GigaBuilder {
 
   private abandon(host: GigaHost, meta: GigaMeta, reason: string) {
     const now = host.now();
+    // A fruitless search for a site is retried sooner than a project that broke down while building.
+    const wait = meta.stage === "scout" && !meta.leg ? Math.min(this.cfg.cooldownMs / 3, 20 * 60_000) : Math.max(this.cfg.cooldownMs / 3, 30 * 60_000);
     meta.stage = "done";
     this.saveMeta(meta, now, "abandoned");
-    this.db.setArchitectMeta(this.scope + NEXT, String(now + Math.max(this.cfg.cooldownMs / 3, 30 * 60_000)));
+    this.db.setArchitectMeta(this.scope + NEXT, String(now + wait));
+    console.info(`Architect gigabuild abandoned (${wait < 30 * 60_000 ? "no-site" : "failed"})`);
     host.note(`Projekt „${meta.name}“ aufgegeben: ${reason}`);
     return "giga-abandoned";
   }
@@ -228,7 +231,10 @@ export class GigaBuilder {
 
   private candidate(meta: GigaMeta): V2 | undefined {
     const others: V2[] = [meta.home, ...meta.scout.rejected];
-    for (const project of this.projects()) if (project.meta && project.id !== meta.id) others.push(project.meta.center);
+    for (const project of this.projects()) {
+      if (!project.meta || project.id === meta.id) continue;
+      others.push(project.meta.center, ...project.meta.scout.rejected);
+    }
     const rng = (n: number) => { const x = Math.sin((meta.seed + meta.scout.tries * 131 + n * 17.17) * 12.9898) * 43758.5453; return x - Math.floor(x); };
     let best: { p: V2; clearance: number } | undefined;
     for (let n = 0; n < 48; n++) {
@@ -289,7 +295,7 @@ export class GigaBuilder {
       if (result === "failed") meta.scout.stuck++; else if (result === "moved") meta.scout.stuck = 0;
       meta.hops++;
       if (meta.scout.stuck >= 5 || meta.hops > 70) {
-        if (meta.scout.next === 0) return this.rejectSite(host, meta, "Ich komme dort nicht hin.");
+        if (meta.scout.next === 0) return this.rejectSite(host, meta, "Ich komme dort nicht hin.", "unreachable");
         meta.scout.next++; meta.scout.stuck = 0; meta.hops = 0;
       }
       this.saveMeta(meta, now);
@@ -299,21 +305,32 @@ export class GigaBuilder {
     const area: Bounds = { minX: waypoint[0] - 92, minZ: waypoint[1] - 92, maxX: waypoint[0] + 92, maxZ: waypoint[1] + 92 };
     const outcome = await scanArea(botReader(bot), hf, area, { hint: Math.round(p.y), alive: () => host.alive() });
     if (outcome.aborted) return "paused";
+    // Right after a hop the chunks around the bot are still arriving: look again before judging the place.
+    if (outcome.missing > outcome.measured && (meta.scout.loads ?? 0) < 4) {
+      meta.scout.loads = (meta.scout.loads ?? 0) + 1;
+      this.saveMeta(meta, now);
+      return "giga-scout-loading";
+    }
+    meta.scout.loads = 0;
     meta.scout.next++; meta.scout.stuck = 0;
     if (meta.scout.next === 1) {
       const quick = hf.stats({ minX: meta.center[0] - 110, minZ: meta.center[1] - 110, maxX: meta.center[0] + 110, maxZ: meta.center[1] + 110 }, 3);
+      console.info(`Architect gigabuild site quick wet ${Math.round(quick.wet * 100)} steep ${Math.round(quick.steep * 100)} samples ${quick.samples}`);
       if (quick.samples < 400 || quick.wet > 0.6 || quick.steep > 0.45) {
-        return this.rejectSite(host, meta, quick.wet > 0.6 ? "Zu viel Wasser." : quick.steep > 0.45 ? "Zu steil." : "Zu wenig zu sehen.");
+        return quick.wet > 0.6 ? this.rejectSite(host, meta, "Zu viel Wasser.", "wet")
+          : quick.steep > 0.45 ? this.rejectSite(host, meta, "Zu steil.", "steep")
+          : this.rejectSite(host, meta, "Zu wenig zu sehen.", "unseen");
       }
     }
     this.saveAll(meta, now, { hf });
     return "giga-scanned";
   }
 
-  private rejectSite(host: GigaHost, meta: GigaMeta, why: string) {
+  private rejectSite(host: GigaHost, meta: GigaMeta, why: string, code: "unreachable" | "wet" | "steep" | "unseen" | "unsuitable") {
     meta.scout.rejected.push(meta.center);
     meta.scout.waypoints = []; meta.scout.next = 0; meta.scout.tries++; meta.scout.stuck = 0; meta.hops = 0;
     host.note(`Platz bei x ${meta.center[0]}, z ${meta.center[1]} verworfen: ${why}`);
+    console.info(`Architect gigabuild site rejected (${code})`);
     this.saveMeta(meta, host.now());
     return "giga-site-rejected";
   }
@@ -321,9 +338,10 @@ export class GigaBuilder {
   private finishScout(host: GigaHost, meta: GigaMeta, hf: Heightfield) {
     const area = { minX: meta.center[0] - 150, minZ: meta.center[1] - 150, maxX: meta.center[0] + 150, maxZ: meta.center[1] + 150 };
     const stats = hf.stats(area, 4);
-    if (stats.samples < 2000) return this.rejectSite(host, meta, "Zu wenig Gelände erfasst.");
+    if (stats.samples < 2000) return this.rejectSite(host, meta, "Zu wenig Gelände erfasst.", "unseen");
     const site = scoreSite(hf, meta.center, 150);
-    if (site.score < 0.28) return this.rejectSite(host, meta, `Gelände ungeeignet (${site.notes.slice(0, 2).join(", ") || "Wertung niedrig"}).`);
+    console.info(`Architect gigabuild site score ${Math.round(site.score * 100)} wet ${Math.round(stats.wet * 100)} samples ${stats.samples}`);
+    if (site.score < 0.28) return this.rejectSite(host, meta, `Gelände ungeeignet (${site.notes.slice(0, 2).join(", ") || "Wertung niedrig"}).`, "unsuitable");
     hf.fillUnknown();
     meta.y = Math.round(hf.groundAt(meta.center[0], meta.center[1]));
     meta.stage = "concept";

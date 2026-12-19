@@ -48,6 +48,8 @@ export interface GigaMeta {
     tries: number;
     /** Consecutive failures to reach the current waypoint. */
     stuck: number;
+    /** Scans of the current viewpoint that found mostly unloaded chunks (they stream in after a teleport). */
+    loads?: number;
   };
   atelier: {
     round: number;

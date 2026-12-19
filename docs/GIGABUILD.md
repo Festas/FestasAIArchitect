@@ -36,8 +36,10 @@ keinen neuen Port, keinen neuen Befehl und keine Kommandos auf dem Server.
   sind, und läuft ein Sechseckgitter von Aussichtspunkten ab (relokalisiert bis 110 Blöcke weit über die Bridge, sonst zu
   Fuß). An jedem Punkt liest er Höhen, Wasseroberfläche, Biom und Felsigkeit (`scanColumn`, `scanArea`) in ein
   `Heightfield` (Boden, Wasser, Biom je Säule).
-* Schon der erste Blick kann den Platz verwerfen (zu viel Wasser, zu steil, zu wenig sichtbar). Danach bewertet
-  `scoreSite` Ebenheit, Wasserzugang, Aussicht und Baugrund; erst dann beginnt der Entwurf.
+* Schon der erste Blick kann den Platz verwerfen (zu viel Wasser, zu steil, zu wenig sichtbar). Direkt nach einem Sprung
+  sind die Chunks noch nicht da; überwiegen ungeladene Säulen, schaut der Bot bis zu viermal erneut hin. Nach sechs
+  verworfenen Plätzen gibt er die Suche auf und versucht es nach 20 Minuten neu; verworfene Orte früherer Projekte werden
+  gemieden. Danach bewertet `scoreSite` Ebenheit, Wasserzugang, Aussicht und Baugrund; erst dann beginnt der Entwurf.
 
 ### 2. Atelier: Konzept, Kritik, Revision (`giga/atelier.ts`, `masterplan/{review,revise}.ts`)
 
@@ -137,6 +139,16 @@ Jede Idee, Revisionsrunde und Lektion steht zusätzlich im Chronicle (`director.
 Quota: Alles Routinemäßige (Konzepte, Revisionen, Namen, Bildprüfung) läuft über den freien Schlüssel mit dem bestehenden
 Pacer; der bezahlte Schlüssel wird höchstens einmal je Projekt für das Gründungskonzept gefragt und nur, wenn beide
 Tagesgrenzen es erlauben. Ohne Kontingent arbeitet der Bot mit den Regel-Entwürfen weiter (Null-Token-Pfad).
+
+### Beobachten (`chat-pilot` Aktion `status`)
+
+| Zeile | Bedeutung |
+| --- | --- |
+| `architect_goal=gigabuild` | der Weltdirektor hat das Großprojekt als Ziel gewählt |
+| `architect_giga_projects=N`, `architect_giga=<status> stage:… archetype:… round:… best:… tiles_done:… partial:… todo:… blocks:…` | Stand der jüngsten Projekte (nur Zahlen und feste Bezeichner) |
+| `architect_step_giga-*` | Zähler der Schritte: `giga-founded`, `giga-site-chosen`, `giga-scout-travel`, `giga-scout-loading`, `giga-site-rejected`, `giga-surveyed`, `giga-concept`, `giga-revised`, `giga-package-queued`, `giga-package-done` … |
+| `architect_giga_rejected_{wet,steep,unseen,unreachable,unsuitable}` | warum Plätze verworfen wurden; `architect_giga_site_quick`/`_score` zeigen die zuletzt gemessenen Prozentwerte |
+| `architect_giga_abandoned_{no-site,failed}`, `architect_giga_package_{complete,partial}` | abgebrochene Projekte, fertige und teilweise Pakete |
 
 ## Tests
 
