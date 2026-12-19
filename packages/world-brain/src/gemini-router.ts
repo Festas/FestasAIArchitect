@@ -69,7 +69,27 @@ interface QueuedCall {
 }
 
 const STATE_KEY = "gemini-router-v1";
-const MINUTE = 60_000, DAY = 86_400_000;
+const MINUTE = 60_000, HOUR = 3_600_000, DAY = 86_400_000;
+/** Free-tier daily quotas are refilled at midnight Pacific time; a minute of margin keeps the first call clear of clock skew. */
+export const QUOTA_RESET_MARGIN_MS = MINUTE;
+const pacificClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles", hourCycle: "h23", hour: "numeric", minute: "numeric", second: "numeric"
+});
+
+/** The next midnight in Pacific time strictly after `now`. A day with a clock change is 23 or 25 hours long. */
+export function nextQuotaReset(now: number): number {
+  const sinceMidnight = (at: number) => {
+    const part = (type: string) => Number(pacificClock.formatToParts(at).find(p => p.type === type)?.value);
+    return ((part("hour") * 60 + part("minute")) * 60 + part("second")) * 1_000 + (((at % 1_000) + 1_000) % 1_000);
+  };
+  let at = now + DAY - sinceMidnight(now);
+  for (let pass = 0; pass < 3; pass++) {
+    const since = sinceMidnight(at);
+    if (since === 0) break;
+    at += since < 12 * HOUR ? -since : DAY - since;
+  }
+  return at;
+}
 const priorityOrder: Record<WorkPriority, number> = { critical: 0, high: 1, normal: 2, low: 3 };
 const modelName = (value: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/.test(value);
 const positive = (value: number, max: number) => Number.isSafeInteger(value) && value > 0 && value <= max;
@@ -88,9 +108,10 @@ function estimateTokens(request: LLMTextRequest) {
   return input + (request.images?.length ?? 0) * 1_290 + request.maxOutputTokens;
 }
 
-function retryAfter(error: unknown, strikes: number): number {
+function retryAfter(error: unknown, strikes: number, tier: QuotaTier, now: number): number {
   if (!error || typeof error !== "object" || !("scope" in error)) return 0;
-  if (error.scope === "daily") return DAY;
+  // The free tier is refilled at the next Pacific midnight; waiting a full day after the failing call would waste the refill.
+  if (error.scope === "daily") return tier === "free" ? nextQuotaReset(now) + QUOTA_RESET_MARGIN_MS - now : DAY;
   if (error.scope !== "short") return 0;
   const delay = "retryAfterMs" in error && typeof error.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs)
     ? Math.ceil(error.retryAfterMs) : 0;
@@ -124,6 +145,24 @@ export class GeminiQuotaRouter implements LLMProvider {
   }
 
   get flagshipModel() { return this.options.paidModel; }
+
+  /**
+   * A daily block used to last 24 hours from the failing call. One that is still stored from then is cut back to the
+   * next refill after that call; later blocks are written with the refill time to begin with.
+   */
+  releaseLegacyDailyBlock(): boolean {
+    const now = this.now();
+    const state = this.read(now);
+    const f = state.free;
+    let changed = false;
+    for (const field of ["blockedUntil", "searchUntil"] as const) {
+      if (f[field] - now <= 2 * HOUR) continue;
+      const reset = nextQuotaReset(f[field] - DAY) + QUOTA_RESET_MARGIN_MS;
+      if (reset < f[field]) { f[field] = reset; changed = true; }
+    }
+    if (changed) this.write(state);
+    return changed;
+  }
 
   generateText(request: LLMTextRequest) {
     return this.requestFree(request, request.grounding ? "low" : request.responseFormat === "json" || request.images ? "normal" : "high");
@@ -304,7 +343,7 @@ export class GeminiQuotaRouter implements LLMProvider {
       const now = this.now();
       const state = this.read(now);
       const f = state.free;
-      const delay = retryAfter(error, job.tier === "free" && !job.request.grounding ? f.strikes : 0);
+      const delay = retryAfter(error, job.tier === "free" && !job.request.grounding ? f.strikes : 0, job.tier, now);
       if (delay) {
         if (job.tier === "paid") state.paid.blockedUntil = Math.max(state.paid.blockedUntil, now + delay);
         else if (job.request.grounding) f.searchUntil = Math.max(f.searchUntil, now + delay);

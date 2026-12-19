@@ -47,7 +47,8 @@ const payload = {
 };
 
 test("design critics share the budget, rotate across restarts and cannot retry through a quota pause", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  // Midday UTC is early morning in Pacific time: the daily quota refill is hours away whenever this runs.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 1, 2, 12) });
   const db = new BotDatabase(":memory:");
   t.after(() => db.close());
   const models: string[] = [];
@@ -162,7 +163,7 @@ test("gateway requires an explicitly thinking-disabled supported Gemini model", 
 });
 
 test("routine planning never spills over to the paid designer when the free tier fails", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 1, 2, 12) });
   const db = new BotDatabase(":memory:");
   t.after(() => db.close());
   const free: string[] = [], paid: string[] = [];

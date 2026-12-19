@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ArchitecturalCharterSchema, AtlasPublishRequestSchema, baseBlock, LivingBuildRequestSchema, PhysicalProjectSchema, SettlementEraSchema, validateBuildApplyRequest } from "@festas/shared";
 import { fallbackGarden, fallbackHouse, generateGarden, layoutTown } from "@festas/city-planner";
 import { quotaLimited } from "./architect-provider.js";
+import { nextQuotaReset, QUOTA_RESET_MARGIN_MS } from "@festas/world-brain";
 import { SnapshotUnavailable, type CityArchitect } from "./architect-loop.js";
 import { ProviderQuotaError } from "./llm-http.js";
 import { designViewKey, SettlementLoop } from "./settlement-loop.js";
@@ -754,7 +755,8 @@ test("founding and starter depot survive restart; a daily 429 does not suspend p
   const now = Date.now();
   await assert.rejects(provider.generateText({ model: "model", systemPrompt: "", userMessage: "", maxOutputTokens: 1,
     timeoutMs: 1000 }), ProviderQuotaError);
-  assert.ok(Number(db.getArchitectMeta("gemini-quota-until")) >= now + 86_400_000);
+  // The used-up day ends at the next Pacific midnight, never earlier.
+  assert.ok(Number(db.getArchitectMeta("gemini-quota-until")) >= nextQuotaReset(now) + QUOTA_RESET_MARGIN_MS);
   const placed = new Map<string, string>();
   assert.equal(await resumed.step(bot, () => true, {
     stock: 0, async tick(project) {
