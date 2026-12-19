@@ -2304,15 +2304,20 @@ export class SettlementLoop {
   }
 
   // Server-checked teleport to a safe stance next to the job when walking there keeps failing.
-  private async relocate(bot: Bot, point: Position) {
+  private async relocate(bot: Bot, point: Position, probe = false) {
     if (!this.bridgeBuild || Date.now() - this.lastRelocation < 60_000) return false;
     this.lastRelocation = Date.now();
     bot.pathfinder?.setGoal(null);
-    try {
-      if (!await actionAllowed(this.reader, this.bounds, point, "relocate")) return false;
-    } catch {
-      console.warn("Architect bridge relocation denied");
+    // A refusal moves nobody: a probing caller may ask for another stance right away instead of waiting out the cooldown.
+    const refused = (why: string) => {
+      if (probe) this.lastRelocation = 0;
+      console.warn(`Architect bridge relocation denied (${why})`);
       return false;
+    };
+    try {
+      if (!await actionAllowed(this.reader, this.bounds, point, "relocate")) return refused("refused");
+    } catch (error) {
+      return refused(error instanceof SnapshotUnavailable ? error.code : "error");
     }
     await new Promise(resolve => setTimeout(resolve, 1_500));
     console.info("Architect bridge relocated");
@@ -2387,24 +2392,36 @@ export class SettlementLoop {
     if (distance <= 8) return "arrived";
     const reader = botReader(bot);
     const ux = dx / distance, uz = dz / distance;
-    let stance: Position | undefined;
+    const stances: Position[] = [];
     if (distance > 40) {
-      search: for (const back of [0, 14, 28]) {
+      for (const back of [0, 14, 28]) {
         const reach = Math.min(110, distance - 6) - back;
         if (reach < 20) break;
         for (const lateral of [0, 14, -14, 30, -30]) {
-          stance = findStance(reader, Math.round(px + ux * reach - uz * lateral), Math.round(pz + uz * reach + ux * lateral), py);
-          if (stance) break search;
+          const found = findStance(reader, Math.round(px + ux * reach - uz * lateral), Math.round(pz + uz * reach + ux * lateral), py);
+          if (found) stances.push(found);
         }
       }
-      if (stance && await this.relocate(bot, stance)) return "moved";
+      // A refused stance costs no cooldown, so a few alternatives can be offered before falling back to walking.
+      let asked = 0;
+      for (const candidate of stances) {
+        if (Date.now() - this.lastRelocation < 60_000 || asked++ >= 4) break;
+        if (await this.relocate(bot, candidate, true)) return "moved";
+      }
     }
+    const stance = stances[0];
     const target: Position = stance ?? [Math.round(px + ux * Math.min(distance, 24)), py, Math.round(pz + uz * Math.min(distance, 24))];
     try {
       await walker.travelToward(target);
       return "moved";
     } catch (error) {
       if (!(error instanceof Unreachable || error instanceof ClaimUnavailable)) console.warn("Architect gigabuild walk failed");
+      // Just relocated and boxed in: wait for the next relocation window instead of counting it as being stuck.
+      const cooling = 60_000 - (Date.now() - this.lastRelocation);
+      if (this.lastRelocation && cooling > 0 && distance > 40) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(cooling, 20_000)));
+        return "moved";
+      }
       return "failed";
     }
   }
