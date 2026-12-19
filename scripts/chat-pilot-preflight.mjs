@@ -130,6 +130,7 @@ function validateRemoteStatus(home) {
     free: { events: [[Date.now(), 123, 1]], blockedUntil: 0 },
     paid: { day: new Date().toISOString().slice(0, 10), requests: 4, tokens: 50100, carried: { requests: 3, tokens: 30100 } }
   }));
+  db.prepare("INSERT INTO architect_meta VALUES (?, ?)").run("town:a:gigaNext", String(Date.now() + 61 * 60_000));
   db.prepare("INSERT INTO architect_meta VALUES (?, ?)").run("survival:v1", JSON.stringify({
     grove: [{ root: [918281, 65, 918281] }], quarries: [{ cursor: 3 }], crafting_table: [918281, 65, 918281]
   }));
@@ -198,7 +199,8 @@ esac
   assert.match(stdout, /^architect_details=1$/m);
   assert.match(stdout, /^architect_visionQueue=0$/m);
   assert.match(stdout, /^architect_goal=renewal mode:cpu$/m);
-  assert.match(stdout, /^llm_free=rpm:1 tpm:123 rpd:1 paused:0$/m);
+  assert.match(stdout, /^llm_free=rpm:1 tpm:123 rpd:1 paused:0 blocked_min:0 strikes:0$/m);
+  assert.match(stdout, /^architect_giga_next_min=6[01]$/m);
   assert.match(stdout, /^llm_paid=requests:1 reserved_tokens:20000 prior_requests:3 prior_tokens:30100$/m);
   assert.doesNotMatch(stdout, /FIXTURE-|fixture[.]invalid|microsoft[.]com|918281/);
 }
