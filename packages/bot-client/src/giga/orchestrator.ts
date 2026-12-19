@@ -299,6 +299,13 @@ export class GigaBuilder {
     const area: Bounds = { minX: waypoint[0] - 92, minZ: waypoint[1] - 92, maxX: waypoint[0] + 92, maxZ: waypoint[1] + 92 };
     const outcome = await scanArea(botReader(bot), hf, area, { hint: Math.round(p.y), alive: () => host.alive() });
     if (outcome.aborted) return "paused";
+    // Right after a hop the chunks around the bot are still arriving: look again before judging the place.
+    if (outcome.missing > outcome.measured && (meta.scout.loads ?? 0) < 4) {
+      meta.scout.loads = (meta.scout.loads ?? 0) + 1;
+      this.saveMeta(meta, now);
+      return "giga-scout-loading";
+    }
+    meta.scout.loads = 0;
     meta.scout.next++; meta.scout.stuck = 0;
     if (meta.scout.next === 1) {
       const quick = hf.stats({ minX: meta.center[0] - 110, minZ: meta.center[1] - 110, maxX: meta.center[0] + 110, maxZ: meta.center[1] + 110 }, 3);
