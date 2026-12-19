@@ -128,8 +128,9 @@ export type RouteBlocker = "water" | "cliff" | "both" | "none";
 
 /**
  * Why `findRoute` finds no way to any of `ends`: the search is repeated with the span, the grade, or both relaxed.
- * "water" means a way exists if the water is bridged (whatever the slopes), "cliff" that it exists if the slopes are taken,
- * "both" that it needs both, and "none" that even then there is none (the start is walled in).
+ * "water" means an end is reached if the water is bridged (whatever the slopes); that end may itself lie in the water, so
+ * it does not prove a shore within reach. "cliff" means an end is reached if the slopes are taken, "both" that it needs
+ * both, and "none" that even then there is none (the start is walled in).
  */
 export function routeBlocker(hf: Heightfield, from: V2, ends: readonly V2[], options: RouteOptions = {}): RouteBlocker {
   const reaches = (relaxed: RouteOptions) => ends.some(end => findRoute(hf, from, end, { ...options, ...relaxed }) !== undefined);
