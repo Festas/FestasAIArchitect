@@ -271,6 +271,10 @@ JS
     match($0, /Architect atlas published [0-9]+ [0-9]+ (active|absent)$/) { atlas_ok++; atlas_bluemap[$NF]++ }
     match($0, /Architect atlas rejected \([A-Z_]+\)$/) { atlas_rejected[substr($NF, 2, length($NF) - 2)]++ }
     /Architect atlas unavailable$/ { atlas_unavailable++ }
+    /Architect gigabuild site rejected \((unreachable|wet|steep|unseen|unsuitable)\)$/ { grej[substr($NF, 2, length($NF) - 2)]++ }
+    match($0, /Architect gigabuild site quick wet [0-9]+ steep [0-9]+ samples [0-9]+$/) { gquick = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gquick) }
+    match($0, /Architect gigabuild site score [0-9]+ wet [0-9]+ samples [0-9]+$/) { gscore = substr($0, RSTART + 31, RLENGTH - 31); gsub(/ /, ":", gscore) }
+    match($0, /Architect gigabuild package (complete|partial) [0-9]+\/[0-9]+$/) { k = substr($0, RSTART + 28); split(k, parts, " "); gpkg[parts[1]]++ }
     match($0, /Architect progress [0-9]+\/[0-9]+ landmark [0-9]+\/[0-9]+$/) { alprog = substr($0, RSTART + 19, RLENGTH - 19); gsub(/ /, ":", alprog) }
     match($0, /Architect model [a-z]+ gemini-[0-9a-z.-]+( unavailable \([a-z-]+\))?$/) { k = substr($0, RSTART + 16, RLENGTH - 16); gsub(/[ ()]+/, "_", k); sub(/_$/, "", k); amodel[k]++ }
     /Architect snapshot unavailable \([A-Z_]+\)$/ { asnap[substr($0, index($0, "(") + 1, length($0) - index($0, "(") - 1)]++ }
@@ -300,6 +304,10 @@ JS
       for (c in readback) { k = c; gsub(/[^A-Za-z_]+/, "_", k); sub(/_$/, "", k); printf "architect_bridge_readback_%s=%d\n", k, readback[c] }
       for (c in denied) printf "architect_bridge_denied_%s=%d\n", c, denied[c]
       if (relocation_denied) printf "architect_bridge_relocation_denied=%d\n", relocation_denied
+      for (c in grej) printf "architect_giga_rejected_%s=%d\n", c, grej[c]
+      for (c in gpkg) printf "architect_giga_package_%s=%d\n", c, gpkg[c]
+      if (gquick) printf "architect_giga_site_quick=%s\n", gquick
+      if (gscore) printf "architect_giga_site_score=%s\n", gscore
       if (quarry_released) printf "architect_quarry_released=%d\n", quarry_released
       for (c in acode) printf "architect_code_%s=%d\n", c, acode[c]
       for (c in askip) printf "architect_skip_%s=%d\n", c, askip[c]
